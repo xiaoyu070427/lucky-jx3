@@ -6045,12 +6045,15 @@ class RolePanel(QWidget):
     changed = Signal()
 
     def __init__(self, no, title, desc, accent, userdata_getter, parent=None,
-                 fav_clicked=None):
+                 fav_clicked=None, mode="live"):
         super().__init__(parent)
         self.no = no
         self.accent = accent
         self.get_userdata = userdata_getter
         self.fav_clicked = fav_clicked          # 来源面板传回调，目标面板不传
+        # 2026-12-08 跨服迁移：每块面板各自记住「正式服 / 测试服」，
+        # 两边可以选不同服的角色（来源正式服 → 目标测试服，或反过来）。
+        self.mode = "test" if str(mode) == "test" else "live"
         self.account_dir = None
         self.big_key = None
         self.zone_key = None
@@ -6093,6 +6096,23 @@ class RolePanel(QWidget):
         head.addSpacing(6)
         head.addWidget(d)
         head.addStretch(1)
+        # 跨服迁移（2026-12-08）：每块面板单独选服，互不牵连。
+        # 用紧凑的「正式/测试」双按钮，不占账号行的横向空间。
+        self.btn_live = QPushButton("正式")
+        self.btn_test = QPushButton("测试")
+        for b in (self.btn_live, self.btn_test):
+            b.setObjectName("segBtn")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(24)
+            b.setFixedWidth(44)
+            b.setStyleSheet("QPushButton{padding:0 4px;min-width:0;font-size:11px;}")
+        self.btn_live.setChecked(self.mode == "live")
+        self.btn_test.setChecked(self.mode == "test")
+        self.btn_live.clicked.connect(lambda: self.set_mode("live"))
+        self.btn_test.clicked.connect(lambda: self.set_mode("test"))
+        head.addWidget(self.btn_live)
+        head.addWidget(self.btn_test)
         v.addLayout(head)
 
         row = QHBoxLayout()
@@ -6249,10 +6269,37 @@ class RolePanel(QWidget):
             self.sc_roles.inner.clear("—")
             QTimer.singleShot(0, self._fit_roles)
 
+    def set_mode(self, mode):
+        """切换本面板的服类型：只清自己的角色选择，绝不牵连另一块面板。
+
+        跨服迁移的关键——来源面板选正式服、目标面板选测试服（或反过来），
+        两边各自按自己的服查角色。旧按钮组「顶部切换两边一起重查」正是
+        跨服做不到的根因，这里彻底改成面板级独立状态。
+        """
+        mode = "test" if str(mode) == "test" else "live"
+        if mode == self.mode:
+            return
+        self.mode = mode
+        self.btn_live.setChecked(mode == "live")
+        self.btn_test.setChecked(mode == "test")
+        self.account_dir = None
+        self.big_key = self.zone_key = None
+        self.big_label = self.zone_label = "本区"
+        self.role_dir = None
+        self.role_name = ""
+        self.sc_big.inner.clear("切换服后请重新点「角色查询」")
+        self.sc_zones.inner.clear("—")
+        self.sc_roles.inner.clear("—")
+        self.lb_sel.setText(f"已切到{'测试服' if mode == 'test' else '正式服'} · 请输账号并查询")
+        self.lb_sel.setStyleSheet(f"color:{C_SUB};")
+        self.changed.emit()
+        QTimer.singleShot(0, self._fit_roles)
+
     def query(self):
-        ud = self.get_userdata()
+        ud = self.get_userdata(self.mode)
         if not ud:
-            self.lb_sel.setText("⚠ 请先在顶部定位剑网三客户端")
+            self.lb_sel.setText(
+                f"⚠ 请先定位{'测试服' if self.mode == 'test' else '正式服'}客户端")
             self.lb_sel.setStyleSheet(f"color:{C_WARN};")
             return
         acc_dir, msg = resolve_account(ud, self.ed_acc.text())
@@ -6357,7 +6404,8 @@ class RolePanel(QWidget):
     def summary(self):
         if not self.role_dir:
             return ""
-        return (f"{self.account_dir.name} / {self.big_label} / "
+        return (f"[{'测试服' if self.mode == 'test' else '正式服'}] "
+                f"{self.account_dir.name} / {self.big_label} / "
                 f"{self.zone_label} / {self.role_name}")
 
 
@@ -16837,6 +16885,9 @@ class MainWindow(QMainWindow):
                 "client_path_test": str(self.cfg.get("client_path_test") or ""),
                 "acc_left": self.left.ed_acc.text(),
                 "acc_right": self.right.ed_acc.text(),
+                # 跨服迁移：两块面板各自选的服，重开程序后保持
+                "mig_mode_left": self.left.mode,
+                "mig_mode_right": self.right.mode,
                 "mig_favs": self.cfg.get("mig_favs") or [],
                 "mirror": self.chk_mirror.isChecked(),
                 "exam_history": getattr(self, "exam_history", [])[:8],
@@ -17899,9 +17950,9 @@ class MainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setSpacing(12)
         self.left = RolePanel("01", "来源角色", "把这里的设置复制出去", C_CYAN,
-                              lambda: self.userdata, fav_clicked=self._mig_fav_add)
+                              self.userdata_for_mode, fav_clicked=self._mig_fav_add)
         self.right = RolePanel("02", "目标角色", "此角色设置将被覆盖", C_ACCENT2,
-                               lambda: self.userdata)
+                               self.userdata_for_mode)
         body.addWidget(self.left, 1)
         body.addWidget(self.right, 1)
         v.addLayout(body, 1)
@@ -25587,14 +25638,51 @@ class MainWindow(QMainWindow):
         body.addWidget(ac)
         return pg
 
-    def _money_root(self):
-        """游戏客户端路径：优先设置里手动选的（client_path_live），其次老的 game_dir。
+    def userdata_for_mode(self, mode):
+        """迁移面板按自己的服取 userdata：正式服 / 测试服各读各的配置键。
 
-        以前只读 game_dir，但配置里根本没这个键，等于永远空 → 只能靠 jcl_calc 里
-        硬编码的 5 个常见安装路径。装了别的盘就整块金钱空白。
+        老配置只有 userdata 键、没有分服键时，该键同时作为两边的兜底。
+        返回 None 表示该服尚未定位。面板查询时调这里，不再依赖全局
+        self.userdata——那是顶部定位卡当前选中的服，两块面板可能不一样。
         """
         get = getattr(self.cfg, "get", lambda *a, **k: "")
-        for key in ("client_path_live", "userdata", "game_dir"):
+        key = "client_path_test" if mode == "test" else "client_path_live"
+        v = ""
+        try:
+            v = str(get(key, "") or "").strip()
+        except Exception:
+            v = ""
+        if v:
+            p = Path(v)
+            if p.is_dir() and not is_junk_path(p) and looks_like_userdata(p):
+                return p
+        # 老配置兜底：只有单一 userdata 键时两边都用它
+        try:
+            v = str(get("userdata", "") or "").strip()
+        except Exception:
+            v = ""
+        if v:
+            p = Path(v)
+            if p.is_dir() and not is_junk_path(p) and looks_like_userdata(p):
+                return p
+        return None
+
+    def _money_root(self):
+        """按当前服类型取客户端路径，供快照 / 配装 / 金钱读取共用。
+
+        2026-12-08 修：以前固定先读 client_path_live，不看 client_mode。
+        用户先定位正式服、再切测试服后，两条路径都留在配置里，快照/配装/金钱
+        会全部串回正式服。现在测试服优先 client_path_test，正式服优先
+        client_path_live；老用户只有 userdata 键时仍兜底，game_dir 是最末兜底。
+        """
+        get = getattr(self.cfg, "get", lambda *a, **k: "")
+        mode = str(get("client_mode", "live") or "live")
+        # 关键：绝不能拿「另一个服」的路径兜底——那样测试服空路径时会串回
+        # 正式服。只在本服路径缺失时退回老 userdata 键（老版本单一路径）。
+        keys = ("client_path_test", "userdata", "game_dir") \
+            if mode == "test" else \
+            ("client_path_live", "userdata", "game_dir")
+        for key in keys:
             try:
                 v = str(get(key, "") or "").strip()
             except Exception:
@@ -32038,8 +32126,9 @@ class MainWindow(QMainWindow):
     # ── 状态 ────────────────────────────────────────
     def _refresh_state(self):
         has_ud = bool(self.userdata)
-        self.left.set_enabled(has_ud)
-        self.right.set_enabled(has_ud)
+        # 跨服迁移：每块面板按自己的服判断可用性，别按全局定位状态一刀切。
+        for panel in (self.left, self.right):
+            panel.set_enabled(bool(self.userdata_for_mode(panel.mode)))
         if has_ud:
             self.dot.setStyleSheet(f"background:{C_OK};border-radius:4px;")
             full = str(self.userdata)
@@ -32174,8 +32263,11 @@ class MainWindow(QMainWindow):
         self._bind_accounts()
         self.log(f"✓ {msg or '已定位'}：{self.userdata}（识别到 {len(accs)} 个账号）")
         self._refresh_state()
+        # 跨服迁移：只刷新「服类型与本次定位一致」的面板，另一块保持原样。
+        # 以前两块无条件 query()，切服会把来源面板也冲成新服的角色，
+        # 跨服组合永远配不出来。
         for panel in (self.left, self.right):
-            if panel.ed_acc.text().strip():
+            if panel.mode == m and panel.ed_acc.text().strip():
                 panel.query()
 
     def _bind_accounts(self):
@@ -32198,6 +32290,12 @@ class MainWindow(QMainWindow):
             self.btn_live.setChecked(False)
         self.left.ed_acc.setText(self.cfg.get("acc_left", ""))
         self.right.ed_acc.setText(self.cfg.get("acc_right", ""))
+        # 跨服迁移：恢复两块面板各自的服选择（不触发 set_mode 的清理逻辑）
+        for panel, key in ((self.left, "mig_mode_left"), (self.right, "mig_mode_right")):
+            m = "test" if str(self.cfg.get(key) or "") == "test" else "live"
+            panel.mode = m
+            panel.btn_live.setChecked(m == "live")
+            panel.btn_test.setChecked(m == "test")
         self.chk_mirror.setChecked(bool(self.cfg.get("mirror", False)))
         self._refresh_state()
         if getattr(self, "exam_region", None) and self.cfg.get("exam_auto"):
