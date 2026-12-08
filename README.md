@@ -1,39 +1,87 @@
-# lucky jx3
+# 开心大侠 · 剑网三工具箱
 
-剑网 3 桌面工具箱（Windows 单文件，Python + PySide6）。角色信息、装备配装、成就挂件、科举答题、名剑大会战绩、资历榜、硬件监控等一站式查询。
+一个基于 Python + PySide6 的《剑侠情缘网络版叁》（剑网三）桌面辅助工具箱。纯本地数据优先，聚合游戏本地数据、茗伊插件数据与多个公开接口，提供角色配装、属性计算、奇遇、资历榜、战绩、硬件监控、自动弹奏等功能。
 
-> 本项目 v1.0 起从原「jx3-toolbox / 开心剑三助手」仓库重构而来，版本号从 **1.0** 重新开始。
-> 数据仍存放在 `%APPDATA%\JX3KeyMover\`，老用户的配置、缓存、勾选记录全部保留，无需迁移。
+> 本项目为非官方玩家工具，与西山居、金山软件无任何关联。请勿用于任何违反游戏用户协议的行为。
+
 
 ## 下载
 
-最新版在本仓库 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 页面，下载 `开心大侠.exe`，单文件免安装，双击即用。
+最新版请到 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 下载 `lucky-jx3.exe`，单文件免安装，双击即用。当前版本 **v1.8**，Windows 10/11 x64。
 
-- 当前版本：**v1.0**
-- 支持 Windows 10 / 11 x64，无需安装 Python
-- 无 AVX-512 构建，2013 年之后的 CPU 都能运行
-- 单实例运行：重复双击只会把已有窗口拉回前台
+## 功能一览
 
-## 主要功能
+- **角色配装**：读取游戏本地数据 / 茗伊插件，展示装备详情、套装计数、附魔与五行石，配装模拟器（`jcl_calc.py`）。
+- **属性计算**：心法属性、装备评分、套装效果。
+- **奇遇查询**：触发时间、社区公开流水。
+- **战绩 / 资历榜**：JJC 单场详情、推栏资历榜（含周升降）。
+- **硬件监控**：任务栏实时显示 CPU / GPU / 内存 / 网卡，基于 PDH / NVML / ctypes。
+- **自动弹奏**：MIDI 乐谱 → 按键序列（可加载 DD 驱动）。
+- **帧率工具**：基于 36002 帧间隔内存的帧率调整。
+- **问题反馈、自动更新**：可选的反馈服务与 GitHub 更新通道。
 
-- **角色信息**：名片卡展示门派、体型、装分、资历、3V3 分数、奇遇数量与游戏在线状态；支持门派皮肤、彩色官方徽标与场景背景图
-- **配装**：装备、属性、熔嵌、五行石、附魔（魔盒同款图标），支持魔盒配装码导入导出
-- **成就 / 五甲 / 奖励 / 资历榜**：成就按分类统计，隐藏 / 绝版单独计算；资历榜按大区 / 服务器筛选，自动匹配本机角色名次
-- **名剑大会**：3V3/5V5 战绩、段位、近期比赛，角色下拉自动从已添加角色读取
-- **隐元秘鉴 / 秘境挂件**：按副本列出特殊掉落与改款挂件，手勾收集
-- **科举**：题库自动匹配，支持屏幕 OCR 识别（Windows 系统自带 OCR，本地完成不上传）
-- **奇遇 / 帧率 / 自动弹奏 / 分享制图 / 百工秘试**
-- **硬件监控**：CPU / 内存 / 显卡的温度、频率、占用与 60 秒曲线，可选任务栏小条
-- **设置迁移**：一键打包 / 还原本机账号与插件配置，支持「正式服 / 测试服」两套客户端分别定位
+## 目录结构
 
-## 自动更新
+```
+.
+├── jx3_keymover.py       # 主程序（PySide6 单窗口）
+├── jcl_calc.py           # 配装 / 属性计算核心
+├── jx3_updater.py        # 自动更新
+├── jx3box_api.py         # 魔盒 API（token 仅存本地）
+├── mingyi_*.py           # 茗伊本地数据解析（金钱 / 奇遇）
+├── tuilan_rank.py / jjc_rank.py  # 推栏榜单 / JJC
+├── piano_tool.py         # 自动弹奏
+├── hwmon.py / fps_tool.py        # 硬件监控 / 帧率
+├── pendant_*.py / qiyu_time_community.py  # 挂件 / 奇遇社区流水
+├── feedback_mail.py      # 问题反馈（可选）
+├── jcl_data/             # 运行数据（图标、装备库、空模板配置）
+├── icons/ sect_bg/ school_*/ ...  # 图片素材
+├── build_slim.py         # PyInstaller 精简打包脚本
+└── requirements.txt
+```
 
-程序启动时会读取本仓库 releases 里带 `latest.json` 的版本清单（`ver` / `url` / `size` / `sha256` / `notes`），发现新版本提示下载。国内网络走多源兜底。
+## 运行环境
 
-## 数据存放
+- **操作系统**：Windows 10 / 11（硬件监控、自动弹奏、帧率工具依赖 Windows API）。
+- **Python**：3.10+（开发用 3.13）。
+- **依赖**：见 `requirements.txt`。
 
-配置与缓存都在 `%APPDATA%\JX3KeyMover\`，升级或重装程序不会丢。
+```bash
+pip install -r requirements.txt
+python jx3_keymover.py
+```
 
-## 问题反馈
+打包为单文件 exe：
 
-程序内「帮助与反馈」页可直接提交；也可前往本仓库 Issues 反馈。
+```bash
+pip install pyinstaller
+python build_slim.py
+```
+
+## 密钥与隐私配置（重要）
+
+开源版**不内置任何 API 密钥或账号凭据**。涉及联网/密钥的功能需自行配置：
+
+| 功能 | 配置方式 |
+|---|---|
+| 百度 OCR（科举识别联网通道） | 在程序设置页填入自己的百度 OCR API Key / Secret Key；不填则默认走「本机 OCR」通道（Windows.Media.Ocr，不联网、不耗额度） |
+| 推栏资历榜 / 陌生人角色档 | 设置环境变量 `JX3_TUILAN_SIGN_KEY`（签名密钥，两处共用），并在 `jcl_data/tuilan_headers.json` 填自己的抓包 token / deviceid |
+| 问题反馈 | 在 `jcl_data/feedback_config.json` 填自己的 `endpoint` 与 `token`；留空则禁用 |
+| 魔盒 token | 程序内登录后仅保存在本机 `%APPDATA%\JX3KeyMover\`，不上传 |
+
+`jcl_data/tuilan_headers.json`、`feedback_config.json`、`role_money_snapshot.json` 目前是**已清空的空模板**，请填入你自己的数据。**切勿把填了真实 token / 手机号 / 个人信息的配置文件提交到 Git。**
+
+## 数据来源
+
+- 游戏本地 SQLite / Lua 数据表、茗伊插件数据（本地优先）。
+- 魔盒（jx3box.com）、推栏（pvp.xoyo.com）、JX3API、社区公开流水等公开接口。
+
+## 免责声明
+
+- 本项目仅供个人学习与研究使用，非官方软件。
+- 使用第三方接口所产生的一切后果由使用者自行承担。
+- 请遵守《剑侠情缘网络版叁》用户协议；由此产生的账号风险与本项目作者无关。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 lucky jx3

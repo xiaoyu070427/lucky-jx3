@@ -1,0 +1,6 @@
+{
+  "enabled": false,
+  "_说明": "问题反馈服务配置。请填自己的 endpoint 与 token；留空则禁用反馈。",
+  "endpoint": "",
+  "token": ""
+}

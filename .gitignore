@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+*.egg-info/
+.venv/
+venv/
+
+# 构建产物
+build/
+dist/
+dist_pyi_*/
+build_pyi_*/
+*.spec.bak
+
+# 用户隐私 / 运行时生成的凭据与抓包数据（切勿提交）
+# 注意：tuilan_headers.json / feedback_config.json / role_money_snapshot.json
+# 仓库里放的是已清空的空模板，可安全提交；用户填入真实数据后请勿提交。
+jcl_data/box_token.json
+jcl_data/box_role_tokens.json
+jcl_data/role_money_cache.json
+*_token.json
+*_cache.json
+
+# 本地配置
+config.json
+rank_history.json
+
+# 日志与临时文件
+*.log
+_shots/
+_sniff/
+_tmp*
+_probe_*
+_test_*
+_shot_*
+_bak_*
+*.bak
+*.bak_*
+
+# 系统
+.DS_Store
+Thumbs.db
+desktop.ini
