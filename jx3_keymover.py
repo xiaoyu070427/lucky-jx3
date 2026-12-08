@@ -139,7 +139,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.8"
+APP_VER = "1.9"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -8417,7 +8417,15 @@ class AddRoleDialog(QDialog):
         self._cands = []
         self._worker = None
         self.token = str(token or "")
-        self.local_roles = self._load_local_roles()
+        # 传主窗的客户端路径：不传会退回硬编码 5 个安装目录，非标准路径用户
+        # 拿不到本机角色。parent 为 None（自检构造）时退回无参查找。
+        _root = ""
+        try:
+            if parent is not None and hasattr(parent, "_money_root"):
+                _root = os.path.dirname(parent._money_root() or "")
+        except Exception:
+            _root = ""
+        self.local_roles = self._load_local_roles(_root)
 
         wrap = QVBoxLayout(self)
         wrap.setContentsMargins(26, 22, 26, 28)
@@ -8519,17 +8527,21 @@ class AddRoleDialog(QDialog):
     }
 
     @staticmethod
-    def _load_local_roles():
+    def _load_local_roles(root=""):
         """本机茗伊角色列表：{name, server, zone, force_cn, role_cn, ownerkey, role_id}。
 
         ownerkey 是 18 位 GUID；低 32 位就是名片接口要的 roleId（重制版 0x40 高位
         那批已验证过）。失败返回空列表，缺数据时这一行只是不可用，不拖垮弹窗。
+        root 由调用方传设置里的客户端路径（zhcn_hd 根），不传则退回硬编码查找。
         """
         out = []
         try:
             if jcl_calc is None:
                 return out
-            for r in jcl_calc.list_roles():
+            # list_roles 收的是「db 文件路径」不是根目录：先 find_equip_db
+            # 解析出 equip_stat.v4.db，否则传目录会被当文件 copy 而 PermissionError。
+            db = jcl_calc.find_equip_db(root) if root else jcl_calc.find_equip_db()
+            for r in jcl_calc.list_roles(db):
                 ok = str(r.get("ownerkey") or "").strip()
                 name = str(r.get("name") or "").strip()
                 if not (ok and name):
@@ -25157,7 +25169,10 @@ class MainWindow(QMainWindow):
         rows, err = {}, ''
         try:
             if mingyi_money:
-                rows = mingyi_money.load_role_stat_direct() or {}
+                # 传设置里的客户端路径：不传时会退到 jcl_calc 硬编码的 5 个
+                # 常见安装目录，装在别的盘就报「未找到茗伊」。find_role_stat
+                # 会逐级上溯，传 ...\zhcn_hd\userdata 也能找到。
+                rows = mingyi_money.load_role_stat_direct(self._money_root()) or {}
                 err = mingyi_money.last_error() or ''
         except Exception as e:
             err = str(e)
@@ -25699,7 +25714,10 @@ class MainWindow(QMainWindow):
             else:
                 self._pz_refresh_api_list(force=api_force)
                 return
-        db = jcl_calc.find_equip_db(getattr(self.cfg, "get", lambda *a: "")("game_dir", ""))
+        # game_dir 是从未写入的幽灵键，永远空 → 只查硬编码 5 个安装目录。
+        # 改用设置里真实存的 client_path_live；find_equip_db 要的是 zhcn_hd
+        # 根目录（_DB_REL 从 interface 起算），所以要去掉末尾的 userdata。
+        db = jcl_calc.find_equip_db(os.path.dirname(self._money_root()))
         if not db:
             self.pz_lb_state.setText("未找到游戏数据（equip_stat.v4.db）")
             self._pz_show_empty()
@@ -26700,8 +26718,8 @@ class MainWindow(QMainWindow):
 
     def _pz_refresh_api_list(self, force=False):
         """在线模式：本地角色照旧读（方便随时切回本机），额外补一条在线项。"""
-        db = jcl_calc.find_equip_db(
-            getattr(self.cfg, "get", lambda *a: "")("game_dir", ""))
+        # 同 _pz_refresh：用设置里的客户端路径，game_dir 是幽灵键。
+        db = jcl_calc.find_equip_db(os.path.dirname(self._money_root()))
         self.pz_db = db or ""
         self.pz_roles = (sorted(jcl_calc.list_roles(db),
                                 key=lambda r: r.get("time", 0), reverse=True)
@@ -30591,9 +30609,11 @@ class MainWindow(QMainWindow):
         self._char_stat_refresh(force=force)
 
     def _char_load_cards(self):
-        """页面刷新 / 角色变化时：缓存先上屏，只给「完全没缓存」的角色补查
+        """页面刷新 / 角色变化时：缓存先上屏；只走免费渠道，不碰 JX3API 额度
 
-        过期不等于要自动联网 —— 那是用户的额度，交给用户自己点。
+        2026-12-08：原先这里会对「完全没缓存」的角色 auto 补查身份 / 名片，
+        首次填 token 后一进页面就把额度花掉了。现在身份 / 名片一律等用户
+        点「全部刷新」或单卡 ↻ 才查；在线 / 装分 / 资历仍是免费接口，照常补。
         """
         # 那三项是免票接口，进页面就按 20 分钟缓存自己补
         self._char_status_refresh()
@@ -30625,15 +30645,13 @@ class MainWindow(QMainWindow):
                 if c.role is not None and c.jx3id not in self.char_card_cache:
                     c.set_profile({}, None, state="")   # 不显示「需令牌」提示
                     c.set_fresh("")
-            self._char_sync_title()
-            return
-        self._char_card_refresh(auto=True)
         self._char_sync_title()
 
-    def _char_card_refresh(self, only=None, force=False, auto=False, parts=None):
-        """刷新名片
+    def _char_card_refresh(self, only=None, force=False, parts=None):
+        """刷新名片（手动入口专用：点「全部刷新」/ 单卡 ↻ / 奇遇同步）
 
-        auto=True  → 只补「完全没缓存」的角色（打开页面时用，绝不因过期自动花钱）
+        2026-12-08：删掉 auto 分支 —— 那是「进页面自动补查」的口子，
+        会在用户没点刷新时花掉 JX3API 额度。
         force=True → 三项全部重查（Ctrl + 点按钮 / 点单张卡）
         默认        → 只补过期分区：身份/名片 7 天、奇遇 24 小时
         parts=("event",) → 只查指定分区（奇遇页「同步触发时间」专用，省额度）
@@ -30654,13 +30672,6 @@ class MainWindow(QMainWindow):
             prev = self.char_card_cache.get(jid) or {}
             if parts is not None:
                 item_parts = list(parts)   # 调用方指定（奇遇页只查 event）
-            elif auto:
-                # 不能再「prev 非空就跳过」：缓存里常常只有在线/装分，
-                # 却没有 identity/card（第二个角色刷不出来的根因）。
-                # 这里只补「分区完全缺失」的，过期的仍不自动花钱（留给用户点刷新）。
-                item_parts = [p for p in ("identity", "card") if not prev.get(p)]
-                if not item_parts:
-                    continue
             elif force:
                 item_parts = ["identity", "card"]
             else:
@@ -31056,6 +31067,8 @@ class MainWindow(QMainWindow):
 
         2026-11-22 撤掉「测试连接」按钮后，保存就是唯一的验证入口 ——
         本来保存时也会查额度，那个按钮只是把同一件事再做一遍。
+        2026-12-08：不再自动补资料。查额度不计次；身份 / 名片要用户
+        点「全部刷新」或单卡 ↻ 才查，这里只在提示栏说明。
         """
         tok = self.ed_jx3_token.text().strip()
         # 推栏票据由下面那行（ed_ticket）自己保存，这里只动令牌，
@@ -31066,9 +31079,13 @@ class MainWindow(QMainWindow):
         # 保存后顺手查一次额度：令牌换了 / 新填的，胶囊要给出真实剩余
         if tok:
             self._api_quota_refresh(force=True)
-        self.char_api_state.setText("已保存到本机配置")
-        # 令牌刚填好：把没缓存的角色补查一遍，5 张卡才能都显示完整数据
-        self._char_load_cards()
+        # 2026-12-08：保存令牌只查额度（不计次），不再自动补查身份 / 名片。
+        # 那几项花的是用户自己的 JX3API 额度，明确交给手动刷新。
+        hint = ("令牌已保存；身份 / 名片不会自动补查，"
+                "点「全部刷新」或卡片 ↻ 才调用 API（消耗额度）") if tok else \
+               "令牌已清空；身份 / 名片不再查询，在线 / 装分仍走免费渠道"
+        self.char_api_state.setText(hint)
+        self._char_live(hint, hold=15)   # 提示栏留久一点，别一闪而过
 
     # ── 推栏票据：只管「游戏在线」这一项 ──
     def _ticket(self):
@@ -35142,8 +35159,21 @@ class HwTaskbarBar(QWidget):
         return self._w
 
     def set_data(self, snap):
+        # 2026-12-08「首次打开监控不刷新，关掉再开才刷新」的根因：
+        # 任务栏条跨进程挂进 explorer（或置顶跟随）后，Qt 的 update() 只把
+        # 控件标脏，WM_PAINT 常被 explorer 的重排吞掉 —— 数据已经写进 snap，
+        # 画面却停在 start() 首帧的 "--/0KB"。关掉再开时 toggle 在 start()
+        # 之前先 set_data(hw_last)，首帧就带数据，所以看着像「重开就好了」。
+        # 首帧数据到达时做一次 hide/show + 强制定位，让 Qt 重新走完整绘制，
+        # 画面直接带数；只做这一次，后续每秒的采样仍走 update()，不会闪。
+        first = not self.snap
         self.snap = snap or {}
-        self.update()
+        if first and self.snap and getattr(self, "_enabled", False):
+            self.hide()
+            self.show()
+            self.follow(force=True)
+        else:
+            self.update()
 
     # ── 跟任务栏 ──
     def _rects(self):
@@ -36409,6 +36439,40 @@ def _ui_fit_scale():
     return max(_UI_FIT_MIN, k)
 
 
+_QT_ZH_TRANSLATOR = None
+
+
+def _install_qt_zh_translator(app):
+    """让 Qt 原生控件显示中文：输入框右键菜单、文件对话框按钮等。
+
+    PySide6 自带 qtbase_zh_CN.qm，但不装 QTranslator 时 Qt 内置字符串一律走
+    英文，表现就是输入框右键 Undo/Cut/Copy/Paste/Delete/Select All。
+    源码运行时从 PySide6 包目录取，打包版由 spec 把 qm 放进 _MEIPASS/translations/。
+    """
+    global _QT_ZH_TRANSLATOR
+    try:
+        from PySide6.QtCore import QTranslator
+        import PySide6
+        cands = []
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            cands.append(os.path.join(meipass, "translations", "qtbase_zh_CN.qm"))
+        cands.append(os.path.join(os.path.dirname(PySide6.__file__),
+                                  "translations", "qtbase_zh_CN.qm"))
+        for p in cands:
+            if not p or not os.path.isfile(p):
+                continue
+            tr = QTranslator(app)
+            if tr.load(p):
+                app.installTranslator(tr)
+                # 翻译器必须留引用，被 GC 回收后菜单会退回英文
+                _QT_ZH_TRANSLATOR = tr
+                return tr
+    except Exception:
+        pass
+    return None
+
+
 def _apply_ui_fit():
     """按屏幕算好缩放比例写进 QT_SCALE_FACTOR（必须在 QApplication 之前）。"""
     if any(a.startswith("--shot") or a == "--selftest" for a in sys.argv):
@@ -36556,6 +36620,7 @@ def main():
     _apply_ui_fit()
 
     app = QApplication(sys.argv)
+    _install_qt_zh_translator(app)   # Qt 原生右键菜单/对话框改中文（Undo→撤消 等）
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
     app.setWindowIcon(app_icon())

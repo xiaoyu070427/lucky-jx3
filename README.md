@@ -7,7 +7,7 @@
 
 ## 下载
 
-最新版请到 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 下载 `lucky-jx3.exe`，单文件免安装，双击即用。当前版本 **v1.8**，Windows 10/11 x64。
+最新版请到 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 下载 `lucky-jx3.exe`，单文件免安装，双击即用。当前版本 **v1.9**，Windows 10/11 x64。
 
 ## 功能一览
 
@@ -70,6 +70,13 @@ python build_slim.py
 | 魔盒 token | 程序内登录后仅保存在本机 `%APPDATA%\JX3KeyMover\`，不上传 |
 
 `jcl_data/tuilan_headers.json`、`feedback_config.json`、`role_money_snapshot.json` 目前是**已清空的空模板**，请填入你自己的数据。**切勿把填了真实 token / 手机号 / 个人信息的配置文件提交到 Git。**
+
+## v1.9 更新
+
+- 修复非标准安装路径用户读不到茗伊数据 / 配装选不了角色：改用设置里定位保存的客户端路径，硬编码路径仅作兜底。
+- 名片弹窗本地角色列表同步修复；JX3API 令牌只在手动刷新时消耗额度，填令牌不再自动补查。
+- 任务栏监控首次打开即显示数据；Qt 原生右键菜单 / 文件对话框改中文。
+- 在线更新后统一文件名为 `开心大侠v1.9.exe`。
 
 ## 数据来源
 

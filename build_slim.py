@@ -2,7 +2,7 @@
 """一条命令打 slim 包（PyInstaller + build_pyi_v13_slim_20261130/lucky-jx3-slim.spec）。
 
 用法（在 jx3_v204 目录下）：
-    python build_slim.py                  # 输出到 <repo>/dist_pyi_<日期>/开心大侠v1.8.exe
+    python build_slim.py                  # 输出到 <repo>/dist_pyi_<日期>/开心大侠v1.9.exe
     python build_slim.py --out D:/xxx     # 指定输出目录
     python build_slim.py --no-clean       # 复用上次的 build 缓存（快，但可能带旧文件）
 
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 # 2026-12-07：与 spec 的 name=、jx3_updater 更新后的文件名保持一致
-_EXE_NAME = "开心大侠v1.8.exe"
+_EXE_NAME = "开心大侠v1.9.exe"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO = os.path.dirname(_HERE)
