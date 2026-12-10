@@ -139,7 +139,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.9"
+APP_VER = "1.10"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -1346,6 +1346,69 @@ def _roots_from_registry():
     return roots
 
 
+_GAME_PROC_NAMES = ("jx3clientx64", "jx3client", "seasungame",
+                    "jx3launcher", "seasunlauncher")
+
+
+def _exe_paths_from_processes():
+    """读正在运行的剑网三进程 exe 全路径（最准的定位依据，与机器无关）。
+
+    游戏开着时它的 exe 就在 <安装目录>\\bin\\... 下，反推 bin 上级就是客户端。
+    这比注册表/全盘扫都可靠——用户把游戏挪到哪个盘都无所谓，只要在运行。
+    纯 ctypes，不依赖 psutil/tasklist。拿不到（权限/未运行）返回空列表。
+    """
+    if sys.platform != "win32":
+        return []
+    out = []
+    try:
+        k32 = ctypes.windll.kernel32
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)     # TH32CS_SNAPPROCESS
+        invalid = ctypes.c_void_p(-1).value
+        if not snap or snap == invalid:
+            return []
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        ent = PROCESSENTRY32W()
+        ent.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        try:
+            ok = k32.Process32FirstW(snap, ctypes.byref(ent))
+            while ok:
+                nm = ent.szExeFile.lower().rsplit(".", 1)[0]
+                if nm in _GAME_PROC_NAMES:
+                    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,
+                                        False, int(ent.th32ProcessID))
+                    if h:
+                        try:
+                            buf = ctypes.create_unicode_buffer(1024)
+                            size = wintypes.DWORD(len(buf))
+                            if k32.QueryFullProcessImageNameW(h, 0, buf,
+                                                              ctypes.byref(size)):
+                                p = buf.value
+                                if p and os.path.isfile(p):
+                                    out.append(p)
+                        finally:
+                            k32.CloseHandle(h)
+                ok = k32.Process32NextW(snap, ctypes.byref(ent))
+        finally:
+            k32.CloseHandle(snap)
+    except Exception:
+        return []
+    return out
+
+
 def _expand_roots(p: Path, up: int = 2):
     """从 exe 目录向上找几级（E:\\Game\\剑网三\\SeasunGame → E:\\Game\\剑网三）"""
     out, cur = [], p
@@ -1380,6 +1443,13 @@ def auto_find_userdata(mode: str = "live"):
             return p
         return None
 
+    # 0) 运行中的游戏进程 → exe 所在目录往上推（最准，用户挪到哪都能命中）
+    for exe in _exe_paths_from_processes():
+        for root in _expand_roots(Path(exe).parent, 5):
+            got = probe(root)
+            if got:
+                return got, f"自动定位成功（运行中的游戏：{exe}）"
+
     # 1) 注册表记录的安装位置
     for r in _roots_from_registry():
         for root in _expand_roots(r, 3):
@@ -1410,10 +1480,84 @@ def auto_find_userdata(mode: str = "live"):
             if got:
                 return got, f"自动定位成功（{cand}）"
 
+    # 3) 兜底：各盘符按「客户端内部结构」扫一遍，不猜目录名。
+    #    用户把 Game 改名叫 Game231、装到任意自定义目录、分享给别人时，
+    #    COMMON_SUBPATHS 那套固定名全都对不上。这里直接认结构：
+    #    目录里有 bin\zhcn_hd（正式）或 bin\zhcn_exp（体验服）就是客户端目录。
+    #    系统盘（C）通常没有游戏，放最后扫，避免开局就陷进 Windows 目录树。
+    _drives = [Path(f"{L}:\\") for L in string.ascii_uppercase
+               if L != "C"]
+    _drives += [Path("C:\\")]
+    for drive in _drives:
+        try:
+            if not drive.exists():
+                continue
+        except OSError:
+            continue
+        got = _scan_drive_for_client(drive, mode)
+        if got:
+            return got, f"自动定位成功（扫描 {drive}）"
+
     if mode == "test":
         return None, ("没找到测试服（重制版体验服）客户端，请用「手动定位」选择它的目录；"
                       "没装过体服的话，选中「正式服」就行")
     return None, "未自动找到剑网三客户端，请用「手动定位」选择游戏目录"
+
+
+# 全盘特征扫描时跳过的目录（资源包/系统/缓存，避免拖慢）
+_SCAN_SKIP = {"pakv4", "pakv3", "temp", "tmp", "preupdate", "cache", "caches",
+              "logs", "log", "crash", "crashdumps", "$recycle.bin",
+              "system volume information", "node_modules", "windows",
+              "programdata", "appdata", "recovery", "boot", "system32",
+              "winsxs", "installer", "driverstore"}
+
+
+def _scan_drive_for_client(drive: Path, mode: str = "live",
+                           max_depth: int = 5, budget: int = 6000):
+    """在单个盘符里按客户端内部结构找 userdata（不依赖目录名）。
+
+    命中判据：某目录下含 bin\\zhcn_hd（正式）/ bin\\zhcn_exp（体验服）子文件夹，
+    或直接含 interface\\my#data。限制深度与访问数，避免扫盘拖死。
+    """
+    want_sub = "zhcn_exp" if mode == "test" else "zhcn_hd"
+    visited = 0
+    try:
+        base_depth = len(drive.parts)
+        for cur, dirs, _f in os.walk(str(drive)):
+            visited += 1
+            if visited > budget:
+                return None
+            depth = len(Path(cur).parts) - base_depth
+            lower = {d.lower(): d for d in dirs}
+            # 先检查结构（即使已到最大深度也要看一眼本层）
+            if "bin" in lower:
+                binp = Path(cur) / lower["bin"]
+                try:
+                    if (binp / want_sub).is_dir():
+                        got, _msg = find_userdata(Path(cur), budget=800, mode=mode)
+                        if got:
+                            return got
+                except OSError:
+                    pass
+            if "interface" in lower:
+                try:
+                    if (Path(cur) / lower["interface"] / "my#data").is_dir():
+                        if _ud_mode_of(cur) == mode:
+                            got, _msg = find_userdata(Path(cur), budget=800,
+                                                      mode=mode)
+                            if got:
+                                return got
+                except OSError:
+                    pass
+            # 到了最大深度就不再往下走
+            if depth >= max_depth:
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in dirs
+                       if not d.startswith(".") and d.lower() not in _SCAN_SKIP]
+    except OSError:
+        return None
+    return None
 
 
 def resolve_account(userdata: Path, text: str):
@@ -2703,21 +2847,21 @@ def _png_bytes(img: QImage) -> bytes:
 # 接口：通用文字识别（标准含位置版） general —— 返回每行文字 + 包围盒，
 # 个人认证免费 1000 次/月，每月 1 号刷新（当月用不完不结转）。
 # 两种用法：
-#   ① 联网通道：在设置页填自己的 API Key / Secret Key；
-#   ② 本机通道：Windows.Media.Ocr，不联网、不耗额度（无密钥时的默认）。
-# 开源版不内置任何密钥——公开共用密钥会被滥用、很快失效。
+#   ① 默认通道：软件内置一组密钥（DEFAULT_*），用户什么都不用填；
+#   ② 自己的密钥：设置页里填 API Key / Secret Key，覆盖内置的那组。
+# 另一条通道是「本机 OCR」= Windows.Media.Ocr，不联网、不耗额度。
 BAIDU_OCR_URL = "https://aip.baidubce.com/rest/2.0/ocr/v1/general"
 BAIDU_TOKEN_URL = "https://aip.baidubce.com/oauth/2.0/token"
 BAIDU_OCR_FREE = 1000          # 个人认证每月免费次数
 BAIDU_CONSOLE_URL = "https://console.bce.baidu.com/ai/#/ai/ocr/overview/index"
 
-# 内置密钥留空：开源版请在设置页填自己的密钥，或用「本机 OCR」通道。
-DEFAULT_BAIDU_AK = ""
-DEFAULT_BAIDU_SK = ""
+# 内置（默认）密钥：用户什么都不填就能用；设置页里填自己的会覆盖这一组
+DEFAULT_BAIDU_AK = "cFXxKlr2mmC7U5USGAEq6xTy"
+DEFAULT_BAIDU_SK = "8jUGgKzfaiIcaVyQsKKC8NEpWOOIMWv0"
 
 # 密钥放模块级：识别都在工作线程里跑，拿不到主窗口的 cfg
 BAIDU_KEYS = {"ak": "", "sk": ""}
-OCR_CHANNEL = {"v": "local"}       # baidu / local（无密钥默认本机 OCR）
+OCR_CHANNEL = {"v": "baidu"}      # baidu / local
 _BAIDU_TOKEN = {"token": "", "exp": 0.0, "ak": ""}
 _OCR_LAST_ERR = ""
 
@@ -2731,7 +2875,7 @@ def baidu_key_path():
 def set_baidu_keys(ak, sk):
     """主窗口启动 / 保存时同步一份到这里
 
-    用户填了就用用户的；开源版内置密钥为空，需自行填写。
+    用户填了就用用户的，没填就用内置的那组（默认通道）。
     """
     ak = str(ak or "").strip() or DEFAULT_BAIDU_AK
     sk = str(sk or "").strip() or DEFAULT_BAIDU_SK
@@ -2943,7 +3087,10 @@ class ElideLabel(QLabel):
 
 
 class QiyuCommunityWorker(QThread):
-    """后台查社区奇遇流水，补本机缺失的触发时间（不花 JX3API 额度）。"""
+    """后台按「服务器 + 角色名」查一次社区流水，补触发时间（不花 JX3API 额度）。
+
+    社区前端 m 恒为 1、无分页，一次就返回该角色全部记录；不再逐个奇遇查。
+    """
     progress = Signal(int, int, str)
     done = Signal(dict, int, str)      # {奇遇名: time}, 请求次数, 错误
 
@@ -3728,6 +3875,10 @@ class AutoLocateWorker(QThread):
     """后台自动定位，避免扫描时界面卡住
 
     mode: live 正式服 / test 测试服（重制版体验服）
+
+    2026-12-09：当前服扫不到时，顺带扫一遍另一个服。用户经常会「选着测试服
+    却只装了正式服」，这时按测试服扫永远扫不到，看着就是「搜不到客户端」。
+    另一个服找到了就把它带回去，由界面提示并自动切过去。
     """
 
     done = Signal(object, str)
@@ -3739,6 +3890,16 @@ class AutoLocateWorker(QThread):
     def run(self):
         try:
             p, msg = auto_find_userdata(self.mode)
+            if not p:
+                other = "live" if self.mode == "test" else "test"
+                p2, msg2 = auto_find_userdata(other)
+                if p2:
+                    other_cn = "正式服" if other == "live" else "测试服"
+                    self.done.emit(
+                        p2,
+                        f"当前选的是{'测试服' if self.mode == 'test' else '正式服'}，"
+                        f"没扫到；但找到了{other_cn}客户端（{msg2}）")
+                    return
             self.done.emit(p, msg)
         except Exception:
             self.done.emit(None, "自动定位异常：" + traceback.format_exc(limit=1))
@@ -11203,8 +11364,7 @@ def ticket_decrypt(text):
 # 三道门都要过：X-Sk 签名 / body.ts（17 位）/ 票据 token。
 # 2026-11-20 反推自 MiCan，直接调用验证通过（真票据 + 假 deviceId 也能用）。
 PVP_BASE = "https://m.pvp.xoyo.com"
-# 推栏签名密钥：开源版不内置，请用环境变量 JX3_TUILAN_SIGN_KEY 提供。
-PVP_KEY = os.environ.get("JX3_TUILAN_SIGN_KEY", "").encode("utf-8")
+PVP_KEY = b"MaYoaMQ3zpWJFWtN9mqJqKpHrkdFwLd9DDlFWk2NnVR1mChVRI6THVe6KsCnhpoR"
 PVP_SALT = b"@#?.#@"
 
 
@@ -16560,6 +16720,36 @@ class UpdDownloadWorker(QThread):
             self.bad.emit("%s" % e)
 
 
+class PzLocalSnapWorker(QThread):
+    """后台读本机茗伊套装 + 从魔盒补齐装备详情（不做属性计算）。
+
+    2026-12-09：内置装备库删掉后，进配装页要先联网拿这一身 13 件的详情，
+    放 UI 线程会整窗卡 3~5 秒。这里只做「读库 + 并发联网」，属性计算仍留在
+    UI 线程用主 QJSEngine 跑（QJSEngine 非线程安全，不能跨线程用），那时
+    数据已全在缓存里，JS 计算只要几十毫秒。
+    """
+
+    done = Signal(dict)
+
+    def __init__(self, ownerkey, suit, db_path, mount, parent=None):
+        super().__init__(parent)
+        self.ownerkey = ownerkey
+        self.suit = suit
+        self.db_path = db_path
+        self.mount = mount
+
+    def run(self):
+        req = (self.ownerkey, self.suit, self.mount)
+        try:
+            snap, show = jcl_calc.read_suit(self.ownerkey, self.suit, self.db_path)
+            missing = [s["pos_cn"] for s in show if "详情缺失" in (s["name"] or "")]
+            self.done.emit({"req": req, "snap": snap, "show": show,
+                            "missing": missing})
+        except Exception as e:                   # noqa: BLE001
+            self.done.emit({"req": req,
+                            "err": "%s: %s" % (type(e).__name__, e)})
+
+
 class PzEquipWorker(QThread):
     """在线查一个角色的整身装备（JX3API /calcd/attribute）。
 
@@ -16585,6 +16775,38 @@ class PzEquipWorker(QThread):
             self.done.emit({"ok": False, "err": str(e)})
         except Exception as e:                    # noqa: BLE001
             self.done.emit({"ok": False, "err": "%s: %s" % (type(e).__name__, e)})
+
+
+class PzBoxEquipWorker(QThread):
+    """按 tabIndex 从魔盒免费接口批量拿权威装备详情（Name / IconID / 属性）。
+
+    只访问 node.jx3box.com —— 免费、不计 JX3API 额度；jcl_calc.fetch_equip_online
+    自带磁盘缓存与分类探测，同一个 tabindex 只联网一次。在线装备的名字、图标
+    ID、tooltip 一律从这里取，绝不读本机茗伊装备库：本机库装的是"另一个角色"
+    的数据（饮欢套），拿它兜底在线的拂照套必然串号。
+    """
+    done = Signal(dict)          # {tabindex: eq}
+
+    def __init__(self, tabs, parent=None):
+        super().__init__(parent)
+        self.tabs = list(tabs or [])
+
+    def run(self):
+        out = {}
+        if not jcl_calc:
+            self.done.emit(out)
+            return
+        for tab in self.tabs:
+            try:
+                eq = jcl_calc.fetch_equip_online(tab)
+            except Exception:                    # noqa: BLE001
+                eq = None
+            if eq:
+                try:
+                    out[int(tab)] = eq
+                except (TypeError, ValueError):
+                    pass
+        self.done.emit(out)
 
 
 class KeepOpenMenu(QMenu):
@@ -16699,9 +16921,14 @@ class MainWindow(QMainWindow):
                 and "--shot" not in sys.argv and "--selftest" not in sys.argv):
             self.btn_hw_taskbar.setChecked(True)
             QTimer.singleShot(1100, lambda: self._hw_taskbar_toggle(True))
-        # 启动后默认自动定位（设置页里可以关掉）
-        if auto_locate and self.cfg.get("auto_locate", True):
-            QTimer.singleShot(260, self.auto_locate)
+        # 启动后默认自动定位（设置页里可以关掉）。
+        # 2026-12-09：关掉自动定位也好、开关开着也好，只要「配置里存的路径已经
+        # 失效」（用户挪了游戏目录 / 换盘），就必须强制重定位一次——否则快照 /
+        # 配装 / 金钱会一直拿死路径去读，表现就是「改了路径就搜不到客户端」。
+        if auto_locate:
+            _cfg_dead = self._cfg_path_dead()
+            if _cfg_dead or self.cfg.get("auto_locate", True):
+                QTimer.singleShot(260, self.auto_locate)
 
         # 启动 3 秒后静默查一次更新。截图 / 自检模式不查，否则会卡在弹窗上。
         if not any(a.startswith("--shot") or a == "--selftest" for a in sys.argv):
@@ -20396,6 +20623,18 @@ class MainWindow(QMainWindow):
     def _equip_icon_arrived(self):
         """在线补到装备图标后，清掉 pixmap 缓存并重画配装页当前这套。"""
         MainWindow._PZ_PM_CACHE.clear()
+        # 在线模式重画在线那套；绝不能调 _pz_calc_local() —— 那会把本机角色
+        # 的装备铺到在线页上，名字/图标/详情全串号。
+        if getattr(self, "pz_src", "local") == "api":
+            hit = self.pz_api_cache.get(tuple(self.pz_api_role and (
+                str(self.pz_api_role.get("name") or ""),
+                str(self.pz_api_role.get("server") or ""))) or ())
+            if hit:
+                try:
+                    self._pz_render_api(hit[0], cached=True)
+                except Exception:
+                    pass
+            return
         if getattr(self, "pz_cur", None) is not None:
             try:
                 self._pz_calc_local()
@@ -25220,9 +25459,9 @@ class MainWindow(QMainWindow):
         rows, err = {}, ''
         try:
             if mingyi_money:
-                # 传设置里的客户端路径：不传时会退到 jcl_calc 硬编码的 5 个
-                # 常见安装目录，装在别的盘就报「未找到茗伊」。find_role_stat
-                # 会逐级上溯，传 ...\zhcn_hd\userdata 也能找到。
+                # 传本会话定位到的客户端路径（_money_root 已按正式/测试服分键并校验
+                # 目录是否还在）；find_role_stat 会逐级上溯，传 ...\zhcn_hd\userdata
+                # 也能找到。不传则退到 live_client_roots（进程/注册表/会话根）。
                 rows = mingyi_money.load_role_stat_direct(self._money_root()) or {}
                 err = mingyi_money.last_error() or ''
         except Exception as e:
@@ -25254,13 +25493,14 @@ class MainWindow(QMainWindow):
         headers = [title[k] for k in vis]
         t.setColumnCount(len(headers))
         t.setHorizontalHeaderLabels(headers)
-        # 表头跟数据列对齐：文字列(名字/门派/大区/服务器)左对齐，其余数字/金钱列右对齐。
-        # 默认表头居中会和下面数据错开半个列宽。
+        # 表头跟数据列对齐：文字列(名字/门派/大区/服务器)左对齐，其余数字/金钱列居中。
+        # 12-10：原来数值列右对齐，数字全吊在各列右边缘、左边缘参差，列宽铺满后又
+        # 把每列拉胖，视觉上稀稀拉拉。改居中后每列数字走一条中轴，表头也居中不再错位。
+        text_keys = ("name", "force", "region", "server")
         def _hdr_align(col, key):
             it = t.horizontalHeaderItem(col)
             if it is not None:
-                al = Qt.AlignLeft if key in ("name", "force", "region", "server") \
-                    else Qt.AlignRight
+                al = Qt.AlignLeft if key in text_keys else Qt.AlignHCenter
                 it.setTextAlignment(al | Qt.AlignVCenter)
         for c0, key in enumerate(vis):
             _hdr_align(c0, key)
@@ -25297,10 +25537,10 @@ class MainWindow(QMainWindow):
                     # 金钱用金砖/金/银/铜图标显示（QLabel 富文本，QTableWidgetItem 不支持多图标）
                     lb = QLabel(self._snap_money_html(r.get("money")))
                     lb.setTextFormat(Qt.RichText)
-                    lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    lb.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
                     lb.setStyleSheet(
                         "QLabel{background:transparent;border:none;color:%s;"
-                        "font-size:11.5px;padding-right:3px;}" % gold)
+                        "font-size:11.5px;}" % gold)
                     lb.setToolTip(detail)
                     t.setCellWidget(i, c, lb)
                     if mingyi_money:
@@ -25315,8 +25555,8 @@ class MainWindow(QMainWindow):
                     # QSS 里 item 左右各 8px padding，余量要够 16px+，否则长数字出省略号
                     col_w[key] = max(col_w[key], t.fontMetrics().horizontalAdvance(txt) + 22)
                 it = QTableWidgetItem(txt)
-                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter
-                                    if key not in ("name", "force", "region", "server")
+                it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter
+                                    if key not in text_keys
                                     else Qt.AlignLeft | Qt.AlignVCenter)
                 it.setForeground(QBrush(QColor(gold if is_gold else base)))
                 it.setToolTip(detail)     # 悬停整行 → 自绘气泡显示该角色全部信息
@@ -25330,8 +25570,8 @@ class MainWindow(QMainWindow):
         if vis and sk in vis:
             c = vis.index(sk)
             _hi = QTableWidgetItem(title.get(sk, sk) + (' ↓' if desc else ' ↑'))
-            _hi.setTextAlignment((Qt.AlignLeft if sk in ("name", "force", "region", "server")
-                                  else Qt.AlignRight) | Qt.AlignVCenter)
+            _hi.setTextAlignment((Qt.AlignLeft if sk in text_keys
+                                  else Qt.AlignHCenter) | Qt.AlignVCenter)
             t.setHorizontalHeaderItem(c, _hi)
             if sk in col_w:
                 t.setColumnWidth(c, col_w[sk] + 14)
@@ -25450,6 +25690,10 @@ class MainWindow(QMainWindow):
         self.pz_api_role = None      # {"name","server"}：在线模式查的是谁
         self.pz_api_cache = {}       # (name,server) -> (data, 取回时间)，同角色不重复花额度
         self.pz_api_worker = None
+        # 在线装备的权威详情（图标 ID / tooltip 原文）按 tabIndex 从魔盒免费接口拿，
+        # 不查本机茗伊库 —— 本机库是另一个角色的数据，拿它兜底必然串号（拂照→饮欢）。
+        self.pz_api_box_eq = {}      # tabIndex -> 魔盒装备详情
+        self.pz_api_box_worker = None
         self._pz_api_from_jump = False
         pg = QWidget()
         # 装备详情浮层的父控件（浮层贴行显示，点别处收起）
@@ -25620,12 +25864,25 @@ class MainWindow(QMainWindow):
         av.addLayout(hd); av.addSpacing(7)
         self.pz_lb_role = QLabel(''); self.pz_lb_role.setObjectName('pzRoleName')
         av.addWidget(self.pz_lb_role)
+        # meta 行：左＝等级/件数，右＝茗伊快照时间（同一行，别另占高度）
+        meta_row = QHBoxLayout(); meta_row.setSpacing(6)
+        meta_row.setContentsMargins(0, 0, 0, 0)
         self.pz_lb_meta = QLabel(''); self.pz_lb_meta.setObjectName('hint')
-        av.addWidget(self.pz_lb_meta)
+        self.pz_lb_snap = QLabel(''); self.pz_lb_snap.setObjectName('hint')
+        self.pz_lb_snap.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.pz_lb_snap.setToolTip("本机装备数据的快照时间（游戏内茗伊插件记录）")
+        meta_row.addWidget(self.pz_lb_meta, 1)
+        meta_row.addWidget(self.pz_lb_snap, 0)
+        av.addLayout(meta_row)
         div = QFrame(); div.setObjectName('pzDiv'); div.setFixedHeight(1)
         av.addSpacing(9); av.addWidget(div); av.addSpacing(7)
+        # 2026-12-10：照魔盒按心法切换属性行（DPS 12 / 奶 11 / T 12 项）。
+        # UI 预建最多 12 行，填充时按实际条数隐藏多余行（不再写死 11 行）。
         self.pz_attr_rows = []
-        for _name, _k, _p, _f in (jcl_calc._ATTR_MAP if jcl_calc else []):
+        _n_rows = max(12, len(jcl_calc._ATTR_MAP) if jcl_calc else 12)
+        for _i in range(_n_rows):
+            _name = (jcl_calc._ATTR_MAP[_i][0] if jcl_calc and _i < len(jcl_calc._ATTR_MAP)
+                     else '')
             r = QFrame(); r.setObjectName('pzAttrRow'); r.setFixedHeight(28)
             rl = QHBoxLayout(r); rl.setContentsMargins(9, 0, 9, 0); rl.setSpacing(6)
             nl = QLabel(_name); nl.setObjectName('sectLabel')
@@ -25633,7 +25890,7 @@ class MainWindow(QMainWindow):
             vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             rl.addWidget(nl); rl.addStretch(1); rl.addWidget(vl)
             av.addWidget(r); av.addSpacing(3)
-            self.pz_attr_rows.append((nl, vl))
+            self.pz_attr_rows.append((r, nl, vl))
         av.addStretch(1)
         body.addWidget(ac)
         return pg
@@ -25656,24 +25913,68 @@ class MainWindow(QMainWindow):
             p = Path(v)
             if p.is_dir() and not is_junk_path(p) and looks_like_userdata(p):
                 return p
-        # 老配置兜底：只有单一 userdata 键时两边都用它
+        # 老配置兜底：只有单一 userdata 键时两边都用它（但必须确认它确实是这个服，
+        # 否则「选了测试服、从没定位过体服」会把正式服路径当成测试服，跨服迁移
+        # 就变成同服迁移）。
         try:
             v = str(get("userdata", "") or "").strip()
         except Exception:
             v = ""
         if v:
             p = Path(v)
-            if p.is_dir() and not is_junk_path(p) and looks_like_userdata(p):
+            if (p.is_dir() and not is_junk_path(p) and looks_like_userdata(p)
+                    and _ud_mode_of(p) in ("", "test" if mode == "test" else "live")):
                 return p
+        # 配置里没有 / 已失效时，退回本会话定位到的路径（必须同服，不串服）
+        ud = getattr(self, "userdata", None)
+        if ud:
+            try:
+                p = Path(ud)
+                if (p.is_dir() and not is_junk_path(p) and looks_like_userdata(p)
+                        and _ud_mode_of(p) in ("", mode)):
+                    return p
+            except OSError:
+                pass
         return None
+
+    def _cfg_path_dead(self):
+        """配置里为「当前服」存的客户端路径是否已经失效（目录没了）。
+
+        用户的游戏安装位置变了（挪盘 / 重装到别处）后，配置里的旧路径就指向
+        一个不存在的目录。这时必须重新定位，不能因为「自动定位」开关是关的就
+        一直用死路径。返回 True = 该重定位。
+        """
+        get = getattr(self.cfg, "get", lambda *a, **k: "")
+        mode = str(get("client_mode", "live") or "live")
+        key = "client_path_test" if mode == "test" else "client_path_live"
+        for k in (key, "userdata", "game_dir"):
+            try:
+                v = str(get(k, "") or "").strip()
+            except Exception:
+                v = ""
+            if not v:
+                continue
+            try:
+                p = Path(v)
+                # 必须与 _money_root 的收口条件一致：目录在、不是垃圾路径、
+                # 真的是 userdata；老键还要确认它属于当前选的这个服。
+                if not (p.is_dir() and not is_junk_path(p) and looks_like_userdata(p)):
+                    continue
+                if k != key and _ud_mode_of(p) not in ("", mode):
+                    continue
+                return False        # 至少有一条真能用 → 不算失效
+            except OSError:
+                pass
+        return True                     # 一条有效的都没有 → 需要重新定位
 
     def _money_root(self):
         """按当前服类型取客户端路径，供快照 / 配装 / 金钱读取共用。
 
-        2026-12-08 修：以前固定先读 client_path_live，不看 client_mode。
-        用户先定位正式服、再切测试服后，两条路径都留在配置里，快照/配装/金钱
-        会全部串回正式服。现在测试服优先 client_path_test，正式服优先
-        client_path_live；老用户只有 userdata 键时仍兜底，game_dir 是最末兜底。
+        2026-12-08 修串服：按 client_mode 选正式服 / 测试服的配置键，不拿另一
+        个服的路径兜底；老用户只有 userdata 键时仍兜底，game_dir 是最末兜底。
+        2026-12-09 修路径失效（用户改了游戏安装位置就读不到）：从配置读出来的
+        路径必须先确认「目录还在且像 userdata」才用，失效就跳过；全部失效时
+        退回本次会话自动/手动定位到的 self.userdata，避免一直拿死路径去读。
         """
         get = getattr(self.cfg, "get", lambda *a, **k: "")
         mode = str(get("client_mode", "live") or "live")
@@ -25682,13 +25983,39 @@ class MainWindow(QMainWindow):
         keys = ("client_path_test", "userdata", "game_dir") \
             if mode == "test" else \
             ("client_path_live", "userdata", "game_dir")
+        mode_key = keys[0]              # 分服键本身按 mode 选过，不需要再验服类型
         for key in keys:
             try:
                 v = str(get(key, "") or "").strip()
             except Exception:
                 v = ""
-            if v:
+            if not v:
+                continue
+            # 用户挪了游戏目录 / 换盘后，配置里的旧路径可能已不存在：
+            # is_dir 拦死路径，looks_like_userdata 拦住残留空目录。
+            try:
+                p = Path(v)
+                if not (p.is_dir() and not is_junk_path(p) and looks_like_userdata(p)):
+                    continue
+                # 老键（userdata / game_dir）还可能在指向「另一个服」：
+                # userdata 每次都写成当前选中的那一份，选了测试服却没定位过体服时
+                # 它还停在正式服路径上——此时不能用它兜底，否则又串回正式服。
+                if key != mode_key and _ud_mode_of(p) not in ("", mode):
+                    continue
                 return v
+            except OSError:
+                pass
+        # 配置里的路径全部失效 → 退回本次会话已定位到的路径（自动/手动定位结果）
+        # 同样要确认它是当前选的这个服：会话路径可能是另一服的（选了体服但只装了正式服）
+        ud = getattr(self, "userdata", None)
+        if ud:
+            try:
+                p = Path(ud)
+                if (p.is_dir() and not is_junk_path(p)
+                        and _ud_mode_of(p) in ("", mode)):
+                    return str(p)
+            except OSError:
+                pass
         return ""
 
     def _local_money(self):
@@ -25701,7 +26028,7 @@ class MainWindow(QMainWindow):
         if not mingyi_money:
             return {}
         try:
-            warmed = mingyi_money.load_warmed_cache()
+            warmed = mingyi_money.load_warmed_cache(self._money_root())
             if warmed:
                 return warmed
             return mingyi_money.load_role_money(root=self._money_root())
@@ -25802,9 +26129,8 @@ class MainWindow(QMainWindow):
             else:
                 self._pz_refresh_api_list(force=api_force)
                 return
-        # game_dir 是从未写入的幽灵键，永远空 → 只查硬编码 5 个安装目录。
-        # 改用设置里真实存的 client_path_live；find_equip_db 要的是 zhcn_hd
-        # 根目录（_DB_REL 从 interface 起算），所以要去掉末尾的 userdata。
+        # _money_root() 已按正式/测试服分键取路径并校验存在性；find_equip_db
+        # 要的是 zhcn_hd 根目录（_DB_REL 从 interface 起算），所以去掉末尾 userdata。
         db = jcl_calc.find_equip_db(os.path.dirname(self._money_root()))
         if not db:
             self.pz_lb_state.setText("未找到游戏数据（equip_stat.v4.db）")
@@ -25868,8 +26194,14 @@ class MainWindow(QMainWindow):
         rows = getattr(self, "pz_rows", {})
         for rw in (rows.values() if isinstance(rows, dict) else rows):
             rw["row"].setVisible(False)
-        for _nl, vl in getattr(self, "pz_attr_rows", []):
+        # 标签也要复位：主属性/攻击行是随职业变的（治疗量、根骨…），
+        # 不清会残留上一个角色的行名。
+        _names = [x[0] for x in (jcl_calc._ATTR_MAP if jcl_calc else [])]
+        for i, (r, nl, vl) in enumerate(getattr(self, "pz_attr_rows", [])):
+            if i < len(_names):
+                nl.setText(_names[i])
             vl.setText("—")
+            r.setVisible(False)
         if getattr(self, "pz_lb_score", None):
             self.pz_lb_score.setText("—")
             self.pz_lb_role.setText("")
@@ -25893,22 +26225,51 @@ class MainWindow(QMainWindow):
     #  配色照游戏截图取色：词条绿、特效紫、套装黄；
     #  [N] 套装效果只在已穿件数 ≥ N 时绿，未达标按未激活灰。
     # ══════════════════════════════════════════════════════════════
+    # 12-09：颜色不再由文本猜，改按 desc 原文自带的 font 号（及 r/g/b）上色。
+    # 色值来源分两类：
+    #   ① 从游戏实拍 tooltip 逐像素取到：yellow/orange/green（品质等级黄、
+    #      装备分数橙、(+xx) 加成青绿，#f0f000 / #fc9000 / #78d89c）；
+    #   ② 与游戏 tooltip 观感对齐的白/灰/紫等（white/gray/purple/attr），
+    #      这几项尚未拿到原图逐像素校准，色值沿用旧值。
     _PZ_DT = {
-        "attr":   "#3ad170",   # 战斗属性词条（攻击/破防/无双/会心…整行绿）
-        "white":  "#eef0f3",
-        "gray":   "#9aa0a3",
-        "purple": "#8a86d8",   # 装备特效说明
-        "yellow": "#e8e94a",   # 套装名 / 套装条目 / 套装属性效果 / 诗句 / 品质等级
-        "green":  "#45b25f",   # 套装效果 [N]：件数达标才绿
-        "orange": "#e0a03c",   # 装备分数标签
-        "cyan":   "#7fc4d8",   # 秘境挑战标签
+        "attr":   "#00c648",   # font=105 战斗属性（攻击/破防/破招…）绿字
+        "white":  "#eef0f3",   # font=106 基础属性（体质/力道/近身伤害…）白字
+        "gray":   "#9aa0a3",   # font=107 绑定信息 / font=102 耐久 / 未穿套装件
+        "purple": "#8a86d8",   # font=113 附魔属性 / 装备特效说明
+        "yellow": "#f0f000",   # font=100 诗句&套装名 / font=163 品质等级
+        "green":  "#78d89c",   # font=192 (+xx) 强化加成 / font=108 [N] 达标
+        "orange": "#fc9000",   # font=101 装备分数
+        "cyan":   "#7fc4d8",   # 带 r/g/b 的彩色标签（如秘境挑战 154,200,204）
         "title":  "#eae2c8",
         "star":   "#d3b25c",
     }
 
+    # desc 原文的 font 号 → 语义色位。这套映射来自全库 911 份 desc 的统计
+    # （scripts 里跑过：font=106 有 5687 个节点、105 有 4029 个…），
+    # 每个 font 号都对应游戏 tooltip 里一类固定排版元素，不是猜的。
+    # 例外：带 r=/g=/b= 的节点（装备名、秘境挑战、竞技对抗）一律以 rgb 为准。
+    _PZ_FONT = {
+        60:  "name",     # 装备名（自带宽高，通常是品质色 rgb）
+        27:  "white",    # 总数 / 来源标签
+        45:  "white",    # 装备栏精炼
+        100: "yellow",   # 诗句 / 套装名
+        101: "orange",   # 装备分数
+        102: "gray",     # <不能拆解> / 耐久度
+        105: "attr",     # 战斗属性（外功攻击/破防/破招/无双…）
+        106: "white",    # 基础属性（体质/力道/身法/速度/近身伤害）
+        107: "gray",     # 已绑定 / 不可交易 / 可交易
+        108: "set",      # 套装成员 / [N] 套装效果（按穿着与件数覆盖黄/绿/灰）
+        113: "purple",   # 附魔属性 / 装备特效说明
+        161: "attr",     # 熔嵌孔属性
+        162: "white",    # 需要恶人谷
+        163: "context",  # 品质等级（黄）；秘境挑战这类带 rgb 时以 rgb 为准
+        165: "gray",     # 装备来源
+        192: "green",    # (+xx) 强化加成
+        334: "yellow",   # 可成长型神兵标签
+    }
+
     # 基础属性（白字，只有 (+xx) 加成是绿的）。其余战斗属性整行绿。
-    # 依据游戏内实测：外功防御/内功防御/体质/力道 都是白字，
-    # 外功攻击/破防/无双/会心/会效 才是绿字。
+    # 12-09 起只用于"没有 font 号"的兜底（desc 缺 font 时），正常路径走 _PZ_FONT。
     _PZ_BASE_ATTR = ("体质", "力道", "身法", "根骨", "元气",
                      "防御", "气血", "内力", "跑速")
 
@@ -25926,9 +26287,10 @@ class MainWindow(QMainWindow):
             return []
         # 茗伊的 image 不是标准 XML：属性写在 <image>…</image> 之间，
         # 例如 <image>w=24 h=24 path="fromiconid" frame=7529</image>。
+        # 12-09：同时抓 text 节点自己的 font/rgb——颜色依据就在这里。
         tok = re.compile(r'<image>\s*([^<]*?)\s*</image>'
-                         r'|<[Tt]ext>text="((?:[^"\\]|\\.)*)"', re.S)
-        out, buf, pend = [], "", ""
+                         r'|<[Tt]ext>text="((?:[^"\\]|\\.)*)"([^<]*)</text>', re.S)
+        out, segs, pend = [], [], ""
         for m in tok.finditer(desc):
             if m.group(1) is not None:
                 attrs = m.group(1)
@@ -25942,18 +26304,28 @@ class MainWindow(QMainWindow):
                 continue
             txt = m.group(2).replace("\\n", "\n").replace("\\t", "")
             txt = txt.replace("\\", "").replace("\t", "  ")
+            attrs = m.group(3) or ""
+            fm = re.search(r"font=(\d+)", attrs)
+            font = int(fm.group(1)) if fm else 0
+            rm = re.search(r"r=(\d+)\s+g=(\d+)\s+b=(\d+)", attrs)
+            rgb = (int(rm.group(1)), int(rm.group(2)), int(rm.group(3))) if rm else None
             if "\n" in txt:
                 head, _, tail = txt.partition("\n")
-                buf += head
-                line = buf.strip()
+                if head:
+                    segs.append((head, font, rgb))
+                line = "".join(s[0] for s in segs).strip()
                 if line:
-                    out.append((line, pend))
-                buf, pend = tail.strip(), ""
+                    out.append((line, pend, list(segs)))
+                segs, pend = [], ""
+                tail = tail.strip()
+                if tail:
+                    segs.append((tail, font, rgb))
             else:
-                buf += txt
-        line = buf.strip()
+                if txt:
+                    segs.append((txt, font, rgb))
+        line = "".join(s[0] for s in segs).strip()
         if line:
-            out.append((line, pend))
+            out.append((line, pend, list(segs)))
         return out
 
     @staticmethod
@@ -25978,12 +26350,16 @@ class MainWindow(QMainWindow):
     #   CommonPanel8 frame 5  = 秘境挑战（蓝色宝塔）
     #   CommonPanel8 frame 58 = 套装属性效果（显示器）
     #   FEPanel frame 42      = 未强化（灰色漩涡）
-    #   FEPanel frame 41/44   = 装备特效 / 加速特效（红眼）
+    #   FEPanel frame 41      = 附魔属性行（绿色漩涡，和列表里「小」附魔同一枚）
+    #   FEPanel frame 44      = 特效说明行（红眼）
+    # 12-10：41/44 原来是同一张 ench_big，两行特效图标一模一样；按全库统计，
+    # 41 出现在附魔属性行（172 次，「内功攻击提高389」这类），44 出现在特效
+    # 说明长句（35 次），所以 41 必须是绿色小附魔那枚。
     _PZ_UI_ICON = {
         ("CommonPanel8.UITex", "5"): "ui_jingmi.png",
         ("CommonPanel8.UITex", "58"): "ui_set.png",
         ("FEPanel.UITex", "42"): "fe_enh_off.png",
-        ("FEPanel.UITex", "41"): "ench_big.png",
+        ("FEPanel.UITex", "41"): "ench_small.png",
         ("FEPanel.UITex", "44"): "ench_big.png",
     }
 
@@ -26008,6 +26384,62 @@ class MainWindow(QMainWindow):
         base = os.path.basename(str(path or ""))
         fn = MainWindow._PZ_UI_ICON.get((base, str(frame)))
         return MainWindow._pz_ui_icon(fn) if fn else ""
+
+    def _pz_api_detail_html(self, e):
+        """在线装备详情：只用这条 equipList 记录自己，绝不读 pz_cur。
+
+        在线接口没有游戏原文 desc，拼不出熔嵌孔/套装那套 tooltip；那就老老实实
+        显示它给了的：名字、品质星级、精炼、五行石、附魔、属性行。字段缺失就
+        跳过，不编造。关键是点谁显示谁，不再弹出上一次本机角色的别的装备。
+        """
+        C = self._PZ_DT
+        def esc(t):
+            return (str(t).replace("&", "&amp;").replace("<", "&lt;")
+                    .replace(">", "&gt;"))
+        def row(color, text, size=13, icon=""):
+            ic = ('<img src="%s" width="16" height="16">' % icon) if icon else ""
+            return ('<div style="margin:0;line-height:150%%;">'
+                    '<span style="color:%s;font-size:%dpx;">%s%s</span></div>'
+                    % (color, size, ic, esc(text)))
+
+        def _int(v):
+            try:
+                return int(v or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        qcolor = {1: "#C8C8C8", 2: "#4CD964", 3: "#3E9BFF",
+                  4: "#A855F7", 5: "#FF9F0A"}
+        nm = str(e.get("itemName") or "在线装备")
+        q = _int(e.get("itemQuality"))
+        st, mx = _int(e.get("strengthLevel")), _int(e.get("maxStrengthLevel"))
+        cap_color = qcolor.get(q, C["white"])
+        out = [
+            '<table width="100%%" cellspacing="0" cellpadding="0"><tr>'
+            '<td align="left"><span style="color:%s;font-size:15px;">%s</span>'
+            '<span style="color:%s;font-size:12px;">%s</span></td>'
+            '<td align="right"><span style="color:%s;font-size:12px;">'
+            '装备栏精炼 %d/%d</span></td></tr></table>'
+            % (cap_color, esc(nm), C["star"], "★" * st, C["white"], st, mx),
+            '<div style="margin:3px 0 4px 0;"></div>',
+            row(C["cyan"], "在线数据 · 魔盒补图", 12),
+        ]
+        for a in (e.get("itemAttrib") or []):
+            if isinstance(a, dict):
+                t = a.get("name") or a.get("text")
+                v = a.get("value") or a.get("val")
+                if t:
+                    out.append(row(C["attr"], "%s%s" % (
+                        t, (" %s" % v) if v not in (None, "") else "")))
+            elif a:
+                out.append(row(C["attr"], "%s" % a))
+        stones = [s for s in (e.get("mountDiamond") or []) if isinstance(s, dict)]
+        if stones:
+            out.append(row(C["attr"], "熔嵌五行石 ×%d" % len(stones)))
+        for ench in (e.get("enchantEffects") or e.get("enchant") or []):
+            if isinstance(ench, dict) and ench.get("name"):
+                out.append(row(C["purple"], ench.get("name")))
+        return "".join(out)
 
     def _pz_detail_html(self, s, equipped_names):
         """单件装备 → 游戏同款详情 HTML（QTextBrowser 富文本子集）。"""
@@ -26051,6 +26483,34 @@ class MainWindow(QMainWindow):
                 return row(C["white"], esc(ln), 13, icon, lh)
             return row(C["attr"], esc(ln), 13, icon, lh)
 
+        def _hex(rgb):
+            return "#%02x%02x%02x" % (rgb[0], rgb[1], rgb[2])
+
+        def font_color(font, rgb):
+            """一个 text 节点该显示什么颜色：有 rgb 就用游戏给的 rgb，
+            否则查 font 号表。这是本函数唯一的取色入口。"""
+            if rgb:
+                return _hex(rgb)
+            key = self._PZ_FONT.get(font, "white")
+            if key == "name":                 # 装备名：无 rgb 时用标题米色
+                return C["title"]
+            if key in ("set", "context"):     # 套装成员 / 品质等级
+                return C["yellow"]
+            return C.get(key, C["white"])
+
+        def seg_row(segs, icon="", size=13, lh=150, override=None):
+            """按片段逐段上色（一行里可能混着 105 绿 + 192 绿加成等多段）。"""
+            ic = _icon_html(icon)
+            body = []
+            for t, font, rgb in segs:
+                if not t:
+                    continue
+                c = override or font_color(font, rgb)
+                body.append('<span style="color:%s;">%s</span>' % (
+                    c, re.sub(r" {2,}", lambda m: "&nbsp;" * len(m.group(0)), esc(t))))
+            return ('<div style="margin:0;line-height:%d%%;font-size:%dpx;">%s%s</div>'
+                    % (lh, size, ic, "".join(body)))
+
         name = s.get("name") or ""
         st = int(s.get("strength") or 0)
         mx = int(s.get("max_strength") or 0)
@@ -26088,9 +26548,9 @@ class MainWindow(QMainWindow):
             return False
 
         def is_ench_icon(ic):
-            # 红眼图标（FEPanel 41/44 → ench_big.png）= 大/小附魔特效标记。
-            # 这是渲染时最可靠的依据：desc 富文本里附魔属性行带红眼，五行石
-            # 词条带的是 fromiconid 金色石头图标。带红眼的属性行一律特效紫。
+            # 红眼图标（FEPanel 44 → ench_big.png）= 特效说明行标记。
+            # 12-10：41 是附魔属性行的绿色小附魔图标，不再算「特效」，
+            # 它的颜色跟着 font=113 走，图标照样显示。
             return bool(ic) and "ench_big" in str(ic)
 
         si = 0
@@ -26114,17 +26574,23 @@ class MainWindow(QMainWindow):
         lines = self._pz_desc_items(s.get("desc") or "")
         set_idx, set_name, set_total, set_count = -1, "", 0, 0
         set_rows = set()          # 真正的套装成员行（A / B 装备行）的下标
-        for i, (ln, _) in enumerate(lines):
+        for i, (ln, _, _) in enumerate(lines):
             m = re.match(r"^(.+)\((\d+)/(\d+)\)$", ln)
             if m and set_idx < 0:
                 set_idx, set_name, set_total = i, m.group(1), int(m.group(3))
                 continue
             if set_idx < 0:
                 continue
+            # 12-09：套装成员行一定排在第一条 [N] 效果之前，所以扫到 [N] 就该停。
+            # 原来只靠 <Shift> 提示行截断，而部分装备（如宴春指环）desc 里没有
+            # 这一行，扫描就会一路吃到诗句「三两买春酒…」，把它登记成套装成员，
+            # 渲染时按"未穿"染成灰色——同一句诗因此一半黄一半灰。
+            if re.match(r"^\[\d+\]", ln):
+                break
+            if ln.startswith("套装属性效果"):
+                continue
             if ln.startswith("<Shift") or ln.startswith("品质等级") or ln.startswith("装备分数"):
                 break
-            if re.match(r"^\[\d+\]", ln) or ln.startswith("套装属性效果"):
-                continue
             parts = [x.strip() for x in ln.split("/") if x.strip()]
             # 12-08：套装成员既有「A / B」双名行，也有单行部件名
             # （如「九幽阎罗·浪酬腰带」「宴戏浮犀·宴春链」）。原来只认
@@ -26136,13 +26602,26 @@ class MainWindow(QMainWindow):
             if any(p in equipped_names for p in parts):
                 set_count += 1
 
-        for idx, (ln, ln_icon) in enumerate(lines):
-            e = esc(ln)
+        for idx, (ln, ln_icon, segs) in enumerate(lines):
             # 非属性行会打断「同图标连续属性」的分组，重置去重基准
             if not re.search(r"(提高|增加)\d+", ln):
                 last_attr_icon[0] = ""
             # ── 用户要求不显示的行 ──
             if ln in ("不可交易",) or ln.startswith("总数："):
+                continue
+            # 游戏 tooltip 的操作提示行，两种写法都见过：
+            #   <Shift+鼠标右键打开装备操作菜单>（本机茗伊 desc）
+            #   <按住Shift键固定Tips，点击途径快速获取>（魔盒/线上详情）
+            # 原来只 startswith("<Shift")，后一种整行漏出来。按内容特征过滤，
+            # 不依赖具体前缀，免得游戏再加第三种写法又糊弄过去。
+            if ("Shift" in ln and ("固定Tips" in ln or "快速获取" in ln
+                                   or "打开装备操作菜单" in ln)) \
+                    or ln.startswith("<Shift"):
+                continue
+            # 顶部标题栏已经用「当前强化值」画了「装备栏精炼 N/M」；desc 里这行
+            # 是抓取那一刻的快照，数值常和当前不一致（截图里 0/6 与 6/8 并存），
+            # 重复且互相打架，直接跳过。
+            if "装备栏精炼" in ln:
                 continue
             if ln.startswith("外观名称") or ln.startswith("外观："):
                 continue
@@ -26150,13 +26629,14 @@ class MainWindow(QMainWindow):
             if ln.startswith("秘境挑战") or ln.startswith("竞技对抗"):
                 _lab = "秘境挑战" if ln.startswith("秘境挑战") else "竞技对抗"
                 ic = ln_icon or self._pz_ui_icon(self._PZ_LABEL_ICON.get(_lab, ""))
-                out.append(row(C["cyan"], e, 12, ic))
+                # 这两行 desc 自带 rgb（如秘境挑战 154,200,204），以 rgb 为准
+                out.append(seg_row(segs, ic, 12))
                 continue
             # 部位行（帽子 / 武器·短棒 / 戒指 …）：desc 里紧跟「总数」那行，
             # 位置固定，直接按 phase 判，不靠 POS_CN 文本匹配（武器/戒指对不上）
             if phase == 0:
                 phase = 1
-                out.append(row(C["white"], e))
+                out.append(seg_row(segs))
                 continue
             # ── 熔嵌孔 / 附魔 ──
             if ln.startswith("熔嵌孔"):
@@ -26165,125 +26645,93 @@ class MainWindow(QMainWindow):
                     ic = self._pz_icon_url(stones[si].get("icon"), stone=True)
                 si += 1
                 phase = 2
-                out.append(row(C["attr"], e, 13, ic))
+                out.append(seg_row(segs, ic, 13))
                 continue
-            if phase == 2 and ench_icon and re.search(r"提高\d+", ln):
-                # 附魔词条：desc 里没有「附魔」字样，只是一串属性；可能一条里
-                # 塞了 3 个属性（用多个空格分隔），拆开各配一次附魔图标。
-                # 12-08：优先用 desc 该行自带的 <image>（每种五行石图标不同，
-                # 如「力道提高36」是云冈石·裤 icon 28030），没有再退回附魔图标。
-                segs = [x for x in re.split(r"\s{2,}", ln) if x.strip()]
-                for sg in (segs or [ln]):
-                    out.append(attr_row(sg, attr_icon(ln_icon or ench_icon), lh=120))
+            if phase == 2 and ench_icon and len(ln) <= 40 \
+                    and re.search(r"提高\d+", ln):
+                # 附魔/五彩石词条：desc 自带 font（附魔 113 紫、五彩石 105 绿），
+                # 颜色直接跟着 font 走；同一行拆成多个属性时各配一次图标。
+                parts = [x for x in re.split(r"\s{2,}", ln) if x.strip()]
+                if len(parts) > 1 and all(len(s[0]) <= len(ln) for s in segs):
+                    for pg in parts:
+                        out.append(seg_row([(pg, segs[0][1], segs[0][2])],
+                                           attr_icon(ln_icon or ench_icon), lh=120))
+                else:
+                    out.append(seg_row(segs, attr_icon(ln_icon or ench_icon), lh=120))
                 continue
             # ── 需要等级 / 未强化 ──
             if ln.startswith("需要等级"):
                 phase = 3
-                out.append(row(C["white"], e))
+                out.append(seg_row(segs))
                 continue
             if ln.startswith("未强化"):
-                out.append(row(C["gray"], e, 13, ln_icon))
+                # font=161 同时用于「熔嵌孔」(绿) 和「未强化」(灰)，靠结构区分
+                out.append(seg_row(segs, ln_icon, 13, override=C["gray"]))
                 continue
             # ── 套装 ──
             if ln.startswith("能激活套装属性"):
                 phase = 5
-                out.append(row(C["yellow"], e))
+                out.append(seg_row(segs, override=C["yellow"]))
                 continue
             if ln.startswith("套装属性效果"):
                 ic = ln_icon or self._pz_ui_icon(
                     self._PZ_LABEL_ICON.get("套装属性效果", ""))
-                out.append(row(C["yellow"], e, 13, ic))
+                out.append(seg_row(segs, ic, 13, override=C["yellow"]))
                 continue
             m_bonus = re.match(r"^\[(\d+)\]", ln)
             if m_bonus:
-                # [N] 是「穿满 N 件才激活」的套装效果，不是状态说明：
-                # 当前件数不够就按未激活处理（同未穿的套装成员行灰字），
-                # 达标才绿。N 从文案里取，[2]/[4]/[6] 等所有套装通用。
+                # [N] 是「穿满 N 件才激活」的套装效果：当前件数不够按未激活灰，
+                # 达标用游戏 tooltip 的套装绿 #00c648（从游戏实拍逐像素取的），
+                # 不能拿 font=108 的黄、也不能用 (+xx) 的青绿。
                 need = int(m_bonus.group(1))
-                out.append(row(C["green"] if set_count >= need else C["gray"], e))
+                out.append(seg_row(
+                    segs, override=C["attr"] if set_count >= need else C["gray"]))
                 continue
             if re.match(r"^.+\(\d+/\d+\)$", ln):        # 元元·酣暮(4/5)
                 phase = 5
                 if idx == set_idx and set_total:
-                    e = esc("%s(%d/%d)" % (set_name, set_count, set_total))
-                out.append(row(C["yellow"], e))
+                    f0 = segs[0][1] if segs else 0
+                    r0 = segs[0][2] if segs else None
+                    segs = [("%s(%d/%d)" % (set_name, set_count, set_total), f0, r0)]
+                out.append(seg_row(segs, override=C["yellow"]))
                 continue
-            # 12-08：只认重算时登记的套装成员行。原来用 phase==5 兜底会把
-            # <Shift> 提示、诗句、品质等级、装备分数、推荐心法全当成套装条目
-            # 染成灰色，导致这些行颜色不对、Shift 提示也删不掉。
+            # 只认重算时登记的套装成员行（「A / B」两件穿任一即黄，与计数一致）
             if idx in set_rows:
-                # 「A / B」两件都属于该套装（如 苍饮·欢饮腰带 / 元元·酣漪腰带），
-                # 穿任意一件就染黄，和上面的计数口径一致。
                 parts = [x.strip() for x in ln.split("/") if x.strip()]
                 on = any(n in equipped_names for n in parts)
-                out.append(row(C["yellow"] if on else C["gray"], e))
+                out.append(seg_row(segs, override=C["yellow"] if on else C["gray"]))
                 continue
             if " / " in ln:                              # 非套装段的「/」行
                 on = any((n or "").strip() in equipped_names
                          for n in ln.split("/"))
-                out.append(row(C["yellow"] if on else C["gray"], e))
+                out.append(seg_row(segs, override=C["yellow"] if on else C["gray"]))
                 continue
             # ── 尾部 ──
             if ln.startswith("<Shift"):
-                # 用户要求不显示这行提示；但要留标记，后面那句诗才是黄字
-                after_hint = True
+                # 用户要求不显示这行提示
                 continue
-            if ln.startswith("品质等级"):
-                m = re.match(r"^(品质等级)(\d+)\s*(.*)$", ln)
-                if m:
-                    # 品质等级和 (+83) 必须在同一行：分开 append 会被 QTextDocument
-                    # 拆成两段（各自一个 div 就是两行）
-                    segs = [(C["yellow"], esc(m.group(1) + m.group(2)))]
-                    if m.group(3):
-                        segs.append((C["green"], " " + esc(m.group(3))))
-                    out.append(row2(segs))
-                    continue
-            if ln.startswith("装备分数"):
-                m = re.match(r"^(装备分数)(\d+)\s*(.*)$", ln)
-                if m:
-                    segs = [(C["orange"], esc(m.group(1))),
-                            (C["white"], esc(m.group(2)))]
-                    if m.group(3):
-                        segs.append((C["green"], " " + esc(m.group(3))))
-                    out.append(row2(segs))
-                    continue
-            if ln.startswith("推荐心法"):
-                out.append(row(C["white"], e))
+            if ln.startswith("品质等级") or ln.startswith("装备分数") \
+                    or ln.startswith("推荐心法"):
+                # 品质等级 163→黄、(+83) 192→绿；装备分数 101→橙，均由 font 决定
+                out.append(seg_row(segs))
                 continue
-            # 武器/暗器伤害行（「武器伤害提高177-295  速度1.7…」）：白字，
-            # 不能当特效（它是长句，会掉到最后的紫色分支）
+            # 附魔属性 / 装备特效说明：font=113 紫，带红眼图标。
+            # 必须在「伤害提高」判断之前——特效长句里常有「使最终伤害提高1%」，
+            # 原来先命中伤害行分支，图标就被丢掉了（截图里那行缺图标）。
+            if is_ench_icon(ln_icon):
+                out.append(seg_row(segs, ln_icon, 13, lh=120))
+                continue
+            # 武器/暗器伤害行（「近身伤害提高488-813  速度1.5」）：font=106 白
             if "伤害提高" in ln:
-                out.append(row(C["white"], e))
+                out.append(seg_row(segs))
                 continue
-            # 12-08：大/小附魔的属性行（如「无双等级提高12」，来自当前装备实际
-            # 装的附魔 AttriName）统一用特效紫，和同段的附魔脚本说明一致；
-            # 五行石属性词条（力道/会心…提高）不在 ench_attrs 里，保持绿色。
-            # 带红眼图标（ench_big）的说明行同样是附魔特效——即便正文里含
-            # 「提高81」「力道提高36」这种数字属性短语，也一律紫，不能被
-            # 下面的通用词条分支按 attr_row 判成白/绿。
-            if is_ench_icon(ln_icon) or is_ench_icon(ench_icon) \
-                    or (re.search(r"(提高|增加)\d+", ln) and is_ench_attr(ln)):
-                out.append(row(C["purple"], e, 13, ln_icon, lh=120))
-                continue
-            # ── 词条（基础属性白字+绿加成，战斗属性整行绿）──
-            # 12-08：不再用 len<=24 卡长度。真实表里存在「外功会心等级提高52，
-            # 外功攻击提高104，外功会心效果等级提高208」这类多属性逗号长行，
-            # 长度卡会让它们掉进兜底被染成特效紫，和短词条颜色不一致。
-            # 改为看内容：含「提高/增加+数字」即属性行，长短口径统一。
+            # ── 词条（颜色由 font=105 绿 / 106 白 / 192 加成绿决定）──
             if re.search(r"(提高|增加)\d+", ln):
                 phase = 1
-                # 12-08：把 desc 该行自带的 <image> 传进去，否则「力道提高36」
-                # 这类属性词条虽然解析出了图标，渲染时却丢了（截图里没图标）。
-                # 连续同图标的多条属性只在第一条显示图标；行距收紧更紧凑。
-                out.append(attr_row(ln, attr_icon(ln_icon), lh=120))
+                out.append(seg_row(segs, attr_icon(ln_icon), lh=120))
                 continue
-            # ── 其余：装备特效（紫，带红眼图标）vs 诗句（黄，纯文本）──
-            # 12-08：原来只靠「前面出现过 Shift 行」推断诗句，不同装备 desc
-            # 结构不一（有的没有 Shift 提示行），同一句诗就会在紫/黄之间跳。
-            # 改为看行自身：Shift 之后、或无图标的纯文本 → 诗句黄；带图标 → 特效紫。
-            poem = after_hint or not ln_icon
-            out.append(row(C["yellow"] if poem else C["purple"], e, 13,
-                           "" if poem else ln_icon))
+            # ── 其余：诗句 font=100 黄；无 font 的纯文本兜底白字 ──
+            out.append(seg_row(segs))
         return "".join(out)
 
     def _pz_row_of(self, w):
@@ -26314,14 +26762,55 @@ class MainWindow(QMainWindow):
         用页面内浮层而不是 Qt.Popup：Popup 会抢鼠标，点另一件装备得点两次
         才能换；浮层只靠 eventFilter 里「点到别处就收」关闭，单击即可换件。
         """
+        page = getattr(self, "pz_page", None)
+        if page is None:
+            return
+        # 在线模式：详情只认当前在线装备自己那条记录，绝不读 pz_cur ——
+        # pz_cur 是上一次本机角色的 show，点在线"拂照"会弹出本机"饮欢"。
+        if getattr(self, "pz_src", "local") == "api":
+            e = (getattr(self, "pz_api_detail", None) or {}).get(pos_key)
+            if not e:
+                return
+            html = self._pz_api_detail_html(e)
+            pop = getattr(self, "_pz_pop", None)
+            if pop is None:
+                pop = QFrame(page)
+                pop.setObjectName("pzDetailPop")
+                pop.setStyleSheet(
+                    "QFrame#pzDetailPop{background:#0b0c10;"
+                    "border:1px solid rgba(255,255,255,0.14);}")
+                lay = QVBoxLayout(pop)
+                lay.setContentsMargins(12, 10, 12, 10)
+                lay.setSpacing(0)
+                br = QTextBrowser(pop)
+                br.setFrameShape(QFrame.NoFrame)
+                br.setOpenExternalLinks(False)
+                br.setStyleSheet("QTextBrowser{background:transparent;border:none;}")
+                br.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                br.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+                br.document().setDocumentMargin(0)
+                f = QFont("Microsoft YaHei")
+                f.setPixelSize(13)
+                br.document().setDefaultFont(f)
+                lay.addWidget(br)
+                self._pz_pop = pop
+                self._pz_pop_txt = br
+            br = self._pz_pop_txt
+            W = 420
+            br.setHtml(html)
+            br.document().setTextWidth(W - 26)
+            need_h = int(br.document().size().height()) + 24
+            H = max(140, min(need_h, max(160, page.height() - 24)))
+            pop.resize(W, H)
+            self._pz_pop_place(pop, pos_key, W, H, page)
+            pop.raise_()
+            br.verticalScrollBar().setValue(0)
+            return
         res = getattr(self, "pz_cur", None) or {}
         show = res.get("show") or []
         s = next((x for x in show if x.get("pos") == pos_key), None)
         if not s or not (s.get("desc") or ""):
-            return          # 在线数据没有 desc：宁可不弹，也不弹错
-        page = getattr(self, "pz_page", None)
-        if page is None:
-            return
+            return          # 本机数据没有 desc：宁可不弹，也不弹错
         equipped = {x.get("name") for x in show if x.get("name")}
         pop = getattr(self, "_pz_pop", None)
         if pop is None:
@@ -26355,6 +26844,13 @@ class MainWindow(QMainWindow):
         pop.resize(W, H)
 
         # 位置：贴在装备行右侧；右边放不下就翻到左侧；纵向不越出页面
+        self._pz_pop_place(pop, pos_key, W, H, page)
+        pop.show()
+        pop.raise_()
+        br.verticalScrollBar().setValue(0)
+
+    def _pz_pop_place(self, pop, pos_key, W, H, page):
+        """详情浮层定位：贴在装备行右侧，右边不够翻到左侧，越界收回页内。"""
         row = next((w for w, k in getattr(self, "pz_row_index", {}).items()
                     if k == pos_key), None)
         if row is not None:
@@ -26368,12 +26864,10 @@ class MainWindow(QMainWindow):
         x = max(8, min(x, max(8, page.width() - W - 8)))
         y = max(8, min(y, max(8, page.height() - H - 8)))
         pop.move(x, y)
-        pop.show()
-        pop.raise_()
-        br.verticalScrollBar().setValue(0)
 
     def _pz_fill_ench(self, icon_lb, text_lb, tag, items):
-        """小/大附魔：有真图标才画，没图标就只留名字；不弹 tooltip。"""
+        """小附魔 / 五彩石 / 大附魔：优先用条目自己的物品图标，没有才退回
+        类别图标；不弹 tooltip。"""
         # 用户要求取消附魔悬停弹窗：这里连设置 tooltip 都不做，QSS 里那层
         # 全局 QToolTip 不会触发。
         icon_lb.setToolTip("")
@@ -26386,9 +26880,14 @@ class MainWindow(QMainWindow):
             return
         text_lb.setFixedWidth(96)
         e = items[0]
-        # 统一成魔盒口径：只看小/大类别，不再用附魔自己的物品图标
-        pm = self._pz_ench_pixmap(tag, 18)
-        if pm is not None:
+        # 12-09：条目自带 IconID（附魔表/魔盒接口都给了），先用自己的图标——
+        # 原来一律画成"小/大附魔"类别图标，远风·腰、五彩石、镇渊石、河清砂
+        # 全长得一模一样（用户三个红框圈的就是这个）。
+        own = self._pz_icon_url((e or {}).get("icon"))
+        pm = QPixmap(own) if own else None
+        if pm is None or pm.isNull():
+            pm = self._pz_ench_pixmap(tag, 18)
+        if pm is not None and not pm.isNull():
             icon_lb.setPixmap(pm)
             icon_lb.setVisible(True)
         else:
@@ -26412,9 +26911,60 @@ class MainWindow(QMainWindow):
         mount = int(self.pz_sel_mount.value or 0)
         role = next((r for r in self.pz_roles if r["ownerkey"] == self.pz_ownerkey), None)
         role = role or {}
-        res = jcl_calc.analyze_role(
-            self.pz_ownerkey, suit, getattr(self, "pz_db", ""),
-            mount=mount, force=role.get("force", 0), engine=self.pz_eng)
+        # 2026-12-09：装备详情没有内置库了，全走魔盒 → 必须后台读，别卡窗口。
+        w = getattr(self, "_pz_snap_worker", None)
+        if w is not None and w.isRunning():
+            # 上一个角色的读取还没回来：记一笔，等它结束再按最新选择重算；
+            # 同时把 req 改成最新选择，让在途结果被判过期，不闪旧角色的属性。
+            self._pz_pending = True
+            self._pz_local_req = (self.pz_ownerkey, suit, mount)
+            return
+        self._pz_local_req = (self.pz_ownerkey, suit, mount)
+        w = PzLocalSnapWorker(self.pz_ownerkey, suit, getattr(self, "pz_db", ""),
+                              mount, self)
+        w.done.connect(self._pz_local_done)
+        self._pz_snap_worker = w
+        self.pz_lb_state.setText("读取装备详情…")
+        w.start()
+
+    def _pz_local_done(self, payload):
+        self._pz_snap_worker = None
+        # 2026-12-10 竞态守卫：主页点角色→先按本机进页（起了本 worker），
+        # 本机没这个角色又切到在线。本 worker 在途结果回来时 pz_src 已是 api，
+        # 若照常回填会把在线右侧（点点回忆）覆盖成本机上一个角色（斩咎·苍云）。
+        # 来源已不是本机就直接丢弃，绝不碰右侧面板。
+        if getattr(self, "pz_src", "local") != "local":
+            return
+        req = getattr(self, "_pz_local_req", None)
+        if payload.get("req") != req:
+            # 过期结果：如果期间用户又切了角色/套装，按最新选择重来一次
+            if getattr(self, "_pz_pending", False):
+                self._pz_pending = False
+                self._pz_calc()
+            return                          # 用户已切角色/套装，丢掉过期结果
+        if payload.get("err"):
+            self.pz_lb_state.setText(("读取失败：" + payload["err"])[:44])
+            if getattr(self, "_pz_pending", False):
+                self._pz_pending = False
+                self._pz_calc()
+            return
+        ownerkey, suit, mount = req
+        role = next((r for r in getattr(self, "pz_roles", [])
+                     if r["ownerkey"] == ownerkey), None) or {}
+        if not mount:
+            mount = jcl_calc.FORCE_MOUNT.get(role.get("force", 0), 10268)
+        try:
+            raw, err = jcl_calc.calc_attributes(
+                payload.get("snap") or {}, mount=mount, engine=self.pz_eng)
+        except Exception as e:               # noqa: BLE001
+            raw, err = {}, "%s: %s" % (type(e).__name__, e)
+        res = {
+            "ok": not err, "err": err,
+            "show": payload.get("show") or [], "raw": raw,
+            "formatted": jcl_calc.format_attrs(raw, mount=mount) if not err else [],
+            "missing": payload.get("missing") or [], "mount": mount,
+            "mount_name": jcl_calc.MOUNT_NAMES.get(mount, "心法%s" % mount),
+        }
         self.pz_cur = res
 
         qcolor = {1: "#C8C8C8", 2: "#4CD964", 3: "#3E9BFF", 4: "#A855F7", 5: "#FF9F0A"}
@@ -26494,11 +27044,14 @@ class MainWindow(QMainWindow):
                     sl.setText("·")
                 sl.setToolTip("")
                 rw["sbox"].addWidget(sl)
-            # ④ 小附魔 / 大附魔（图标 + 名称，名称前带 小·/大· 区分）
+            # ④ 小附魔 / 五彩石·大附魔（图标用条目自己的，名称前带 小·/石·/大· 区分）
             sm_e = (s.get("small_ench") or [])
             bg_e = (s.get("big_ench") or [])
+            st_e = (s.get("stone_ench") or [])
             self._pz_fill_ench(rw["ei_s"], rw["et_s"], "小", sm_e)
-            self._pz_fill_ench(rw["ei_b"], rw["et_b"], "大", bg_e)
+            # 右侧槽位：五彩石优先（只有武器/暗器有），没有五彩石才显示大附魔
+            self._pz_fill_ench(rw["ei_b"], rw["et_b"],
+                               "石" if st_e else "大", st_e or bg_e)
         pass
         self.pz_lb_score.setText(str(int(role.get("score", 0) or 0)))
         self.pz_lb_role.setText("%s · %s" % (role.get("name", ""), role.get("force_cn", "")))
@@ -26522,9 +27075,18 @@ class MainWindow(QMainWindow):
             self.pz_mount_icon.setToolTip(mount_name)
         self.pz_lb_meta.setText("Lv.%s · %d 件装备" % (
             role.get("level", "") or "-", len(res.get("show") or [])))
-        fm = dict(res["formatted"]) if res["ok"] else {}
-        for nl, vl in self.pz_attr_rows:
-            vl.setText(fm.get(nl.text(), "—"))
+        # 快照时间：本机数据来自茗伊 OwnerInfo.time（unix 秒），与快照页同口径
+        self.pz_lb_snap.setText(self._snap_stamp(role.get("time")))
+        # 行名随职业变（治疗量 / 根骨…），按位置同步标签再填值
+        fm = res.get("formatted") if (res.get("ok") and res.get("formatted")) else []
+        for i, (r, nl, vl) in enumerate(self.pz_attr_rows):
+            if i < len(fm):
+                nl.setText(fm[i][0])
+                vl.setText(fm[i][1])
+                r.setVisible(True)
+            else:
+                vl.setText("—")
+                r.setVisible(False)
         # 工具条上不再重复角色/心法（属性卡头部已有），只在缺失或出错时提示
         if res.get("missing"):
             self.pz_lb_state.setText("缺装备详情：%s" % "、".join(
@@ -26533,6 +27095,10 @@ class MainWindow(QMainWindow):
             self.pz_lb_state.setText("")
         if res.get("err"):
             self.pz_lb_state.setText(res["err"][:44])
+        # 期间用户又切了角色/套装 → 用最新选择再跑一次
+        if getattr(self, "_pz_pending", False):
+            self._pz_pending = False
+            self._pz_calc()
 
     # ── 在线查询（JX3API /calcd/attribute）─────────────────────────
     # 额度红线：只有用户主动选「在线」、点角色、或从首页跳过来时才会发请求；
@@ -26624,12 +27190,52 @@ class MainWindow(QMainWindow):
         w.start()
 
     def _pz_api_done(self, r, key):
+        # 对称守卫：在线查询在途时用户切回本机，结果回来不能盖掉本机右侧。
+        if getattr(self, "pz_src", "local") != "api":
+            return
         if r.get("ok"):
             data = r.get("data") or {}
             self.pz_api_cache[key] = (data, time.time())
+            self._pz_api_fill_box(data)
             self._pz_render_api(data)
             return
         self._pz_api_fail(str(r.get("err") or "在线查询失败"))
+
+    def _pz_api_fill_box(self, data, force=False):
+        """按在线装备的 tabIndex 去魔盒拿权威详情（图标 ID / tooltip 原文）。
+
+        魔盒接口免费、不计 JX3API 额度；fetch_equip_online 自带磁盘缓存，
+        同一件装备只联网一次。缺失的装备留空，图标照常走 CDN 下载器。
+        """
+        if not jcl_calc:
+            return
+        tabs = []
+        for e in data.get("equipList") or []:
+            if not isinstance(e, dict):
+                continue
+            try:
+                tab = int(e.get("tabIndex") or 0)
+            except (TypeError, ValueError):
+                continue
+            if tab > 0 and (force or tab not in self.pz_api_box_eq):
+                tabs.append(tab)
+        if not tabs:
+            return
+        if self.pz_api_box_worker is not None and self.pz_api_box_worker.isRunning():
+            return
+        w = PzBoxEquipWorker(tabs, self)
+
+        def _got(out):
+            if getattr(self, "pz_src", "local") != "api":
+                return   # 魔盒详情在途期间已切回本机：丢弃，别重画在线数据
+            self.pz_api_box_eq.update(out or {})
+            MainWindow._PZ_PM_CACHE.clear()
+            self._pz_render_api(data, cached=True)
+
+        w.done.connect(_got)
+        w.finished.connect(lambda: setattr(self, "pz_api_box_worker", None))
+        self.pz_api_box_worker = w
+        w.start()
 
     def _pz_api_fail(self, msg):
         """在线查不到：清空页面 + 一行原因；从首页跳过来的再补一个说明。"""
@@ -26657,8 +27263,14 @@ class MainWindow(QMainWindow):
             except (TypeError, ValueError):
                 continue
         rev = {v: k for k, v in (jcl_calc.POS or {}).items()}
+        # 2026-12-08：在线详情源，按部位 key 存当前在线装备自己那条记录。
+        # 详情浮层只读这里，绝不再读 pz_cur（那是上一次本机角色的装备，
+        # 点"拂照"弹出"饮欢"的根因）。
+        self.pz_api_detail = {}
         for key, rw in self.pz_rows.items():
             e = items.get(rev.get(key, -1))
+            if e:
+                self.pz_api_detail[key] = e
             rw["row"].setVisible(True)
             if not e:                       # 该部位没装备：留空槽，别错行
                 rw["icon"].clear()
@@ -26685,10 +27297,11 @@ class MainWindow(QMainWindow):
                     return 0
             cap, st = _int(e.get("maxStrengthLevel")), _int(e.get("strengthLevel"))
             icon_id = _int(e.get("iconId"))
-            if not icon_id or not jcl_calc.icon_path(icon_id):
-                # iconId 偶尔和本地图标库对不上，退回按装备 ID 查本地详情
-                eq = jcl_calc.find_equip(_int(e.get("tabIndex")))
-                icon_id = _int((eq or {}).get("_IconID")) or icon_id
+            # 2026-12-08：在线装备不再查本机茗伊库。本机库装的是另一个角色的
+            # 数据（如本机"饮欢"套 vs 在线"拂照"套），按 tabIndex 兜底必然串号。
+            # 图标 ID 一律以魔盒按 tabIndex 拿到的权威详情为准，再走 CDN 下载。
+            box_eq = self.pz_api_box_eq.get(_int(e.get("tabIndex"))) or {}
+            icon_id = _int(box_eq.get("_IconID")) or icon_id
             pm = self._pz_pixmap(icon_id, 34, gold=(cap > 0 and st >= cap))
             if pm is not None:
                 rw["icon"].setPixmap(pm)
@@ -26730,36 +27343,68 @@ class MainWindow(QMainWindow):
             small = [x for x in small if x["name"]]
             big = [{"name": (e.get("maxEnchant") or {}).get("itemName")}]
             big = [x for x in big if x["name"]]
+            # colorDiamond 是五彩石，不能塞进"大附魔"（12-09 修）
             cd = (e.get("colorDiamond") or {}).get("itemName")
-            if cd:
-                big.append({"name": cd})
+            stone = [{"name": cd}] if cd else []
             self._pz_fill_ench(rw["ei_s"], rw["et_s"], "小", small)
-            self._pz_fill_ench(rw["ei_b"], rw["et_b"], "大", big)
+            self._pz_fill_ench(rw["ei_b"], rw["et_b"],
+                               "石" if stone else "大", stone or big)
 
         # 右侧属性面板：直接用接口算好的 panelList，不再本地重算（会缺套装/心法加成）
         panel = {}
         for p in d.get("panelList") or []:
             if isinstance(p, dict) and p.get("name"):
                 panel[str(p["name"])] = p
-        api2ui = {"基础攻击": "基础攻击", "面板攻击": "面板攻击", "会心等级": "会心",
-                  "会心效果等级": "会心效果", "加速等级": "加速", "破防等级": "破防",
-                  "无双等级": "无双", "气血上限": "最大气血值", "御劲等级": "御劲",
-                  "化劲等级": "化劲", "力道": "力道"}
-        vals = {}
-        for src, ui in api2ui.items():
-            p = panel.get(src) or {}
-            v, pc = p.get("value"), p.get("percent")
+
+        def pick(*names):
+            """先精确匹配，再按包含关系兜底（接口对内外功/治疗的字段名不统一）。"""
+            for n in names:
+                if n in panel:
+                    return panel[n]
+            for k, p in panel.items():
+                if any(n in k for n in names):
+                    return p
+            return {}
+
+        def fmt(p):
+            v, pc = (p.get("value"), p.get("percent")) if p else (None, None)
             try:
                 if pc is None:
-                    vals[ui] = "%d" % int(v or 0)
-                elif v:
-                    vals[ui] = "%d / %.2f%%" % (int(v), float(pc))
-                else:
-                    vals[ui] = "%.2f%%" % float(pc)
+                    return "%d" % int(v or 0)
+                if v:
+                    return "%d / %.2f%%" % (int(v), float(pc))
+                return "%.2f%%" % float(pc)
             except (TypeError, ValueError):
-                vals[ui] = "—"
-        for nl, vl in self.pz_attr_rows:
-            vl.setText(vals.get(nl.text(), "—"))
+                return "—"
+
+        # 内功职业接口给「内功攻击」，治疗给「治疗量」，主属性按心法给单项
+        atk = pick("面板攻击", "内功攻击", "外功攻击", "攻击量")
+        heal = bool(pick("治疗量", "面板治疗")) and not pick("面板攻击", "内功攻击", "外功攻击")
+        main = next((n for n in ("力道", "身法", "元气", "根骨") if n in panel), "力道")
+        vals = [
+            ("治疗量" if heal else "面板攻击",
+             fmt(pick("治疗量", "面板治疗") if heal else atk)),
+            ("基础治疗量" if heal else "基础攻击",
+             fmt(pick("基础治疗量", "基础治疗") if heal
+                 else pick("基础攻击", "基础内功攻击", "基础外功攻击"))),
+            ("会心", fmt(pick("会心等级", "会心"))),
+            ("会心效果", fmt(pick("会心效果等级", "会心效果"))),
+            ("加速", fmt(pick("加速等级", "加速"))),
+            (main, fmt(panel.get(main) or {})),
+            ("破防", fmt(pick("破防等级", "破防"))),
+            ("无双", fmt(pick("无双等级", "无双"))),
+            ("最大气血值", fmt(pick("气血上限", "气血", "气血最大值"))),
+            ("御劲", fmt(pick("御劲等级", "御劲"))),
+            ("化劲", fmt(pick("化劲等级", "化劲"))),
+        ]
+        for i, (r, nl, vl) in enumerate(self.pz_attr_rows):
+            if i < len(vals):
+                nl.setText(vals[i][0])
+                vl.setText(vals[i][1])
+                r.setVisible(True)
+            else:
+                vl.setText("—")
+                r.setVisible(False)
         try:
             score = int(d.get("equipScore") or 0)
         except (TypeError, ValueError):
@@ -26773,6 +27418,8 @@ class MainWindow(QMainWindow):
         n_eq = sum(1 for i in items if 0 <= i <= 12)   # 只数 13 个装备槽，坐骑不算
         self.pz_lb_meta.setText("%s · %d 件装备" % (
             d.get("seasonName") or "-", n_eq))
+        # 在线是实时拉取，没有本机快照时间；留空避免误导
+        self.pz_lb_snap.setText("")
         # 套装/心法下拉跟着在线数据走，别留着上一个本机角色的「第1套 / 毒经」
         try:
             kf_id = int(d.get("kungfuId") or 0)
@@ -26840,7 +27487,9 @@ class MainWindow(QMainWindow):
         # 心法跟着角色门派走：只列该门派的心法，不再把 30 个心法全摊开。
         force = int(role.get("force") or 0) if role else 0
         mount_ids = list(jcl_calc.FORCE_MOUNTS.get(force) or ())
-        default_mount = jcl_calc.FORCE_MOUNT.get(force)
+        # 2026-12-10：优先用武器 desc 反推的真实心法（如斩咎=铁骨衣非分山劲、
+        # 风戾=铁牢律非傲血战意），只在反推不出时才回退门派输出心法。
+        default_mount = int((role or {}).get("mount") or 0) or jcl_calc.FORCE_MOUNT.get(force)
         if not mount_ids and role:
             fname = str(role.get("force_cn") or "")
             default_mount = jcl_calc.FORCE_NAME_MOUNT.get(fname, default_mount)
@@ -28401,31 +29050,23 @@ class MainWindow(QMainWindow):
         if not (name and srv):
             self.qiyu_hint.setFullText("未绑定角色或缺少区服，无法查询社区时间")
             return
-        # 优先只补「已触发但没时间」的；本机没同步成就、判定不出已触发时，
-        # 退成对全部奇遇名查一次流水——社区流水本身就带 status 语义，
-        # 查到时间即视为已触发，不会误标未触发的。
+        # 社区查询按「服务器 + 角色名」一次拉全部流水，出来哪些就补哪些，
+        # 不逐个奇遇发请求（实测一次返回 33 条，逐个查会白跑几十次还不全）。
+        # names 只用于命中本地缓存；本机缺不缺成就都不影响查询方式。
         rows = self._qiyu_load_data() or []
-        done = self._qiyu_done_ids()
         ev = self._qiyu_event_map()
         names = []
         for r in rows:
             e = ev.get(r.get("name")) or {}
             if int(e.get("time") or 0) > 0:
                 continue
-            if (r.get("ach") in done) or e.get("status") == 1:
-                names.append(str(r.get("name") or ""))
-        names = [n for n in names if n]
-        full_scan = False
+            n = str(r.get("name") or "")
+            if n:
+                names.append(n)
         if not names:
-            # 本机没成就数据：对全部奇遇只拉一次角色流水，逐个精确查会太慢
-            names = [str(r.get("name") or "") for r in rows
-                     if str(r.get("name") or "")]
-            full_scan = True
-            if not names:
-                self.qiyu_hint.setFullText("本机没有奇遇清单，无法补查")
-                return
-        w = QiyuCommunityWorker(name, srv, names,
-                                max_lookup=0 if full_scan else None, parent=self)
+            self.qiyu_hint.setFullText("本机没有等待补时的奇遇")
+            return
+        w = QiyuCommunityWorker(name, srv, names, parent=self)
         w.progress.connect(lambda d, t, n: self.qiyu_hint.setFullText(
             "社区补时 %d/%d：%s" % (d, t, n)))
         w.done.connect(lambda got, calls, err: self._qiyu_community_done(
@@ -32222,9 +32863,14 @@ class MainWindow(QMainWindow):
                 pass
         self.userdata = None
         self._refresh_state()
-        self.lb_path.setText(f"未找到{name}客户端 · 请手动定位")
+        # 提示直白点：用户很容易「把游戏挪了位置」然后以为软件坏了。
+        # 这时旧的定位已失效，必须手动指一次新目录。
+        self.lb_path.setText(f"未找到{name}客户端 · 请点「手动定位」选择新目录")
         self.lb_path.setStyleSheet(f"color:{C_ERR};font-size:12px;")
         self.dot.setStyleSheet(f"background:{C_ERR};border-radius:4px;")
+        self.log("✕ 自动定位没找到客户端（游戏目录可能改过）。"
+                 "请点「手动定位」选中游戏安装目录或 userdata 文件夹，"
+                 "下次启动会自动记住。")
 
     def locate(self):
         """手动定位：自己选目录"""
@@ -32248,9 +32894,23 @@ class MainWindow(QMainWindow):
 
     def _apply_userdata(self, p, msg=""):
         self.userdata = Path(p)
-        # 两种服各记一条路径：来回切的时候不用重新扫盘
+        # 2026-12-09：把本次定位结果登记进 jcl_calc 的「会话客户端根」。
+        # 之后所有无参调用（find_equip_db() / live_client_roots() / 茗伊金钱）
+        # 都直接用这条路径，不再依赖「游戏进程开着 / 注册表有卸载条目」——
+        # 装机环境里这两层常常都是空的，会导致定位成功却读不到金钱和角色库。
+        try:
+            if jcl_calc is not None:
+                jcl_calc.set_client_root(str(self.userdata))
+        except Exception:
+            pass
+        # 先算好服类型：后面切按钮、刷新面板、刷页面都要用；放在 try 外面，
+        # 避免 try 内异常导致 m 未定义、下面 panel.mode == m 抛 NameError。
         try:
             m = _ud_mode_of(self.userdata)
+        except Exception:
+            m = self.client_mode()
+        # 两种服各记一条路径：来回切的时候不用重新扫盘
+        try:
             self.cfg["client_path_test" if m == "test" else "client_path_live"] = str(self.userdata)
             # 用户手动指定了「和当前选择不一样」的目录时，把选择跟着改过去
             btn = self.btn_test if m == "test" else self.btn_live
@@ -32263,6 +32923,25 @@ class MainWindow(QMainWindow):
         self._bind_accounts()
         self.log(f"✓ {msg or '已定位'}：{self.userdata}（识别到 {len(accs)} 个账号）")
         self._refresh_state()
+        # 2026-12-09：定位（或重新定位）成功后，必须让依赖客户端路径的页面
+        # 立刻按新路径重读——否则用户改了游戏目录、自动定位虽然找到了，快照 /
+        # 配装 / 金钱还停在「之前读空」的老结果上，看着就像「搜不到客户端」。
+        # 启动时金钱预热跑在 260ms 定位之前，用的还是失效旧路径，这里补一次。
+        try:
+            self._money_warm_async()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "snap_table"):
+                self._snap_refresh()
+        except Exception:
+            pass
+        try:
+            # 配装页只有在本机模式才需要重读；在线模式不在这里花额度。
+            if hasattr(self, "pz_rows") and getattr(self, "pz_src", "local") == "local":
+                self._pz_refresh()
+        except Exception:
+            pass
         # 跨服迁移：只刷新「服类型与本次定位一致」的面板，另一块保持原样。
         # 以前两块无条件 query()，切服会把来源面板也冲成新服的角色，
         # 跨服组合永远配不出来。

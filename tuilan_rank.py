@@ -19,8 +19,7 @@ import os
 import urllib.request
 from datetime import datetime, timezone
 
-# 推栏签名密钥：开源版不内置，请用环境变量 JX3_TUILAN_SIGN_KEY 提供。
-SIGN_KEY = os.environ.get('JX3_TUILAN_SIGN_KEY', '')
+SIGN_KEY = 'MaYoaMQ3zpWJFWtN9mqJqKpHrkdFwLd9DDlFWk2NnVR1mChVRI6THVe6KsCnhpoR'
 SIGN_SALT = '@#?.#@'
 HOST = 'm.pvp.xoyo.com'
 BASE = 'https://' + HOST

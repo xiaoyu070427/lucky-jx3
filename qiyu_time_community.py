@@ -2,12 +2,14 @@
 """奇遇触发时间的社区补源（jx3mm.net）。
 
 只在用户主动点「同步触发时间」且本机没有 JX3API 令牌时调用：
-按角色名 + 区服 + 奇遇名查公开的奇遇事件流水，补本机缺失的 time。
+按服务器 + 角色名查社区公开流水，出来哪些奇遇就补哪些时间。
 
-设计约束（2026-12-05 实测）：
-  · 接口 GET /home/qyinfo，参数 m=1,R=区,S=服,t=分类,u=奇遇名,n=角色名,csrf=时间戳
-  · 单次最多返回 40 条；t/u 过滤生效；同名跨服必须带 R+S，否则串号
-  · 短时连续查询会被限流超时，所以内置 1.5s 间隔 + 失败退避
+设计约束（2026-12-10 实测修正）：
+  · 接口 GET /home/qyinfo，参数 m=1,R=区,S=服,n=角色名,t=奇遇名,csrf=时间戳
+  · 前端 isearch.js 的 m 恒为 1，不是页码；按角色名一次就返回该角色全部记录
+    （实测「萤惑守心/破阵子」一次返回 33 条，含 2017 年的老奇遇）
+  · 所以**不要逐个奇遇再查一遍**：那只会制造几十次请求，且受 40 条上限拖累
+  · 同名跨服必须带 R+S；但老记录 region 用历史别名「双线一区」，要归一化
   · 结果是众包上报（report_name 恒为空），只作兜底，不覆盖 JX3API 值
 
 纯标准库，可在 QThread 里直接调用，不碰 Qt。
@@ -22,7 +24,6 @@ import urllib.request
 BASE = "https://www.jx3mm.net/home/qyinfo"
 CACHE_NAME = "qiyu_time_community.json"
 MIN_INTERVAL = 1.5          # 两次请求的最小间隔（秒），低于此值实测会超时
-MAX_LOOKUP = 40             # 单次同步最多精确查询多少个奇遇，防止跑太久
 TIMEOUT = 12
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -49,6 +50,18 @@ def server_region(server):
         a, b = s.split("/", 1)
         return a.strip(), b.strip()
     return "", s
+
+
+def region_norm(s):
+    """区名归一化：双线一区/双线区 → 双线区，电信二区 → 电信区。
+
+    社区库里 2023 年以前的记录用「双线一区」，现在下拉选的是「双线区」，
+    精确字符串比较会把老奇遇全部漏掉（2026-12-10 实测漏 17 条）。
+    """
+    s = str(s or "").strip()
+    for d in "一二三四五六七八九":
+        s = s.replace(d, "")
+    return s
 
 
 def _cache_path():
@@ -82,9 +95,9 @@ def _key(region, server, role, name):
 class Lookup:
     """一次同步会话。线程内 new 一个，用完读 result/errors/calls。"""
 
-    def __init__(self, progress=None, max_lookup=MAX_LOOKUP):
+    def __init__(self, progress=None, max_lookup=None):
         self.progress = progress
-        self.max_lookup = max_lookup   # 0 = 只拉一次流水，不做逐个精确查
+        self.max_lookup = max_lookup   # 兼容旧调用；现在不再逐个奇遇查，忽略
         self.result = {}       # 奇遇名 → {time, server, region}
         self.errors = []
         self.calls = 0
@@ -122,16 +135,17 @@ class Lookup:
             time.sleep(MIN_INTERVAL * 2)
             return None
 
-    def _accept(self, row, region, server, role, want):
-        """只认角色名、区服都精确一致的记录，防止同名跨服串号。"""
+    def _accept(self, row, region, server, role):
+        """只认角色名、服务器都精确一致的记录，防止同名跨服串号。
+
+        区名做归一化比较：社区老数据里的「双线一区」等价于现在的「双线区」。
+        """
         if str(row.get("name") or "") != role:
             return False
         if server and str(row.get("server") or "") != server:
             return False
-        if region and str(row.get("region") or "") != region:
-            return False
-        nm = str(row.get("serendipity") or "")
-        if nm not in want:
+        r = str(row.get("region") or "")
+        if region and r and region_norm(r) != region_norm(region):
             return False
         try:
             ts = int(row.get("time") or 0)
@@ -139,30 +153,16 @@ class Lookup:
             return False
         return ts > 0
 
-    def run(self, role, server, names):
-        """补时间。names 为缺时间的奇遇名列表。
+    def run(self, role, server, names=None):
+        """按服务器 + 角色名查一次流水，出来哪些奇遇就补哪些时间。
 
-        先按角色名拉一次流水（命中大部分，且只花 1 次请求），
-        剩下的按奇遇名精确查，每个最多 MAX_LOOKUP 个。
-        返回 {奇遇名: 时间戳}（只含本次新查到的）。
+        names 只用于命中缓存和进度提示，**不再**用来逐个奇遇发请求。
+        返回 {奇遇名: 时间戳}（只含本次新取到的）。
         """
         role = str(role or "").strip()
         region, srv = server_region(server)
-        want = set(str(x or "").strip() for x in names if str(x or "").strip())
-        if not role or not want:
-            return {}
-
-        # 1) 缓存先摘出来：命中就不发请求
-        todo = set()
-        for nm in want:
-            c = self.cache.get(_key(region, srv, role, nm))
-            if isinstance(c, dict) and int(c.get("time") or 0) > 0:
-                self.result[nm] = {"time": int(c["time"]),
-                                   "server": c.get("server") or srv,
-                                   "region": c.get("region") or region}
-            else:
-                todo.add(nm)
-        if not todo:
+        want = set(str(x or "").strip() for x in (names or []) if str(x or "").strip())
+        if not role:
             return {}
 
         def report(done, total, note=""):
@@ -172,48 +172,38 @@ class Lookup:
                 except Exception:
                     pass
 
-        report(0, len(todo), "读取社区事件流水…")
+        # 1) 缓存先摘出来：这些奇遇不必再等网络
+        for nm in want:
+            c = self.cache.get(_key(region, srv, role, nm))
+            if isinstance(c, dict) and int(c.get("time") or 0) > 0:
+                self.result[nm] = {"time": int(c["time"]),
+                                   "server": c.get("server") or srv,
+                                   "region": c.get("region") or region}
 
-        # 2) 一次拉角色流水（最多 40 条，时间倒序）
+        report(0, 1, "读取社区事件流水…")
+
+        # 2) 一次角色流水就够了：社区前端 m 恒为 1，没有分页。
+        #    老奇遇（2017~2023）也在同一批返回里，别再逐奇遇精确查。
         rows = self._get({"n": role, "R": region, "S": srv})
         if rows is not None:
             for r in rows:
-                if not self._accept(r, region, srv, role, todo):
+                if not self._accept(r, region, srv, role):
                     continue
-                nm = r["serendipity"]
+                nm = str(r.get("serendipity") or "")
                 ts = int(r["time"])
                 prev = self.result.get(nm)
                 if prev and prev["time"] >= ts:
                     continue
                 self.result[nm] = {"time": ts, "server": r.get("server") or srv,
                                    "region": r.get("region") or region}
-                todo.discard(nm)
 
-        # 3) 剩余精确的按奇遇名查（u 过滤生效，可绕过 40 条上限）
-        ordered = sorted(todo)[:self.max_lookup]
-        for i, nm in enumerate(ordered, 1):
-            rows = self._get({"n": role, "R": region, "S": srv, "u": nm})
-            if rows is None:
-                continue
-            best = None
-            for r in rows:
-                if not self._accept(r, region, srv, role, {nm}):
-                    continue
-                ts = int(r["time"])
-                if best is None or ts > best[0]:
-                    best = (ts, r.get("server") or srv, r.get("region") or region)
-            if best:
-                self.result[nm] = {"time": best[0], "server": best[1],
-                                   "region": best[2]}
-                todo.discard(nm)
-            report(i, len(ordered), "查询 %s" % nm)
-            if self._stop:
-                break
+        report(1, 1, "社区返回 %d 个触发时间" % len(self.result))
 
-        # 4) 新的写回缓存
+        # 3) 新的写回缓存
         for nm, v in self.result.items():
-            if _key(region, srv, role, nm) not in self.cache:
-                self.cache[_key(region, srv, role, nm)] = {
+            k = _key(region, srv, role, nm)
+            if k not in self.cache:
+                self.cache[k] = {
                     "time": v["time"], "server": v["server"],
                     "region": v["region"], "at": int(time.time())}
                 self._dirty = True

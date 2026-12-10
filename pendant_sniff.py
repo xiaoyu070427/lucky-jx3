@@ -10,7 +10,7 @@
     → 本机解析 pcapng 的 TCP/UDP 载荷，找明文字符串 / 挂件名 / JSON / URL。
     注意：游戏主协议多半加密，能否看到挂件名取决于协议是否明文，抓到就有，抓不到如实报告。
 
-输出目录：./_sniff/
+输出目录：D:/WorkBuddy/workspace/辛启昌/jx3_v204/_sniff/
     capture.etl   原始 ETL
     capture.pcapng  Wireshark 可打开
     capture.txt   pktmon 文本

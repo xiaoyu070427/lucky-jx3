@@ -23,7 +23,7 @@ import struct
 import tempfile
 import time
 
-from jcl_calc import _GAME_HINTS, data_dir
+from jcl_calc import _GAME_HINTS, data_dir, live_client_roots
 
 # ── 茗伊 role_stat.jx3dat 直读（2026-12-04 攻破）────────────────────────
 # 从 MiCan pyd 实测：manifest / role_stat 的 derive_luadata_key 输出是固定常量，
@@ -161,6 +161,11 @@ def find_role_stat(override=""):
                 p = nxt
     for hint in _GAME_HINTS:
         cands.append(os.path.join(hint, _ROLE_STAT_REL))
+    if not cands:
+        # 没有 override、也没有任何线索时，问「真定位」（运行中进程 / 注册表），
+        # 别再拿写死的盘符瞎猜——分享给别人时那套路径根本不存在。
+        for root in live_client_roots():
+            cands.append(os.path.join(root, _ROLE_STAT_REL))
     for p in cands:
         if p and os.path.isfile(p):
             return p
@@ -583,6 +588,8 @@ def find_client_root(override=""):
                 break
             p = nxt
     cands.extend(_GAME_HINTS)
+    if not cands:
+        cands.extend(live_client_roots())
     for c in cands:
         if c and os.path.isdir(os.path.join(c, "interface", "my#data")):
             return c
@@ -737,13 +744,17 @@ def load_role_money(root="", plain_path=""):
     return {}
 
 
-def load_warmed_cache():
+def load_warmed_cache(root=""):
     """只读启动预热写好的 client 缓存，绝不解密 role_stat / 读游戏目录。
 
     构建主界面那几十张名片卡是同步渲染的，走 load_role_money() 会把加密的
     role_stat 再解一遍（实测 0.24 秒、纯 AES 运算）。启动预热线程本来就会
     写这份缓存，构建期直接读它即可；没有缓存（首次启动、预热还没跑完）时
     返回空，卡片先显示「—」，等预热完成自然重试。
+
+    2026-12-09：缓存条目现在记着写入时的客户端路径。传入 root 且与缓存来源
+    不是同一份客户端（正式服 / 测试服各一套）时返回空，让调用方回退实时读，
+    避免切服后拿另一服的金钱当本服结果（老缓存没有 root 字段，照旧信任）。
     """
     try:
         path = _user_cache()
@@ -752,6 +763,14 @@ def load_warmed_cache():
         with open(path, encoding="utf-8") as f:
             obj = json.load(f) or {}
         entry = obj.get("client") or {}
+        src = str(entry.get("root") or "")
+        if root and src:
+            try:
+                if os.path.normcase(os.path.abspath(src)) != \
+                        os.path.normcase(os.path.abspath(str(root))):
+                    return {}
+            except Exception:
+                return {}
         roles = entry.get("roles") or {}
         return {str(g): _normalize_row(str(g), r) for g, r in roles.items()}
     except Exception:
@@ -777,7 +796,8 @@ def warm_cache(root=""):
         except Exception:
             obj = {}
     obj.pop("client", None)          # 重新放到末尾，newest 兜底优先拿它
-    obj["client"] = {"roles": roles, "ts": int(time.time())}
+    obj["client"] = {"roles": roles, "ts": int(time.time()),
+                     "root": str(root or "")}
     try:
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         tmp = cache + ".tmp"

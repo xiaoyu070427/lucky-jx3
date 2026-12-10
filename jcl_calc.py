@@ -1,13 +1,19 @@
 # -*- coding: utf-8 -*-
 """开心大侠 · 本地角色装备快照 + JCL 属性计算（纯标准库 + PySide6 QJSEngine）。
 
-数据通路（A 阶段，全离线）：
+数据通路：
     游戏目录 equip_stat.v4.db（明文 SQLite，读角色/装备/强化/石头/附魔 ID）
-  + jcl_data/（内置：pz_core.js / pz_data.json / equip_details.json 装备详情快照）
+  + 装备详情：**全部来自魔盒官方接口**（node.jx3box.com/equip/{分类}?id=），
+    按 tabtype 指定分类（同一 ID 在 armor/weapon/trinket 是三套独立 ID 空间，
+    不指定分类必然串号）。拉到的结果写用户目录缓存，下次直接命中不联网。
+  + jcl_data/（内置：pz_core.js / pz_data.json / enchant_details.json 附魔名表）
   → 构造 JCL snapshot → QJSEngine 执行 → 属性字典
 
-B 阶段（预留，不实现）：装备详情缺件时按 tabindex 在线补，写回本地缓存。
-  接口见 fetch_equip_online() / DETAIL_SOURCE。
+2026-12-09：内置装备详情快照（equip_details.json，作者本机的 642 条）已删除。
+  它是「开发机见过的装备」子集，别的用户记录里的 ID 不在表里 → 识别成缺失；
+  更糟的是当年建库把分类混了，同一 ID 在错分类下命中就显示成别的装备（串号）。
+  现在没有任何本地装备库，一件都走魔盒，谁用都对；离线首次会缺名字，联网后永久缓存。
+  接口见 fetch_equip_online() / prefetch_equips()。
 
 设计要点：
 - 只读：所有 SQLite 先 copy2 到临时目录再打开（茗伊独占写）。
@@ -21,23 +27,24 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 import urllib.error
 
-# 游戏客户端常见安装根（用于自动找 equip_stat.v4.db）。用户可在设置里覆盖。
-_GAME_HINTS = [
-    r"E:\Game\剑网三\JX3\bin\zhcn_hd",
-    r"D:\Game\剑网三\JX3\bin\zhcn_hd",
-    r"C:\Game\剑网三\JX3\bin\zhcn_hd",
-    r"E:\JX3\bin\zhcn_hd",
-    r"D:\JX3\bin\zhcn_hd",
-]
+# 游戏客户端安装根：**不再硬编码任何具体盘符/目录**。
+#
+# 以前的 E:\Game\剑网三\JX3\bin\zhcn_hd 这类写死路径只对开发机有效，
+# 分享给别人时别人的游戏装在哪根本不知道，属于无效兜底。现在一律靠
+# 调用方传入实际定位到的路径（设置里定位 / 运行时自动定位 / 运行中的
+# 游戏进程反推）。传空就表示「还没定位」，上层应提示用户去定位，而不是
+# 拿一个别人的路径瞎猜。保留变量名只为兼容 mingyi_money 的 import。
+_GAME_HINTS = []
 _DB_REL = os.path.join(
     "interface", "my#data", "!all-users@zhcn_hd", "userdata",
     "role_statistics", "equip_stat.v4.db")
 
-DETAIL_SOURCE = "bundled"  # bundled 快照优先；缺件自动走魔盒在线补（fetch_equip_online）
+DETAIL_SOURCE = "online"  # 2026-12-09 起只有魔盒在线（+ 用户目录缓存），无内置库
 
 # 魔盒官方装备详情接口（权威、最新，运行时不依赖 MiCan）。
 _BOX_EQUIP_API = "https://node.jx3box.com/equip/%s?id=%d"
@@ -69,14 +76,7 @@ POS_CN = {
     0: "主武器", 1: "副武器", 2: "暗器", 3: "上衣", 4: "帽子", 5: "项链",
     6: "戒指①", 7: "戒指②", 8: "腰带", 9: "腰坠", 10: "下装", 11: "鞋子", 12: "护腕",
 }
-# 门派 ID → 名称（OwnerInfo.ownerforce）
-# 2026-11-26 修正：ownerforce 里同时存在三套编号——
-#   1..20   标准 ForceID（1 天策 2 纯阳 3 万花 4 七秀 5 少林 6 五毒 7 唐门
-#            8 明教 9 丐帮 10 苍云 11 长歌 12 霸刀 13 蓬莱 14 凌雪阁
-#            15 衍天宗 16 药宗 17 刀宗 18 万灵山庄 19 段氏）
-#   21..25  这批 = 标准 ID + 11（21→苍云 22→长歌 25→凌雪，均经套装内功验证）
-#   211..216= 标准 ID + 196（211→衍天 213→刀宗 215→段氏，同上）
-# 旧表把 9 当藏剑、13 当丐帮，导致「萤惑守心」（丐帮）被算成藏剑心法。
+# 门派 ID → 名称（标准 ForceID，来自魔盒/游戏内编号）
 FORCE_CN = {
     1: "天策", 2: "纯阳", 3: "万花", 4: "七秀", 5: "少林", 6: "五毒",
     7: "唐门", 8: "明教", 9: "丐帮", 10: "苍云", 11: "长歌", 12: "霸刀",
@@ -84,18 +84,40 @@ FORCE_CN = {
     18: "万灵山庄", 19: "段氏", 20: "无相楼",
 }
 
+# 茗伊 OwnerInfo.ownerforce 的编码 → 标准 ForceID。
+# 2026-12-10 用每个角色真实主武器的魔盒 BelongSchool 逐项实测反推：
+#   2→万花 3→天策 4→纯阳 5→七秀 6→五毒 9→丐帮 10→明教
+#   21→苍云 22→长歌 25→凌雪；211→衍天 212→药宗 213→刀宗 214→万灵 215→段氏
+# 关键：1..10 段**不是**标准 ForceID，也不是简单 +1 偏移（3 是天策不是万花），
+# 是茗伊自己的门派顺序号，只能逐项查表。旧代码把 ownerforce 直接当标准 ID，
+# 导致「风戾」(3=天策) 被显示成万花、心法显示「花间游」，属性也按内功职业算。
+# 未实测的编号不猜、保持原样（返回 0 让上层显示「—」），别再按头涂色。
+_OWNERFORCE_TO_FORCE = {
+    2: 3,    # 万花
+    3: 1,    # 天策
+    4: 2,    # 纯阳
+    5: 4,    # 七秀
+    6: 6,    # 五毒
+    9: 9,    # 丐帮
+    10: 8,   # 明教
+    21: 10,  # 苍云
+    22: 11,  # 长歌
+    25: 14,  # 凌雪阁
+    211: 15, # 衍天宗
+    212: 16, # 北天药宗
+    213: 17, # 刀宗
+    214: 18, # 万灵山庄
+    215: 19, # 段氏
+}
+
 
 def force_norm(raw):
-    """把 ownerforce 的三套编号归一到标准 ForceID；认不出来原样返回。"""
+    """把茗伊 ownerforce 编码归一到标准 ForceID；未实测编号返回原值。"""
     try:
         v = int(raw or 0)
     except (TypeError, ValueError):
         return 0
-    if 21 <= v <= 25:
-        return v - 11
-    if 211 <= v <= 216:
-        return v - 196
-    return v
+    return _OWNERFORCE_TO_FORCE.get(v, v)
 # 体型 ID → 名称（OwnerInfo.ownerrole）
 ROLE_CN = {1: "成男", 2: "成女", 5: "正太", 6: "萝莉"}
 # 五行石模板 ID → 等级。内置详情快照只覆盖了 6224，其余常见 ID 给兜底。
@@ -156,17 +178,61 @@ _ATTR_SHORT = (
     ("外功防御", "外防"), ("内功防御", "内防"), ("防御", "防御"),
     ("治疗", "治疗"), ("加速", "加速"), ("急速", "加速"), ("御劲", "御劲"),
     ("化劲", "化劲"), ("无双", "无双"), ("体质", "体质"), ("力道", "力道"),
-    ("身法", "身法"), ("根骨", "根骨"), ("元气", "元气"), ("气血", "气血"),
+    ("身法", "身法"), ("根骨", "根骨"), ("元气", "元气"),
+    # 「额外提高气血上限」这类：动词在名字前面，先剥动词再走表
+    ("气血上限", "气血"), ("气血最大值", "气血"), ("气血", "气血"),
+    ("招式产生威胁", "威胁"), ("招式产生的威胁", "威胁"),
+    ("招式产生的威胁变化", "威胁"),
+    ("破招值", "破招"), ("拆招值", "拆招"),
+    ("闪避", "闪避"), ("招架", "招架"), ("全能", "全能"),
 )
+
+# 内功分阴阳/毒性/混元性，简称统一去掉前缀（配装器格子窄，按主属性归类）
+_INNER_PREFIX = ("阴性内功", "毒性内功", "混元性内功", "阴阳内功", "混元内功")
 
 
 def attr_short(name):
-    """'外功破防等级' → '破防'；认不出就原样返回。"""
+    """'外功破防等级' → '破防'；'额外提高气血上限' → '气血'；认不出原样返回。
+
+    词序有三种，都要能认：
+      · 属性在前：体质提高 / 外功破防等级提高
+      · 动词在前：额外提高气血上限（游戏里「额外」= 装备附加属性）
+      · 内功带前缀：阴性内功会心等级 → 会心
+    """
     n = str(name or "").replace("等级", "").strip()
+    # 剥掉「额外提高 / 额外增加 / 提高 / 增加」这类前后动词
+    n = re.sub(r"^额外(?:提高|增加)\s*", "", n)
+    n = re.sub(r"(?:提高|增加|变化)\s*$", "", n).strip()
+    # 动词前的「额外」：外功防御等级额外 → 外功防御等级
+    n = re.sub(r"额外$", "", n).strip()
+    # 内功流派前缀统一去掉
+    for p in _INNER_PREFIX:
+        if n.startswith(p):
+            n = "内功" + n[len(p):]
+            break
     for k, v in _ATTR_SHORT:
         if n.startswith(k):
             return v
     return n
+
+
+def hole_attr_name(seg):
+    """从「熔嵌孔：XXX」的原始片段里取出属性名。
+
+    游戏原文动词位置不固定，两种都要认：
+      额外提高气血上限389  → 气血上限  （动词「提高」夹在中间）
+      外功防御等级提高？    → 外功防御等级
+      外功防御等级额外提高？ → 外功防御等级
+    seg 是「熔嵌孔：」之后到下一个引号/标签之前的文本。
+    """
+    s = str(seg or "").strip()
+    head = re.split(r'\d|？|\?|"|\\|<', s)[0].strip()
+    parts = re.split(r'(提高|增加|变化)', head)
+    if head.startswith("额外") and len(parts[0]) <= 2:
+        # 「额外提高气血上限」：动词在属性名前面，取动词后面的部分
+        return (parts[2] if len(parts) > 2 else head[2:]).strip()
+    name = parts[0].strip()
+    return re.sub(r'额外$', '', name).strip() or head
 
 
 def parse_desc(desc):
@@ -207,9 +273,6 @@ def parse_desc(desc):
             continue
         if "熔嵌孔" in t:
             phase = 2
-            mm = _RE_PROP.match(t.split("：", 1)[-1].split(":")[-1])
-            if mm:
-                out["holes"].append(attr_short(mm.group(1)))
             continue
         mm = _RE_PROP.match(t)
         if phase == 0:
@@ -225,6 +288,18 @@ def parse_desc(desc):
             continue
         if phase == 3 and mm and len(post) < 2:
             post.append((attr_short(mm.group(1)), int(mm.group(2))))
+    # 熔嵌孔属性：不能靠「提高+数字」的属性正则——没嵌石头或表里是「身法提高？」，
+    # 数值缺失就整条丢掉，列表里 2 颗石头只显示 1 个属性。这里按行直接取
+    # 「熔嵌孔：<属性>提高」里的属性名，一孔一条，和石头图标数对得上。
+    holes = []
+    # 捕获「熔嵌孔：」后的一整段（到数字/引号为止），再由 hole_attr_name 解析。
+    # 不能直接用「(名字)(?:提高|增加)」——「额外提高气血上限」会把「额外」当名字。
+    for hm in re.finditer(r'熔嵌孔[：:]\s*([^"\\<\d]{2,24})', desc or ""):
+        hs = attr_short(hole_attr_name(hm.group(1)))
+        if hs and hs not in holes:
+            holes.append(hs)
+    if holes:
+        out["holes"] = holes
     if not out["holes"] and post:
         out["holes"].append(post[0][0])
     return out
@@ -338,6 +413,81 @@ FORCE_NAME_MOUNT = {
     "衍天宗": 10615, "药宗": 10626, "北天药宗": 10627, "刀宗": 10698,
     "万灵": 10756, "万灵山庄": 10756, "段氏": 10786, "无相楼": 10821,
 }
+# 心法名 → 技能 ID（detect_mount 用；与 MOUNT_NAMES 互逆）。
+_MOUNT_ID_BY_NAME = {v: k for k, v in {
+    10002: "洗髓经", 10003: "易筋经", 10014: "紫霞功", 10015: "太虚剑意",
+    10021: "花间游", 10026: "傲血战意", 10028: "离经易道", 10062: "铁牢律",
+    10080: "云裳心经", 10081: "冰心诀", 10144: "问水诀", 10145: "山居剑意",
+    10175: "毒经", 10176: "补天诀", 10224: "惊羽诀", 10225: "天罗诡道",
+    10242: "焚影圣诀", 10243: "明尊琉璃体", 10268: "笑尘诀",
+    10389: "铁骨衣", 10390: "分山劲", 10447: "莫问", 10448: "相知",
+    10464: "北傲诀", 10533: "凌海诀", 10585: "隐龙诀", 10615: "太玄经",
+    10626: "灵素", 10627: "无方", 10698: "孤锋诀", 10756: "山海心诀",
+    10786: "周天功", 10821: "幽罗引",
+}.items()}
+
+
+def mount_from_descs(descs, force):
+    """纯逻辑：从主武器 desc 列表（已按 tabindex 降序）反推心法 ID。"""
+    f = int(force or 0)
+    fc = FORCE_CN.get(f, "")
+    if not fc:
+        return 0
+    mine = set(_MOUNT_ID_BY_NAME[k] for k in
+               (MOUNT_NAMES.get(i, "") for i in FORCE_MOUNTS.get(f, ()))
+               if k in _MOUNT_ID_BY_NAME)
+    if not mine:
+        return 0
+    for desc in descs:
+        m = re.search(r'推荐心法[：:]\s*([^"\\<]{2,160})', desc or "")
+        if not m:
+            continue
+        # 只取「门派(心法名)」里本门派的那几个
+        found = set()
+        for school, kname in re.findall(r'([\u4e00-\u9fa5]{2,6})\(([^)]{1,8})\)', m.group(1)):
+            if school != fc:
+                continue
+            mid = _MOUNT_ID_BY_NAME.get(kname)
+            if mid in mine:
+                found.add(mid)
+        if len(found) == 1:
+            return next(iter(found))
+        # 通用武器写了多个门派 → 不定，继续看下一把（同套装可能有多把武器）
+    return 0
+
+
+def detect_mount(ownerkey, suit, force, db_path=""):
+    """从当前套装主武器的 desc「推荐心法」反推角色真实心法 ID。
+
+    茗伊库不存「当前心法」字段（ownerrole 是体型不是心法）。但每件武器 desc
+    都带「推荐心法：门派(心法)」，专用心法武器只写一个心法，可信；通用武器写
+    多个门派心法，无法确定。规则：取当前套装 tabindex 最高的主武器，若推荐
+    心法里**只出现本门派且唯一一个心法**就采用，否则回退 0 由 UI 用默认心法。
+
+    实测覆盖：斩咎套1=铁骨衣、风戾套1=铁牢律、你丑你说的对套2=云裳心经、
+    萤惑守心套1=笑尘诀、涧寻套2=相知、相宁套1=毒经。
+    """
+    db_path = db_path or find_equip_db()
+    if not db_path:
+        return 0
+    tmp = _copy_db(db_path, "mount")
+    try:
+        con = sqlite3.connect(tmp)
+        rows = con.execute(
+            "SELECT desc FROM EquipItems WHERE ownerkey=? AND suitindex=? "
+            "AND tabtype=6 AND tabindex>1000 ORDER BY tabindex DESC",
+            (ownerkey, int(suit or 1))).fetchall()
+        con.close()
+    except sqlite3.Error:
+        return 0
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    return mount_from_descs([r[0] for r in rows], force)
+
+
 MOUNT_NAMES = {
     10002: "洗髓经", 10003: "易筋经", 10014: "紫霞功", 10015: "太虚剑意",
     10021: "花间游", 10026: "傲血战意", 10028: "离经易道", 10062: "铁牢律",
@@ -374,14 +524,205 @@ def icon_path(icon_id):
     return p if os.path.isfile(p) else ""
 
 
+# 2026-12-09：本会话「已定位到的客户端根」登记处。
+# 主程序定位成功（配置里的旧路径 / 自动扫描 / 手动选择）后调 set_client_root()，
+# 之后所有无参调用（find_equip_db() / live_client_roots() / 茗伊那几条线）都直接
+# 拿它，不再退到「枚举进程 + 注册表」——那两层在游戏没开、机器没卸载条目时是空的
+# （作者本机就是这种情况），会导致明明定位成功却读不到金钱/角色库。
+_SESSION_CLIENT_ROOTS = []
+
+
+def set_client_root(path):
+    """登记本会话的客户端根。传 ...\\zhcn_hd、...\\zhcn_hd\\userdata 或游戏根都行。
+
+    内部统一上溯成「其下真有 interface/my#data 的那个目录」，与 live_client_roots
+    的收口条件一致；没有这个结构的路径直接忽略，避免把错路径带进后续读取。
+    返回实际登记的根（空串表示没登记）。
+    """
+    p = str(path or "").strip()
+    if not p:
+        return ""
+    try:
+        p = os.path.abspath(p)
+    except Exception:
+        return ""
+    for _ in range(6):
+        if p and os.path.isdir(os.path.join(p, "interface", "my#data")):
+            low = p.lower()
+            # 插到最前：切服（正式↔测试）后，无参调用必须优先拿到「最近一次定位」
+            # 的那份客户端，否则 find_equip_db() 会按列表顺序拿到上一个服的库。
+            _SESSION_CLIENT_ROOTS[:] = [x for x in _SESSION_CLIENT_ROOTS
+                                        if x.lower() != low]
+            _SESSION_CLIENT_ROOTS.insert(0, p)
+            return p
+        nxt = os.path.dirname(p.rstrip("\\/"))
+        if not nxt or nxt == p:
+            break
+        p = nxt
+    return ""
+
+
+def session_client_roots():
+    """本会话已登记的客户端根（仍是目录的才算，用户中途改目录也不会用到死路径）。"""
+    out = []
+    for p in list(_SESSION_CLIENT_ROOTS):
+        try:
+            if os.path.isdir(os.path.join(p, "interface", "my#data")):
+                out.append(p)
+        except OSError:
+            pass
+    return out
+
+
+def live_client_roots():
+    """不靠硬编码，靠「真实可靠的线索」找出可能的客户端根目录（给无参调用兜底）。
+
+    优先级：⓪ 本会话已定位到的根（主程序登记，最准且不用扫）；
+            ① 正在运行的游戏进程 exe 反推上级目录（挪到哪都行）；
+            ② 卸载注册表里的 InstallLocation / DisplayIcon。
+    纯标准库 + ctypes，不依赖 jx3_keymover（避免循环导入）。拿不到返回 []。
+    """
+    out, seen = [], set()
+
+    for _p in session_client_roots():      # ⓪ 会话定位优先，命中就不必枚举进程
+        try:
+            out.append(_p)
+            seen.add(_p.lower())
+        except Exception:
+            pass
+    if out:
+        return out
+
+    def add(p):
+        """只收「真的是客户端目录」的：必须是目录，且其下有 interface/my#data。
+
+        不做过头上溯（以前会把 E:\\ 这种盘根也当候选），也不收空壳目录。
+        """
+        try:
+            p = os.path.abspath(str(p))
+        except Exception:
+            return
+        if not p or p.lower() in seen:
+            return
+        # 盘根（"E:\\"）或过浅目录直接扔
+        drive, tail = os.path.splitdrive(p)
+        if not tail.strip("\\/"):
+            return
+        if not os.path.isdir(os.path.join(p, "interface", "my#data")):
+            return
+        seen.add(p.lower())
+        out.append(p)
+
+    # ① 运行中的游戏进程
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.windll.kernel32
+            snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+
+            class PE32W(ctypes.Structure):
+                _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                            ("th32ProcessID", wintypes.DWORD),
+                            ("th32DefaultHeapID", ctypes.c_size_t),
+                            ("th32ModuleID", wintypes.DWORD),
+                            ("cntThreads", wintypes.DWORD),
+                            ("th32ParentProcessID", wintypes.DWORD),
+                            ("pcPriClassBase", ctypes.c_long),
+                            ("dwFlags", wintypes.DWORD),
+                            ("szExeFile", wintypes.WCHAR * 260)]
+            want = {"jx3clientx64", "jx3client"}
+            ent = PE32W()
+            ent.dwSize = ctypes.sizeof(PE32W)
+            try:
+                ok = k32.Process32FirstW(snap, ctypes.byref(ent))
+                while ok:
+                    if ent.szExeFile.lower().rsplit(".", 1)[0] in want:
+                        h = k32.OpenProcess(0x1000, False, int(ent.th32ProcessID))
+                        if h:
+                            try:
+                                buf = ctypes.create_unicode_buffer(1024)
+                                sz = wintypes.DWORD(len(buf))
+                                if k32.QueryFullProcessImageNameW(
+                                        h, 0, buf, ctypes.byref(sz)) and buf.value:
+                                    d = os.path.dirname(buf.value)
+                                    # bin/zhcn_hd → bin → 客户端根，逐级上溯，命中即可
+                                    for _ in range(6):
+                                        add(d)
+                                        d = os.path.dirname(d)
+                                        if not d or d.rstrip("\\/") == os.path.dirname(d):
+                                            break
+                            finally:
+                                k32.CloseHandle(h)
+                    ok = k32.Process32NextW(snap, ctypes.byref(ent))
+            finally:
+                k32.CloseHandle(snap)
+    except Exception:
+        pass
+
+    # ② 卸载注册表
+    try:
+        import winreg
+        import re as _re
+        pat = _re.compile(r"剑网\s*3|剑网三|剑侠情缘|JX3", _re.I)
+        hives = (
+            (winreg.HKEY_LOCAL_MACHINE,
+             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE,
+             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_CURRENT_USER,
+             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        )
+        for hive, sub in hives:
+            try:
+                with winreg.OpenKey(hive, sub) as k:
+                    for i in range(winreg.QueryInfoKey(k)[0]):
+                        try:
+                            with winreg.OpenKey(k, winreg.EnumKey(k, i)) as sk:
+                                dn = ""
+                                try:
+                                    dn = winreg.QueryValueEx(sk, "DisplayName")[0]
+                                except OSError:
+                                    continue
+                                if not pat.search(str(dn)):
+                                    continue
+                                for field in ("InstallLocation", "DisplayIcon"):
+                                    try:
+                                        v = str(winreg.QueryValueEx(sk, field)[0])
+                                    except OSError:
+                                        continue
+                                    raw = v.strip().strip('"').split(",")[0].strip('"')
+                                    d = raw if os.path.isdir(raw) else os.path.dirname(raw)
+                                    for _ in range(5):
+                                        add(d)
+                                        d = os.path.dirname(d)
+                                        if not d or d.rstrip("\\/") == os.path.dirname(d):
+                                            break
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return out
+
+
 def find_equip_db(override=""):
-    """自动找 equip_stat.v4.db；override 为设置里手动指定的客户端根目录。"""
+    """自动找 equip_stat.v4.db；override 为设置里手动指定的客户端根目录。
+
+    没有 override 时不再瞎猜写死的盘符，而是问 live_client_roots()
+    （运行中的游戏进程 / 注册表），找不到就返回空，让上层提示去定位。
+    """
     cands = []
     if override:
         cands.append(os.path.join(override, _DB_REL))
         cands.append(override if override.lower().endswith(".db") else "")
     for hint in _GAME_HINTS:
         cands.append(os.path.join(hint, _DB_REL))
+    if not cands:
+        # 无任何线索时才去问「真定位」，避免每次调用都枚举进程
+        for root in live_client_roots():
+            cands.append(os.path.join(root, _DB_REL))
     for p in cands:
         if p and os.path.isfile(p):
             return p
@@ -412,18 +753,28 @@ _RES = None
 
 
 def _online_cache_path():
-    """在线补详情的本地缓存（用户数据目录，可写；内置快照只读）。"""
+    """魔盒装备详情的本地缓存（用户数据目录，可写）。"""
     root = os.environ.get("APPDATA") or os.path.join(
         os.path.expanduser("~"), "AppData", "Roaming")
     return os.path.join(root, "JX3KeyMover", "jcl_online_cache.json")
 
 
+_CACHE_EPOCH = 2      # 见 _load_online_cache()：版本不符即整份丢弃
+
+
 def _load_online_cache():
     try:
         with open(_online_cache_path(), encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except (OSError, ValueError):
         return {}
+    # 2026-12-09：缓存改版。老版本写进去的条目可能自带「分类写错」的脏数据
+    # （11-29 那次污染：同一 ID 被塞进错分类，显示成别的装备）。版本不符整份
+    # 丢弃，下次用时重新从魔盒拉，避免脏数据跨版本传染。
+    if not isinstance(data, dict) or int(data.get("_v") or 0) != _CACHE_EPOCH:
+        return {}
+    data.pop("_v", None)
+    return data
 
 
 def _save_online_cache(cache):
@@ -431,32 +782,49 @@ def _save_online_cache(cache):
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
+        out = dict(cache)
+        out["_v"] = _CACHE_EPOCH
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
+            json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, path)
     except OSError:
         pass
 
 
-def load_resources():
-    """内置快照 + 用户目录里的在线补详情缓存。
+def _enchant_seed_path():
+    """附魔名表（内置，只有 ID→名字/文案，与角色、赛季无关）。"""
+    return os.path.join(data_dir(), "enchant_details.json")
 
-    2026-11-29：用户缓存曾大面积污染（同一 ID 被按错分类写成别的装备，
-    如 46280 存成「弃捐带」而真名「峻决刀」），覆盖内置好数据后名字/图标
-    双双错乱。现在内置快照已按 tabtype 重建为权威数据，缓存只做「补缺」，
-    不再覆盖内置已有条目；且只认 ID 与 key 一致、字段完整的条目。
+
+def load_resources():
+    """装备详情 = 用户目录的在线缓存；附魔名表 = 内置 enchant_details.json。
+
+    2026-12-09（用户要求）：**删掉内置装备库，装备一律走魔盒**。
+      旧版把作者本机的 642 条详情当「内置权威」，别人的角色记录里 ID 不在表里
+      → 大片「详情缺失」；更糟的是当年建库把分类混了，同一 ID 在错分类命中就
+      显示成另一件装备，看着就是「识别本地全是错的」。
+    现在这里没有任何内置装备数据，只有：
+      ① 在线缓存（jcl_online_cache.json）——同一件装备只联网一次；
+      ② 附魔名表（附魔没有公开接口，只能静态；它只是 ID→中文名，不存在串号）。
+    缓存照样做严格校验：ID 必须等于 key、必须有名字和属性，防止旧版写坏的
+    条目继续传染。
     """
     global _RES
     if _RES is None:
-        path = os.path.join(data_dir(), "equip_details.json")
-        with open(path, encoding="utf-8") as f:
-            _RES = json.load(f)
+        _RES = {"armor": {}, "weapon": {}, "trinket": {}, "enchant": {}}
+        try:
+            with open(_enchant_seed_path(), encoding="utf-8") as f:
+                seed = json.load(f)
+            ench = seed.get("enchant") if isinstance(seed, dict) else None
+            if isinstance(ench, dict):
+                _RES["enchant"] = ench
+        except (OSError, ValueError):
+            pass
         cache = _load_online_cache()
         for kind in _EQUIP_SUBS:
             bucket = _RES.setdefault(kind, {})
             for key, eq in (cache.get(kind) or {}).items():
-                # 只补内置缺失的 ID；ID 必须和 key 一致，且带名字/属性
-                if key in bucket or not isinstance(eq, dict):
+                if not isinstance(eq, dict):
                     continue
                 try:
                     if int(eq.get("ID") or 0) != int(key):
@@ -471,7 +839,11 @@ def load_resources():
 
 
 def find_equip(tab, res=None, kind=None):
-    """按装备 ID 查详情。kind 给定时只查该分类，避免跨分类 ID 撞号。"""
+    """按装备 ID 查详情（只查在线缓存，没有内置库了）。
+
+    kind 给定时只查该分类：同一 ID 在 armor/weapon/trinket 是三套独立 ID
+    空间（实测 11189 = 剑试天下·紫极衣 / 太平琴 / 静嘉戒），不给分类就会串号。
+    """
     res = res or load_resources()
     kinds = (kind,) if kind in _EQUIP_SUBS else ("weapon", "armor", "trinket")
     for k in kinds:
@@ -482,16 +854,18 @@ def find_equip(tab, res=None, kind=None):
 
 
 _ONLINE_DISABLED = False  # 网络不可达时本次进程停止重试，避免离线用户每次卡 30s
+_CACHE_LOCK = threading.Lock()   # 并发补详情时保护缓存文件的读-改-写
 
 
 def fetch_equip_online(tabindex, subtype=None):
-    """按 tabindex 从魔盒官方接口在线补装备详情。
+    """按 tabindex 从魔盒官方接口取装备详情（这是唯一的装备数据源）。
 
-    魔盒 node.jx3box.com/equip/{armor|weapon|trinket}?id=<id> 返回的装备对象与
-    内置快照同构（自带 _Magic/_IconID/_SetData），是权威最新数据源。拉到后写入
-    用户目录缓存并合并进当前资源，后续离线也能用。失败返回 None。
+    魔盒 node.jx3box.com/equip/{armor|weapon|trinket}?id=<id> 返回的对象带
+    _Magic/_IconID/_SetData 等全套字段，直接喂 JCL。拉到后写用户目录缓存并
+    合并进当前进程资源，之后同一件装备不再联网。失败返回 None。
 
-    不指定 subtype 时依次探测 armor/weapon/trinket（tabindex 与魔盒 ID 同一套）。
+    不指定 subtype 时依次探测 armor/weapon/trinket（tabindex 与魔盒 ID 同一套，
+    但三个分类各自独立编号，所以能从 tabtype 拿到分类时务必传进来）。
     """
     global _ONLINE_DISABLED
     if _ONLINE_DISABLED:
@@ -502,7 +876,7 @@ def fetch_equip_online(tabindex, subtype=None):
         return None
     if tabindex <= 0:
         return None
-    # 缓存/快照里已有就不联网（指定分类时只认该分类，避免撞号）
+    # 在线缓存里已有就不联网（指定分类时只认该分类，避免撞号）
     hit = find_equip(tabindex, kind=subtype if subtype in _EQUIP_SUBS else None)
     if hit:
         return hit
@@ -535,13 +909,49 @@ def fetch_equip_online(tabindex, subtype=None):
         return None
 
     eq.pop("_fullResource", None)  # 大字段，JCL 不消费
-    cache = _load_online_cache()
-    cache.setdefault(found_sub, {})[str(tabindex)] = eq
-    _save_online_cache(cache)
+    with _CACHE_LOCK:
+        cache = _load_online_cache()
+        cache.setdefault(found_sub, {})[str(tabindex)] = eq
+        _save_online_cache(cache)
     # 合并进当前进程资源，立即生效
     res = load_resources()
     res.setdefault(found_sub, {})[str(tabindex)] = eq
     return eq
+
+
+def prefetch_equips(pairs, workers=6):
+    """并发预热一批装备详情，供 read_suit 在后台线程里一次拉完。
+
+    pairs = [(tabindex, subtype), ...]。已经在缓存里的直接跳过，只对缺的联网；
+    并发是为了让 12~13 件装备从「串行 4~5 秒」变成「1 秒左右」。
+    返回本次实际联网的件数。
+    """
+    res = load_resources()
+    todo, seen = [], set()
+    for tab, sub in pairs or []:
+        try:
+            tab = int(tab or 0)
+        except (TypeError, ValueError):
+            continue
+        if tab <= 0:
+            continue
+        sub = sub if sub in _EQUIP_SUBS else None
+        key = (tab, sub)
+        if key in seen:
+            continue
+        seen.add(key)
+        if find_equip(tab, res, kind=sub):
+            continue
+        todo.append((tab, sub))
+    if not todo:
+        return 0
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as ex:
+            list(ex.map(lambda p: fetch_equip_online(p[0], subtype=p[1]), todo))
+    except Exception:
+        return 0
+    return len(todo)
 
 
 # ── 角色 / 装备读取 ────────────────────────────────
@@ -554,6 +964,19 @@ def list_roles(db_path=""):
     try:
         con = sqlite3.connect(tmp)
         con.row_factory = sqlite3.Row
+        # 2026-12-10：一次性取每个角色的主武器 desc，反推真实心法。
+        # 库不存「当前心法」字段，靠武器 desc 的「推荐心法」反推（单门派唯一心法才认）。
+        # 心法是角色属性、不随套装变：优先当前套装，反推不出再用全部套装兜底。
+        weapon_desc = {}          # (ownerkey, suit) -> [desc,...]  当前套装优先
+        weapon_desc_all = {}      # ownerkey -> [desc,...]          全部套装兜底
+        try:
+            for wk, ws, wd in con.execute(
+                    "SELECT ownerkey,suitindex,desc FROM EquipItems "
+                    "WHERE tabtype=6 AND tabindex>1000 ORDER BY tabindex DESC"):
+                weapon_desc.setdefault((wk, int(ws or 1)), []).append(wd)
+                weapon_desc_all.setdefault(wk, []).append(wd)
+        except sqlite3.Error:
+            pass
         out = []
         for r in con.execute(
                 "SELECT ownerkey,ownername,servername,ownerforce,ownerrole,"
@@ -561,6 +984,10 @@ def list_roles(db_path=""):
             force_raw = int(r["ownerforce"] or 0)
             force = force_norm(force_raw)
             role = int(r["ownerrole"] or 0)
+            suit = int(r["ownersuitindex"] or 1)
+            mount = mount_from_descs(weapon_desc.get((r["ownerkey"], suit), []), force)
+            if not mount:
+                mount = mount_from_descs(weapon_desc_all.get(r["ownerkey"], []), force)
             out.append({
                 "ownerkey": r["ownerkey"],
                 "name": r["ownername"] or "",
@@ -572,8 +999,9 @@ def list_roles(db_path=""):
                 "role_cn": ROLE_CN.get(role, ""),
                 "level": int(r["ownerlevel"] or 0),
                 "score": _parse_score(r["ownerscore"]),
-                "suit": int(r["ownersuitindex"] or 1),
+                "suit": suit,
                 "time": int(r["time"] or 0),
+                "mount": mount,             # 0 = 反推不出，UI 回退门派默认心法
             })
         con.close()
         return out
@@ -607,26 +1035,23 @@ def equip_counts(db_path=""):
 
 
 def suit_detail_count(ownerkey, suit, db_path="", res=None):
-    """该套装里有多少件装备能匹配到内置详情（用于判断"这身能不能算属性"）。"""
+    """该套装实际有几件装备（用于挑默认角色，不再看「详情是否命中」）。
+
+    2026-12-09：内置装备库删掉后，「详情命中数」在离线首次必然偏低，用它挑
+    角色会把所有人过滤成不合格。这里改成纯看茗伊记录里的装备件数。
+    """
     db_path = db_path or find_equip_db()
-    res = res or load_resources()
     if not db_path:
         return 0
     tmp = _copy_db(db_path, "dcount")
     try:
         con = sqlite3.connect(tmp)
-        rows = con.execute(
-            "SELECT tabindex,itemid,desc,boxindex FROM EquipItems WHERE ownerkey=? "
-            "AND suitindex=? AND boxindex BETWEEN 0 AND 12 AND tabindex>0",
-            (ownerkey, suit)).fetchall()
+        n = con.execute(
+            "SELECT count(*) FROM EquipItems WHERE ownerkey=? AND suitindex=? "
+            "AND boxindex BETWEEN 0 AND 12 AND tabindex>0",
+            (ownerkey, suit)).fetchone()[0]
         con.close()
-        n = 0
-        for t, itemid, desc, bi in rows:
-            if find_equip(int(t), res):
-                n += 1
-            elif build_equip_from_desc(desc, itemid, int(t), POS_CN.get(int(bi), "")):
-                n += 1   # 高品级装备可从 desc 自包含解析，同样算「详情齐全」
-        return n
+        return int(n or 0)
     finally:
         try:
             os.remove(tmp)
@@ -714,6 +1139,32 @@ def _enchant_brief(eid, res):
     }
 
 
+def _icon_from_desc(desc, attr):
+    """从 desc 里找「这条属性」所在行前面的 fromiconid 帧号，作为物品图标。
+
+    附魔表（尤其五彩石）大多只有属性文案、没有 IconID；但游戏 tooltip 原文
+    在每个属性行前都写了它自己的图标帧号（如五彩石 2341.png、附魔 28030.png，
+    本地 icons 目录都有）。这样列表不用再统一画成"小/大附魔"的类别图标。
+    """
+    if not desc or not attr:
+        return 0
+    # 用完整的第一段属性文案（含数值）匹配：只取前几个字会误命中熔嵌孔行
+    # （「熔嵌孔：阴性内功会心等级提高282」也含「阴性内功会心等级」）。
+    key = re.split(r"[，,]", attr)[0].strip()
+    if not key:
+        return 0
+    last = 0
+    for m in re.finditer(r'<image>[^<]*?path="fromiconid"[^<]*?frame=(\d+)</image>'
+                         r'|<[Tt]ext>text="((?:[^"\\]|\\.)*)"', desc, re.S):
+        if m.group(1):
+            last = int(m.group(1))
+        else:
+            t = (m.group(2) or "").replace("\\", "")
+            if key in t:
+                return last
+    return 0
+
+
 def _merge_enchants(eids, res):
     """多个附魔 ID → pz_core 期望的 {enchant, enhance}。"""
     attrs, singles = [], {}
@@ -775,6 +1226,15 @@ def read_suit(ownerkey, suit, db_path="", res=None, verbose=False):
             pass
 
     snap, show = {}, []
+    # 2026-12-09：没有内置装备库了，先把这一身缺的详情并发拉一遍（每件只联网
+    # 一次、拉到就进缓存），再逐件组装。串行做的话 13 件要 4~5 秒，用户会以为
+    # 程序卡死；并发后通常 1 秒内完成，第二次起全命中缓存、不发请求。
+    try:
+        prefetch_equips([
+            (int(r["tabindex"] or 0), _sub_of_tabtype(r["tabtype"]))
+            for r in rows if r["desc"] and int(r["tabindex"] or 0) > 0])
+    except Exception:
+        pass
     # JCL 的 nT() 固定读 snapshot[PRIMARY_WEAPON/TERTIARY_WEAPON].stone，
     # 缺槽会抛 "stone of undefined"。先把这两个武器槽补成空占位。
     for k in ("PRIMARY_WEAPON", "TERTIARY_WEAPON", "SECONDARY_WEAPON"):
@@ -823,9 +1283,23 @@ def read_suit(ownerkey, suit, db_path="", res=None, verbose=False):
             icon_id = 0
         # 大/小附魔分开：permanent_enchant=小附魔（写明属性，如「远风·腰·无双」），
         # temporary_enchant=大附魔（限时大附魔/血石），fea_enchant 归小附魔。
-        small = [x for x in (_enchant_brief(r["permanent_enchant"], res),
-                             _enchant_brief(r["fea_enchant"], res)) if x]
+        # 12-09：按魔盒口径拆三类，不能再混：
+        #   permanent_enchant = 小附魔（部位附魔，写明属性）
+        #   fea_enchant      = 五彩石（只有武器/暗器有，魔盒字段是 stone）
+        #   temporary_enchant= 大附魔（限时大附魔/血石）
+        # 之前 fea_enchant 被并进 small，导致五彩石在列表里顶着"小"标签、
+        # 详情里被当附魔染紫、导出写成 enhance（魔盒读不出）。
+        small = [x for x in (_enchant_brief(r["permanent_enchant"], res),) if x]
         big = [x for x in (_enchant_brief(r["temporary_enchant"], res),) if x]
+        stone_item = [x for x in (_enchant_brief(r["fea_enchant"], res),) if x]
+        # 五彩石/附魔的图标一律以 desc 属性行前的 fromiconid 帧号为准——
+        # 那是游戏 tooltip 真正画的那枚。附魔表里的 IconID 有时是另一张图
+        # （同一颗五彩石在列表 2350、详情 2320，两处不一致），所以覆盖而不是补充。
+        for _lst in (small, big, stone_item):
+            for _x in _lst:
+                _ic = _icon_from_desc(r["desc"], _x.get("attr") or "")
+                if _ic and icon_path(_ic):
+                    _x["icon"] = _ic
         parsed = parse_desc(r["desc"])
         show.append({
             "pos": POS[bi], "pos_cn": POS_CN.get(bi, ""), "boxindex": bi,
@@ -848,15 +1322,22 @@ def read_suit(ownerkey, suit, db_path="", res=None, verbose=False):
                             "is_stone_item": x.get("is_stone_item", False)} for x in small],
             "big_ench": [{"name": x["name"], "icon": x["icon"], "attr": x.get("attr", ""),
                           "is_stone_item": x.get("is_stone_item", False)} for x in big],
+            "stone_ench": [{"name": x["name"], "icon": x["icon"], "attr": x.get("attr", ""),
+                            "is_stone_item": x.get("is_stone_item", True)}
+                           for x in stone_item],
             "enchants": [{"name": x["name"], "icon": x["icon"], "stone": x["stone"],
                           "attr": x.get("attr", "")}
-                         for x in (small + big)],
+                         for x in (small + big + stone_item)],
         })
     show.sort(key=lambda x: x["boxindex"])
     return snap, show
 
 
 # ── JCL 属性计算 ──────────────────────────────────
+# 面板固定 11 行（UI 按这个顺序预建控件）。前两行与第六行是「随职业变」的：
+#   前两行  外功/内功 DPS → 面板攻击 / 基础攻击；治疗心法 → 治疗量 / 基础治疗量
+#   第六行  主属性只显示本职业那一项（力道/身法/元气/根骨）
+# 这里只留作行模板与清空时复位标签，真正取值由 format_attrs() 动态拼。
 _ATTR_MAP = [
     # (显示名, 主属性 key, 百分比 key 或 None, 数值格式)
     ("面板攻击", "PhysicsAttackPower", None, "int"),
@@ -872,6 +1353,52 @@ _ATTR_MAP = [
     ("化劲", "DecriticalDamage", "DecriticalDamagePercent", "both"),
 ]
 
+# 四主属性：装备只会堆本职业那一项，其余三项是 17/18 的固定底噪。
+MAIN_ATTRS = (("力道", "Strength"), ("身法", "Agility"),
+              ("元气", "Spunk"), ("根骨", "Spirit"))
+# 伤害/会心/破防的分系前缀：外功 Physics，内功分混元/阴/阳/毒。
+INNER_SERIES = ("Neutral", "Lunar", "Solar", "Poison")
+
+
+def attr_profile(raw):
+    """由 JCL 算出的属性值反推本职业特征，不依赖门派/心法表。
+
+    返回 {main 主属性名, main_key, series 伤害系前缀, heal 是否治疗}。
+    依据（2026-12-09 本机 22 角色实测）：
+      · 主属性：四值里只有本职业那项远高于 17/18 底噪（丐帮 2448 / 苍云身法 359）。
+      · 伤害系：外功 Physics 有值、内功四系全 3；内功职业主修那系攻击高于其余。
+      · 治疗：治疗心法 TherapyPower 远大于各系攻击（云裳 9378 vs 1080）；
+        DPS 心法该字段恒为 0。
+    """
+    raw = raw or {}
+
+    def f(k):
+        try:
+            return float(raw.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    main_name, main_key, main_val = "力道", "Strength", 0.0
+    for name, key in MAIN_ATTRS:
+        v = f(key)
+        if v > main_val:
+            main_name, main_key, main_val = name, key, v
+    if main_val <= 60:            # 空配装/低等级：四值都是底噪，按力道兜底
+        main_name, main_key = "力道", "Strength"
+
+    series, best_atk = "Physics", f("PhysicsAttackPower")
+    for s in INNER_SERIES:
+        v = f(s + "AttackPower")
+        if v > best_atk:
+            series, best_atk = s, v
+
+    therapy = f("TherapyPower")
+    heal = therapy > 0 and therapy >= best_atk
+    if heal and series == "Physics":   # 治疗心法一定是内功
+        series = "Neutral"
+    return {"main": main_name, "main_key": main_key,
+            "series": series, "heal": heal}
+
 
 def _fmt_val(v):
     if isinstance(v, float):
@@ -882,20 +1409,120 @@ def _fmt_val(v):
         return 0
 
 
-def format_attrs(raw):
-    """JCL 原始属性字典 → [(显示名, 显示值文本), ...]（按 MiCan 顺序）。"""
+# 心法 ID → 显示类型（照魔盒配装器：疗伤/防御心法用专用属性行）。
+# 来源：魔盒前端 137.js 的 c(mount, kind) 分类表；tank=防御、heal=疗伤、其余 dps。
+TANK_MOUNTS = frozenset((10002, 10062, 10243, 10389))   # 洗髓经/铁牢律/明尊琉璃体/铁骨衣
+HEAL_MOUNTS = frozenset((10028, 10080, 10176, 10448, 10626))  # 离经/云裳/补天/相知/灵素
+
+
+def mount_kind(mount):
+    """心法 ID → 'tank' / 'heal' / 'dps'。"""
+    m = int(mount or 0)
+    if m in TANK_MOUNTS:
+        return "tank"
+    if m in HEAL_MOUNTS:
+        return "heal"
+    return "dps"
+
+
+# 魔盒配装器三套属性显示行（2026-12-10 照 137.js 逐项核对；用户要求全部移除"破招"）。
+# 每项 (显示名, 主字段key, 百分比key或None, 格式)；主字段可为函数 pf→key：
+#   s('AttackPower') 按职业伤害系取前缀；'main' 主属性；'fixed100' 命中恒 100%。
+# 内防按职业伤害系取对应系 ShieldPercent（与魔盒 magicShield 同源）。
+def _skey(pf, suffix):
+    return pf["series"] + suffix
+
+
+def _magic_shield_key(pf):
+    return pf["series"] + "ShieldPercent" if pf["series"] != "Physics" else "NeutralShieldPercent"
+
+
+# 每套行的工厂：给 pf 返回 [(label, k1, k2, kind), ...]
+def _rows_dps(pf):
+    s = pf["series"]
+    return [
+        ("面板攻击", s + "AttackPower", None, "int"),
+        ("基础攻击", s + "AttackPowerBase", None, "int"),
+        ("会心", s + "CriticalStrike", s + "CriticalStrikeRate", "both"),
+        ("会心效果", s + "CriticalDamagePower", s + "CriticalDamagePowerPercent", "both2"),
+        ("加速", "Haste", "HastePercent", "both"),
+        (pf["main"], pf["main_key"], None, "int"),
+        ("破防", s + "Overcome", s + "OvercomePercent", "both"),
+        ("无双", "Strain", "StrainPercent", "both"),
+        ("命中", "fixed100", None, "fixed"),
+        ("最大气血值", "MaxHealth", None, "int"),
+        ("御劲", "Toughness", "ToughnessDefCriticalPercent", "both"),
+        ("化劲", "DecriticalDamage", "DecriticalDamagePercent", "both"),
+    ]
+
+
+def _rows_heal(pf):
+    s = pf["series"]
+    return [
+        ("面板治疗量", "TherapyPower", None, "int"),
+        ("基础治疗量", "TherapyPowerBase", None, "int"),
+        ("会心", s + "CriticalStrike", s + "CriticalStrikeRate", "both"),
+        ("会心效果", s + "CriticalDamagePower", s + "CriticalDamagePowerPercent", "both2"),
+        ("加速", "Haste", "HastePercent", "both"),
+        (pf["main"], pf["main_key"], None, "int"),
+        ("外防", "PhysicsShield", "PhysicsShieldPercent", "both"),
+        ("内防", _magic_shield_key(pf), None, "pct"),
+        ("最大气血值", "MaxHealth", None, "int"),
+        ("御劲", "Toughness", "ToughnessDefCriticalPercent", "both"),
+        ("化劲", "DecriticalDamage", "DecriticalDamagePercent", "both"),
+    ]
+
+
+def _rows_tank(pf):
+    return [
+        ("体质", "Vitality", None, "int"),
+        ("最大气血值", "MaxHealth", None, "int"),
+        ("外防", "PhysicsShield", "PhysicsShieldPercent", "both"),
+        ("内防", _magic_shield_key(pf), None, "pct"),
+        ("御劲", "Toughness", "ToughnessDefCriticalPercent", "both"),
+        ("化劲", "DecriticalDamage", "DecriticalDamagePercent", "both"),
+        ("命中", "fixed100", None, "fixed"),
+        ("无双", "Strain", "StrainPercent", "both"),
+        ("闪避", "Dodge", "DodgePercent", "both"),
+        ("招架", "Parry", "ParryPercent", "both"),
+        ("拆招", "ParryValue", None, "int"),
+        ("加速", "Haste", "HastePercent", "both"),
+    ]
+
+
+_ROW_FACTORY = {"dps": _rows_dps, "heal": _rows_heal, "tank": _rows_tank}
+
+
+def format_attrs(raw, profile=None, mount=0):
+    """JCL 原始属性字典 → [(显示名, 显示值文本), ...]。
+
+    按心法类型套魔盒三套属性行（已移除破招）；行名/顺序与魔盒一致。
+    mount 省略时按属性值反推 heal（兼容旧调用）。
+    """
+    raw = raw or {}
+    pf = profile or attr_profile(raw)
+    if mount:
+        kind = mount_kind(mount)
+    else:
+        kind = "heal" if pf["heal"] else "dps"
+    rows = _ROW_FACTORY[kind](pf)
     out = []
-    for label, k1, k2, kind in _ATTR_MAP:
-        v1 = raw.get(k1, 0) or 0
-        if kind == "int":
-            val = "%d" % round(_fmt_val(v1))
-        elif kind in ("both", "both2"):
-            v2 = raw.get(k2, 0) or 0
-            n = int(round(_fmt_val(v1)))
-            # 数值为 0 时只留百分比，避免 "0 / 9.96%" 这种别扭写法
-            val = "%d / %.2f%%" % (n, v2 * 100) if n else "%.2f%%" % (v2 * 100)
+    for label, k1, k2, fmt in rows:
+        if fmt == "fixed":
+            val = "100%"
         else:
-            val = str(v1)
+            v1 = raw.get(k1, 0) or 0
+            if fmt == "int":
+                val = "%d" % round(_fmt_val(v1))
+            elif fmt == "pct":
+                val = "%.2f%%" % ((v1 or 0) * 100)
+            elif fmt in ("both", "both2"):
+                v2 = raw.get(k2, 0) or 0
+                n = int(round(_fmt_val(v1)))
+                # 数值为 0 时只留百分比，避免 "0 / 9.96%" 这种别扭写法
+                val = "%d / %.2f%%" % (n, v2 * 100) if n else "%.2f%%" % (v2 * 100)
+            else:
+                val = str(v1)
         out.append((label, val))
     return out
 
@@ -907,6 +1534,10 @@ def game_attrs(raw):
     命中、跑速是角色基础常量，JCL 无对应字段，按游戏显示固定值。
     返回 [(名称, 显示文本), ...]。
     """
+    raw = raw or {}
+    pf = attr_profile(raw)
+    s = pf["series"]
+
     def num(k):
         return "%d" % round(_fmt_val(raw.get(k, 0) or 0))
 
@@ -917,13 +1548,14 @@ def game_attrs(raw):
         return "%.2f%%" % v
 
     return [
-        ("力道", num("Strength")),
-        ("攻击力", num("PhysicsAttackPower")),
+        (pf["main"], num(pf["main_key"])),
+        ("治疗量" if pf["heal"] else "攻击力",
+         num("TherapyPower") if pf["heal"] else num(s + "AttackPower")),
         ("命中", "100%"),
-        ("会心", pct("PhysicsCriticalStrikeRate")),
-        ("会心效果", pct("PhysicsCriticalDamagePowerPercent")),
+        ("会心", pct(s + "CriticalStrikeRate")),
+        ("会心效果", pct(s + "CriticalDamagePowerPercent")),
         ("加速", pct("HastePercent")),
-        ("破防", pct("PhysicsOvercomePercent")),
+        ("破防", pct(s + "OvercomePercent")),
         ("无双", pct("StrainPercent")),
         ("御劲", pct("ToughnessDefCriticalPercent")),
         ("化劲", pct("DecriticalDamagePercent")),
@@ -1004,7 +1636,7 @@ def analyze_role(ownerkey, suit, db_path="", mount=0, force=0, engine=None):
     raw, err = calc_attributes(snap, mount=mount, engine=engine)
     return {
         "ok": not err, "err": err, "show": show, "raw": raw,
-        "formatted": format_attrs(raw) if not err else [],
+        "formatted": format_attrs(raw, mount=mount) if not err else [],
         "missing": missing, "mount": mount,
         "mount_name": MOUNT_NAMES.get(mount, "心法%s" % mount),
     }
@@ -1119,14 +1751,22 @@ def export_box_code(ownerkey, suit, mount=0, db_path="", title="", res=None):
             "GrowthLevel": 0,
             "embedding": emb,
         }
-        # 附魔：小附魔（自选/部位附魔）→ enhance，大附魔（限时血石）→ enchant
-        small = [int(r["permanent_enchant"] or 0), int(r["fea_enchant"] or 0)]
-        small = [x for x in small if x > 0]
-        big = int(r["temporary_enchant"] or 0)
-        if small:
-            item["enhance"] = int(small[0])
-        if big > 0:
-            item["enchant"] = int(big)
+        # 附魔三分：permanent→enhance、temporary→enchant、fea(五彩石)→stone。
+        # 12-10 修正：魔盒《导入配装》开发文档规定 enhance/enchant/stone 一律填
+        # **正整数资源 ID**，不是资源对象，也不是背包物品 ID；stone 只允许主武器/
+        # 藏剑重剑。昨天把 pz_core 内部快照的 stone 对象整包塞进导入 JSON，魔盒
+        # 前端直接报「字段无效: PRIMARY_WEAPON.stone」。这里改回资源 ID 数字。
+        # ID 来源：node.jx3box.com/resource/std/enchant（魔盒自己的附魔资源接口），
+        # 和文档示例 stone:867 同源，可直接填，不做猜测映射。
+        small_id = int(r["permanent_enchant"] or 0)
+        stone_id = int(r["fea_enchant"] or 0)
+        big_id = int(r["temporary_enchant"] or 0)
+        if small_id > 0:
+            item["enhance"] = small_id
+        if big_id > 0:
+            item["enchant"] = big_id
+        if stone_id > 0 and pos in ("PRIMARY_WEAPON", "TERTIARY_WEAPON"):
+            item["stone"] = stone_id
         if not eq:
             skipped.append(POS_CN.get(bi, str(pos)))
         equip_list[pos] = item
