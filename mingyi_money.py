@@ -32,6 +32,15 @@ from jcl_calc import _GAME_HINTS, data_dir, live_client_roots
 _ROLE_STAT_KEY = bytes.fromhex("cc7e29b8550f0e3f22884dcc5bf2ac42")
 _ROLE_STAT_IV = bytes.fromhex("661e94281124b529ef0c25d16609335f")
 
+# ── 2026-12-10：密钥每台电脑不同，改为「先固定 key，失败再从 manifest 动态派生」──
+# manifest.jx3dat 自身用标准版固定 key/iv（所有安装一致），解开后是一个 Lua 表，
+# 其中 ["userdata/role_statistics/role_stat.jx3dat"] = 32 位 HEX seed（每台不同）。
+# role_stat 的 key = md5(transform(seed) + SUFFIX_A)，transform 对 0x42..0x7F 字节 -2。
+# 当初 12-04 写死的 _ROLE_STAT_KEY 就是本机 seed 的派生结果，只对本机有效。
+_MANIFEST_KEY = bytes.fromhex("8fad3877acf81efe7b2723ba888814f1")
+_MANIFEST_IV = bytes.fromhex("8fad4761d1fad165ca658dc159c7aef2")
+_DERIVE_SUFFIX_A = b"2PQBEDEBQEF34QDQ"
+
 _AES_SBOX = (
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
     0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
@@ -517,16 +526,79 @@ def parse_lua_plain(text):
     return {str(k): v for k, v in obj.items()}
 
 
+def _derive_transform(data):
+    """MiCan derive_luadata_key 的 transform：0x42..0x7F 字节减 2，其余不变。"""
+    return bytes((b - 2 if 0x42 <= b <= 0x7F else b) for b in data)
+
+
+def _derive_role_stat_key(seed):
+    """从 manifest 里的 32 位 HEX seed 派生 role_stat 的 AES key（纯 Python）。
+
+    实测 MiCan pyd 的 derive_luadata_key：round0 = md5(transform(seed)+SUFFIX_A)
+    即 AES key；本机 seed D399033C... 算出的 key 与写死常量逐字节一致。
+    """
+    return hashlib.md5(_derive_transform(seed) + _DERIVE_SUFFIX_A).digest()
+
+
+def _manifest_seed_for(stat_path):
+    """从 role_stat.jx3dat 同域的 manifest.jx3dat 取出它的 seed（32 位 HEX）。"""
+    d = os.path.dirname(os.path.abspath(stat_path))
+    for _ in range(6):
+        cand = os.path.join(d, "manifest.jx3dat")
+        if os.path.isfile(cand):
+            with open(cand, "rb") as f:
+                raw = f.read()
+            ct = raw[:-1] if len(raw) % 16 == 1 else raw
+            txt = _aes_cbc_decrypt_iv(ct, _MANIFEST_KEY, _MANIFEST_IV).decode("gbk", "replace")
+            m = re.search(
+                r'\["[^"]*role_stat\.jx3dat"\]\s*=\s*"([0-9A-Fa-f]{32})"', txt)
+            if m:
+                return m.group(1)
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return ""
+
+
 def decrypt_role_stat(path):
-    """纯 Python 解开 role_stat.jx3dat，返回 GBK 字节明文。"""
+    """解开 role_stat.jx3dat，返回 GBK 字节明文。
+
+    优先用本机固定 key/iv（12-04 实测，最常见）；
+    若头不符（别的电脑、seed 不同），从同域 manifest 取 seed 动态派生 key。
+    动态派生只能拿到 key，IV 的 round10 尚未完全逆出——但 AES-CBC 第一块只是
+    CNDK 容器头（16 字节），用零 IV 解出的第一块是废数据，从第二块起正文完整。
+    这里把第一块替换为合法的 CNDK 头，正文原样返回，parse_lua_plain 从 '{' 找表。
+    """
     with open(path, "rb") as f:
         raw = f.read()
     ct = raw[:-1] if len(raw) % 16 == 1 else raw
+
+    # 路径 1：固定 key/iv（本机）
     dec = _aes_cbc_decrypt_iv(ct, _ROLE_STAT_KEY, _ROLE_STAT_IV)
-    if dec[:6] in (b"CNDKG\x8e", b"CNDK4\xa2"):
-        total = struct.unpack("<I", dec[8:12])[0] + 16
-        if 0 < total <= len(dec):
-            return dec[:total]
+    if dec[:4] == b"CNDK":
+        if dec[:6] in (b"CNDKG\x8e", b"CNDK4\xa2"):
+            total = struct.unpack("<I", dec[8:12])[0] + 16
+            if 0 < total <= len(dec):
+                return dec[:total]
+        return dec
+
+    # 路径 2：manifest seed → 动态派生 key，零 IV 解，重建第一块头
+    seed = _manifest_seed_for(path)
+    if seed:
+        try:
+            key = _derive_role_stat_key(seed.encode("ascii"))
+            dec2 = _aes_cbc_decrypt_iv(ct, key, b"\0" * 16)
+            if dec2[16:20] == b"retu" and dec2[16:24] == b"return {":
+                # 用零 IV 解出的第 0 块是废字节；按原文长度造一个合法 CNDK 头补回去。
+                # 头格式：[CNDK][4B 标记][4B orig_len][4B total]，共 16 字节。
+                body_len = len(dec2) - 16
+                header = (b"CNDK" + bytes(4) + struct.pack("<I", body_len)
+                          + struct.pack("<I", len(raw)))
+                assert len(header) == 16
+                return header + dec2[16:]
+        except Exception:
+            pass
     return dec
 
 
@@ -561,7 +633,7 @@ def load_role_stat_direct(root=""):
                 rec[k] = row[k]
         out[g] = rec
     if not out:
-        _set_error("role_stat.jx3dat 解密成功但没解析出角色")
+        _set_error("role_stat.jx3dat 密钥不匹配或没有可用角色数据（非本机加密的文件解不开）")
     return out
 
 

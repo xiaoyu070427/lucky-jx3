@@ -31,6 +31,7 @@ import threading
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
 
 # 游戏客户端安装根：**不再硬编码任何具体盘符/目录**。
 #
@@ -425,6 +426,44 @@ _MOUNT_ID_BY_NAME = {v: k for k, v in {
     10626: "灵素", 10627: "无方", 10698: "孤锋诀", 10756: "山海心诀",
     10786: "周天功", 10821: "幽罗引",
 }.items()}
+
+# 2026-12-11：搜索候选的 kungfu 可能给门派名、心法名或推栏拼音。
+# 统一在这里归一到标准中文门派名：心法名 → 技能 ID → 门派 ID → 门派名，
+# 全部复用上表，不另抄一份映射（避免两处维护再对不上）。
+_MOUNT_FORCE_ID = {}
+for _fid, _mids in FORCE_MOUNTS.items():
+    for _mid in _mids:
+        _MOUNT_FORCE_ID[_mid] = _fid
+# FORCE_CN / FORCE_MOUNTS 没有藏剑（门派编号不在这张标准表里），但
+# 10144 问水诀 / 10145 山居剑意确实是藏剑心法，单独补齐，避免反推为空。
+_MOUNT_FORCE_EXTRA = {10144: "藏剑", 10145: "藏剑"}
+# 门派别名（凌雪/衍天/药宗/万灵…）用默认心法反查标准门派名
+_FORCE_NAME_ALIAS = {}
+for _alias, _mid in FORCE_NAME_MOUNT.items():
+    _fname = _MOUNT_FORCE_EXTRA.get(_mid) or FORCE_CN.get(
+        _MOUNT_FORCE_ID.get(_mid, 0), "")
+    if _fname:
+        _FORCE_NAME_ALIAS[_alias] = _fname
+
+
+def force_from_kungfu(name):
+    """心法名 / 门派名 / 门派别名 → 标准中文门派名；认不出返回 ''。
+
+    只认中文名。推栏拼音 slug（yijin / huajian…）由主程序的
+    _JjcDialogBase.KUNGFU_CN 先转成中文门派名再传进来。
+    """
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    if s in FORCE_CN.values():
+        return s
+    if s in _FORCE_NAME_ALIAS:
+        return _FORCE_NAME_ALIAS[s]
+    mid = _MOUNT_ID_BY_NAME.get(s)
+    if mid:
+        return _MOUNT_FORCE_EXTRA.get(mid) or FORCE_CN.get(
+            _MOUNT_FORCE_ID.get(mid, 0), "")
+    return ""
 
 
 def mount_from_descs(descs, force):
@@ -838,6 +877,103 @@ def load_resources():
     return _RES
 
 
+def is_special_equip(eq):
+    """魔盒配装器的「稀」角标规则：精简 或 带套装/技能触发效果。
+
+    来自魔盒前端 c226/c5902：`is_special = BelongSchool === "精简" || hasEffect(e)`，
+    hasEffect = SkillID 非 0 / _AttrType 含 atSetEquipmentRecipe / atSkillEventHandler。
+    只看详情字典，不联网、不猜装备名。
+    """
+    if not isinstance(eq, dict):
+        return False
+    if str(eq.get("BelongSchool") or "") == "精简":
+        return True
+    try:
+        if int(eq.get("SkillID") or 0):
+            return True
+    except (TypeError, ValueError):
+        pass
+    attrs = eq.get("_AttrType") or []
+    if isinstance(attrs, str):
+        attrs = [attrs]
+    for a in attrs:
+        if "atSetEquipmentRecipe" in str(a) or "atSkillEventHandler" in str(a):
+            return True
+    return False
+
+
+# ── 魔盒配装器装分/加成公式（国服 std）────────────────────────────────
+# 来源：魔盒配装器前端 chunk 8581.js 模块 32878（Ce），2026-12-11 逐项核对。
+# 用途：在线装备详情没有游戏 desc 原文，用魔盒基础词条 + 配装器公式算出
+#       「属性(+精炼加成)」「品质等级(+加成)」「装备分数(+加成)」，
+#       和本机 tooltip 同款。用户明确要求公式按配装器来，不自己编。
+_PZ_QUALITY_R = {1: 0.8, 2: 1.4, 3: 1.6, 4: 1.8, 5: 2.0}   # R(品质)
+_PZ_POS_S = {0: 1.2, 1: 0.6, 2: 1.0, 3: 0.9, 4: 0.5,
+             5: 0.5, 6: 0.7, 7: 0.5, 8: 1.0, 9: 0.7, 10: 0.7}  # S(部位)
+_PZ_STONE_TAB = [0, .009, .0234, .0432, .0684, .10971, .15831,
+                 .2142, .27738, .34785, .42561]
+
+
+def pz_refine_factor(strength):
+    """精炼加成系数 = 精炼×(0.7+0.3×精炼)/200（配装器 gQ/Md 共用）。"""
+    try:
+        st = int(strength or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return st * (0.7 + 0.3 * st) / 200.0 if st > 0 else 0.0
+
+
+def pz_attr_bonus(base, strength):
+    """属性词条精炼加成 = round(基础值 × 精炼系数)。实测体质/会心/加速吻合。"""
+    try:
+        return round(float(base) * pz_refine_factor(strength))
+    except (TypeError, ValueError):
+        return 0
+
+
+def pz_base_score(level, quality, pos):
+    """基础装分 Jm = round(装等 × R(品质) × S(部位))。"""
+    try:
+        lv = float(level or 0)
+    except (TypeError, ValueError):
+        return 0
+    r = _PZ_QUALITY_R.get(int(quality or 0), 0)
+    s = _PZ_POS_S.get(int(pos or 0), 0.7)
+    return round(lv * r * s)
+
+
+def pz_score_bonus(base_score, strength):
+    """精炼装分加成 gQ = round(基础装分 × 精炼系数)。"""
+    try:
+        return round(float(base_score) * pz_refine_factor(strength))
+    except (TypeError, ValueError):
+        return 0
+
+
+def pz_stone_score(stone_level):
+    """镶嵌五行石单颗装分 Cz（配装器，国服 std）。"""
+    try:
+        t = int(stone_level or 0)
+    except (TypeError, ValueError):
+        return 0
+    if t <= 0:
+        return 0
+    if t > 6:
+        v = 1.3 * (0.65 * t - 3.2) * 8.8 * 32 * 1355 / 27800
+    else:
+        v = 1.3 * t * 0.15 * 8.8 * 32 * 1355 / 27800
+    return v
+
+
+def pz_color_stone_score(stone_level):
+    """五彩石装分 MQ（配装器，国服 std）。"""
+    try:
+        t = int(stone_level or 0)
+    except (TypeError, ValueError):
+        return 0
+    return t * 8.8 * 10 * 3.5 * (35.0 / 138)
+
+
 def find_equip(tab, res=None, kind=None):
     """按装备 ID 查详情（只查在线缓存，没有内置库了）。
 
@@ -853,12 +989,171 @@ def find_equip(tab, res=None, kind=None):
     return None
 
 
+# ── 套装定义：按套装名前缀从魔盒搜整套，配成游戏同款的「部位→两档品级名」 ──
+# 游戏本机 tooltip 的套装段是客户端内置数据（元元·酣暮(4/5) + 5 行成对）
+# API / 魔盒单件接口都不直接给；魔盒装备搜索 ?name=<套装前缀> 能一次拿回
+# 同一 setId 的同档 5 件（带 Name/SetID/Level/ID），按部位配对即得完整清单。
+_BOX_SET_SEARCH = "https://node.jx3box.com/equip/armor?name=%s"
+# 套装 5 个部位；游戏详情的显示顺序就是冠→衣→腰带→护腕→鞋。
+_SET_SLOTS = ("冠", "衣", "腰带", "护腕", "鞋")
+_SET_SLOT_ALIAS = {
+    "头盔": "冠", "帽子": "冠", "头": "冠",
+    "上衣": "衣", "衣服": "衣",
+    "腰带": "腰带", "腰": "腰带",
+    "护腕": "护腕", "手腕": "护腕", "袖": "护腕",
+    "鞋": "鞋", "鞋子": "鞋", "靴": "鞋",
+}
+_SETDEF_CACHE = "jcl_setdef_cache.json"   # 存用户目录，跨进程复用
+
+
+def _setdef_cache_path():
+    root = os.environ.get("APPDATA") or os.path.join(
+        os.path.expanduser("~"), "AppData", "Roaming")
+    return os.path.join(root, "JX3KeyMover", _SETDEF_CACHE)
+
+
+def _slot_of_name(name):
+    """'元元·酣暮护腕' → '护腕'。取名字末尾能匹配上的部位词。"""
+    n = str(name or "").strip()
+    for raw in ("护腕", "腰带", "鞋", "冠", "衣"):
+        if n.endswith(raw):
+            return _SET_SLOT_ALIAS.get(raw, raw)
+    return ""
+
+
+def fetch_set_def(names, set_id, timeout=6):
+    """按同套装备名 + setId 取整套 5 部位定义，配成 {slot:{low,high,tier}}。
+
+    names 是当前身上同 setId 的所有装备名（如「元元·穿暮衣」「苍黎·缄影护腕」）。
+    同 setId 有相邻两个品级档，档名不同（元元·穿暮 1280 / 苍黎·缄影 1110），
+    但部位后缀一致。做法：从每个名字去掉部位后缀得到「档前缀」，逐个档前缀搜
+    魔盒拿回该档 5 件，两档按部位合并成 low/high。
+    返回 {"slots": [{"slot", "low", "high", "tier"}...], "setid", "name"}；
+    失败/离线返回 None（渲染降级只列已穿件）。
+    """
+    global _ONLINE_DISABLED
+    if _ONLINE_DISABLED:
+        return None
+    set_id = _int_safe(set_id)
+    if set_id <= 0:
+        return None
+    if isinstance(names, str):
+        names = [names]
+    names = [str(x).strip() for x in (names or []) if str(x).strip()]
+    if not names:
+        return None
+
+    # 磁盘缓存（整套定义几乎不变；换赛季 setId 也变，不会陈旧串档）
+    try:
+        with open(_setdef_cache_path(), encoding="utf-8") as f:
+            cache = json.load(f)
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    if str(set_id) in cache:
+        return cache[str(set_id)]
+
+    def _prefix(nm):
+        sl = _slot_of_name(nm)
+        return nm[: -len(sl)] if sl else nm
+
+    prefixes = []
+    for nm in names:
+        p = _prefix(nm)
+        if p and p != nm and p not in prefixes:
+            prefixes.append(p)
+    if not prefixes:
+        return None
+    first_pre = prefixes[0]
+
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    items = []           # [(name, level, id)]
+    seen_pre = set()
+
+    def _search(pre):
+        if not pre or pre in seen_pre:
+            return
+        seen_pre.add(pre)
+        url = _BOX_SET_SEARCH % urllib.parse.quote(pre)
+        req = urllib.request.Request(url, headers={"User-Agent": _BOX_UA})
+        try:
+            with op.open(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError:
+            return
+        except Exception:
+            _ONLINE_DISABLED = True
+            return
+        for it in (data.get("list") or []):
+            if _int_safe(it.get("SetID")) != set_id:
+                continue
+            nm = str(it.get("Name") or "").strip()
+            if nm and _slot_of_name(nm):
+                items.append((nm, _int_safe(it.get("Level")), _int_safe(it.get("ID"))))
+
+    for pre in prefixes:
+        _search(pre)
+    if not items:
+        return None
+
+    # 按部位合并。每个部位可能有两档（低品级/高品级），level 高的作 high。
+    by_slot = {}
+    for nm, lv, iid in items:
+        sl = _slot_of_name(nm)
+        by_slot.setdefault(sl, {})[lv] = nm
+    slots = []
+    tier = 0
+    high_name = ""       # 标题用最高品级那档的前缀（游戏显示高档套名）
+    high_lv = -1
+    for sl in _SET_SLOTS:
+        d = by_slot.get(sl) or {}
+        if not d:
+            continue
+        lv_sorted = sorted(d)
+        low = d[lv_sorted[0]]
+        high = d[lv_sorted[-1]] if len(lv_sorted) > 1 else ""
+        slots.append({"slot": sl, "low": low, "high": high,
+                      "tier": max(lv_sorted)})
+        tier = max(tier, max(lv_sorted))
+        if lv_sorted[-1] > high_lv:
+            high_lv = lv_sorted[-1]
+            high_name = _prefix(high or low)
+    if not slots:
+        return None
+    out = {"slots": slots, "setid": set_id,
+           "name": high_name or first_pre, "tier": tier}
+    try:
+        os.makedirs(os.path.dirname(_setdef_cache_path()), exist_ok=True)
+        cache[str(set_id)] = out
+        with open(_setdef_cache_path(), "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return out
+
+
+def _int_safe(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
 _ONLINE_DISABLED = False  # 网络不可达时本次进程停止重试，避免离线用户每次卡 30s
 _CACHE_LOCK = threading.Lock()   # 并发补详情时保护缓存文件的读-改-写
 
 
-def fetch_equip_online(tabindex, subtype=None):
+def fetch_equip_online(tabindex, subtype=None, force=False, expect_name=None):
     """按 tabindex 从魔盒官方接口取装备详情（这是唯一的装备数据源）。
+
+    force=True：跳过磁盘缓存强制联网（用户 2026-12-11 要求在线详情全走魔盒
+    实时数据；旧缓存 jcl_online_cache.json 有串号条目，不能当权威）。
+
+    expect_name：期望的装备名。魔盒三个分类(armor/weapon/trinket)各自独立编号，
+    同一个 id 在三类下是三件不同装备（例 45314：armor=寻踪觅宝·宿世带、
+    weapon=银羽雪辉、trinket=天风霄汉·断水坠），只判断 ID==tabindex 会串号。
+    传入 API 的 itemName 后，必须 Name 也一致才收，确保取到正确分类那件。
 
     魔盒 node.jx3box.com/equip/{armor|weapon|trinket}?id=<id> 返回的对象带
     _Magic/_IconID/_SetData 等全套字段，直接喂 JCL。拉到后写用户目录缓存并
@@ -877,9 +1172,12 @@ def fetch_equip_online(tabindex, subtype=None):
     if tabindex <= 0:
         return None
     # 在线缓存里已有就不联网（指定分类时只认该分类，避免撞号）
-    hit = find_equip(tabindex, kind=subtype if subtype in _EQUIP_SUBS else None)
-    if hit:
-        return hit
+    # force=True 时完全绕过旧缓存——用户要求在线详情一律实时查魔盒，
+    # 旧缓存串号（同 ID 命中另一件装备）会直接污染详情。
+    if not force:
+        hit = find_equip(tabindex, kind=subtype if subtype in _EQUIP_SUBS else None)
+        if hit:
+            return hit
 
     order = ([subtype] if subtype in _EQUIP_SUBS else []) + [
         s for s in _EQUIP_SUBS if s != subtype]
@@ -895,7 +1193,11 @@ def fetch_equip_online(tabindex, subtype=None):
                 data = json.loads(r.read().decode("utf-8"))
             lst = data.get("list") or []
             if lst and int(lst[0].get("ID") or 0) == tabindex:
-                eq, found_sub = lst[0], sub
+                cand = lst[0]
+                # 三类撞号：必须装备名也吻合才收（expect_name 来自 API 快照）。
+                if expect_name and str(cand.get("Name") or "").strip() != str(expect_name).strip():
+                    continue
+                eq, found_sub = cand, sub
                 break
         except urllib.error.HTTPError:
             # 该 subtype 下没有这个 ID（404）→ 继续试下一个 subtype
@@ -1306,6 +1608,8 @@ def read_suit(ownerkey, suit, db_path="", res=None, verbose=False):
             "name": eq.get("Name", ""), "tabindex": tab,
             "quality": int(eq.get("Quality") or 0),
             "icon_id": icon_id,
+            # 魔盒「稀」角标：精简 / 套装效果 / 技能触发，规则见 is_special_equip
+            "special": is_special_equip(eq),
             "strength": int(r["strength"] or 0),
             # 6 满 / 8 满按装备自己的 MaxStrengthLevel 判定，不能统一写死 8
             "max_strength": int(eq.get("MaxStrengthLevel") or 0),

@@ -139,7 +139,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.10"
+APP_VER = "1.11"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -8153,6 +8153,12 @@ class JjcMatchDetailDialog(_JjcDialogBase):
         self.v.addLayout(foot)
 
     def load(self):
+        # match_id 无效（0/负数）时推栏会把错参当时间解析，回一坨英文报错。
+        # 本地先挡掉，不发这次必失败的请求，直接给中文提示。
+        if self.match_id <= 0:
+            self.lb_title.setText('暂无该场详情')
+            self.lb_sub.setText('这条比赛记录没有可用的比赛编号，推栏查不到详情')
+            return
         wk = JjcDetailWorker(self, match_id=self.match_id,
                              zone=self.zone, pvp_type=self.pvp_type)
         wk.done.connect(self._on_done)
@@ -8162,7 +8168,7 @@ class JjcMatchDetailDialog(_JjcDialogBase):
     def _on_done(self, payload, err):
         self._worker = None
         if err:
-            self.lb_title.setText('加载失败')
+            self.lb_title.setText('暂无该场详情')
             self.lb_sub.setText(err[:120])
             return
         self._render(payload or {})
@@ -15879,12 +15885,21 @@ def _rank_delta(r, rank, prev):
 
 
 def _jjc_humanize_error(e):
-    """名剑大会失败提示：SSL/URL 底层错误翻成人话，别甩 _ssl.c:1015。"""
+    """名剑大会失败提示：SSL/URL 底层错误翻成人话，别甩 _ssl.c:1015。
+
+    2026-12-10：推栏详情接口对「比赛编号无效」和「隐藏比赛无数据」分别回
+    `unknown time zone Asia/Shanghai` / `no data found`，原样贴出来用户看不懂，
+    这里统一翻成中文文案（见 JjcMatchDetailDialog 截图反馈）。
+    """
     s = str(e or '')
     low = s.lower()
     if ('_ssl.c' in low or 'handshake' in low or 'urlerror' in low
             or 'timed out' in low or 'timeout' in low):
         return '连不上推栏（名剑大会接口），请稍后重试'
+    if 'no data found' in low:
+        return '该场比赛推栏未提供详情数据（隐藏比赛或无回放）'
+    if ('unknown time zone' in low or 'could not load time location' in low):
+        return '该场比赛编号无效，推栏查不到详情'
     if isinstance(e, RuntimeError):
         return s
     return '%s: %s' % (type(e).__name__, s)
@@ -16785,20 +16800,34 @@ class PzBoxEquipWorker(QThread):
     ID、tooltip 一律从这里取，绝不读本机茗伊装备库：本机库装的是"另一个角色"
     的数据（饮欢套），拿它兜底在线的拂照套必然串号。
     """
-    done = Signal(dict)          # {tabindex: eq}
+    # 2026-12-11：不能用 Signal(dict) —— PySide6 跨线程会把 dict 转成
+    # QVariantMap，整数键（tabindex）转换失败，槽收到的是空 {}，导致魔盒详情
+    # 永远补不进浮层（只有 API 半截）。Signal(object) 原样传 Python 对象。
+    done = Signal(object)        # {tabindex(int): eq}
 
-    def __init__(self, tabs, parent=None):
+    def __init__(self, tabs, set_groups=None, parent=None):
         super().__init__(parent)
         self.tabs = list(tabs or [])
+        # set_groups: {setId(int): [同套装备名, ...]}，用于取套装 5 部位定义
+        self.set_groups = set_groups or {}
+        self.set_defs = {}           # {setId(int): set_def}，run 完填好，回调读
 
     def run(self):
         out = {}
         if not jcl_calc:
             self.done.emit(out)
             return
-        for tab in self.tabs:
+        for item in self.tabs:
+            # tabs 元素可以是 tab 或 (tab, expect_name)。魔盒三个分类共用
+            # 同一套数字 ID，必须按 API 装备名校验，否则取到撞号的其他装备。
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                tab, expect = item[0], item[1]
+            else:
+                tab, expect = item, None
             try:
-                eq = jcl_calc.fetch_equip_online(tab)
+                # 用户 2026-12-11 要求：在线详情装备属性一律实时查魔盒，
+                # 不读本地缓存（jcl_online_cache.json 有串号条目）。force 绕过缓存。
+                eq = jcl_calc.fetch_equip_online(tab, force=True, expect_name=expect)
             except Exception:                    # noqa: BLE001
                 eq = None
             if eq:
@@ -16806,6 +16835,15 @@ class PzBoxEquipWorker(QThread):
                     out[int(tab)] = eq
                 except (TypeError, ValueError):
                     pass
+        # 套装 5 部位定义：按 setId 取整套，配成游戏同款的「部位→两档品级名」。
+        # 失败/离线返回 None，渲染自动降级只列已穿件，绝不让详情空白。
+        for sid, names in self.set_groups.items():
+            try:
+                d = jcl_calc.fetch_set_def(names, sid)
+                if d:
+                    self.set_defs[int(sid)] = d
+            except Exception:                    # noqa: BLE001
+                pass
         self.done.emit(out)
 
 
@@ -24099,28 +24137,56 @@ class MainWindow(QMainWindow):
         cache[key] = pm
         return pm
 
-    def _pz_stone_pixmap(self, icon_id, size):
-        """五行石图标：用预生成的透明底版本，不显示游戏图标自带的深色方块。"""
+    def _pz_stone_pixmap(self, icon_id, size, level=0):
+        """五行石图标：本地透明底 → 在线图标缓存 → 按等级兜底 → 通用五行石。
+
+        2026-12-11：在线查询里 mountDiamond 给的 iconId 常常本地图库没有
+        （内置只收了 7526/7528/7529 三档），原来直接返回 None → 界面画一个裸
+        "·"，看着像坏格。现在多级兜底，永远给一枚能认的五行石图标。
+        """
         try:
             iid = int(icon_id or 0)
         except (TypeError, ValueError):
             iid = 0
-        key = ("stone", iid, int(size))
+        try:
+            lv = int(level or 0)
+        except (TypeError, ValueError):
+            lv = 0
+        key = ("stone", iid, int(size), lv)
         cache = MainWindow._PZ_PM_CACHE
         if key in cache:
             return cache[key]
-        pm = None
-        if iid and jcl_calc:
-            src_path = jcl_calc.icon_path(iid)
-            if src_path:
-                # 透明底图命名是 stone_<icon_id>.png（和原图 7526.png 分开存）；
-                # 2026-11-29 复核时发现这里原来拼成 7526_nobg.png，文件根本不存在，
-                # 于是又退回带深色方块的原图 —— 改回真名。
-                _dir = os.path.dirname(src_path)
-                nobg = os.path.join(_dir, f"stone_{iid}.png")
-                p = nobg if os.path.isfile(nobg) else src_path
-                src = QPixmap(p)
-                if not src.isNull():
+
+        def _pm_from(i):
+            """图标 ID → 透明底/原图 QPixmap（按屏幕 DPR 缩放）。"""
+            if not i or not jcl_calc:
+                return None
+            src_path = jcl_calc.icon_path(i)
+            if not src_path:
+                return None
+            # 透明底图命名 stone_<icon_id>.png（与带深色方块的原图分开存）
+            _dir = os.path.dirname(src_path)
+            nobg = os.path.join(_dir, f"stone_{i}.png")
+            p = nobg if os.path.isfile(nobg) else src_path
+            src = QPixmap(p)
+            if src.isNull():
+                return None
+            dpr = 1.0
+            scr = QGuiApplication.primaryScreen()
+            if scr:
+                dpr = scr.devicePixelRatio() or 1.0
+            out = src.scaled(int(size * dpr), int(size * dpr),
+                             Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            out.setDevicePixelRatio(dpr)
+            return out
+
+        pm = _pm_from(iid)
+        # 本地没有：查在线图标缓存（无则排队下载，下次重画命中磁盘缓存）
+        if pm is None and iid:
+            online = getattr(self, "equip_icons", None)
+            if online is not None:
+                src = online.get(iid)
+                if src is not None:
                     dpr = 1.0
                     scr = QGuiApplication.primaryScreen()
                     if scr:
@@ -24128,6 +24194,13 @@ class MainWindow(QMainWindow):
                     pm = src.scaled(int(size * dpr), int(size * dpr),
                                     Qt.KeepAspectRatio, Qt.SmoothTransformation)
                     pm.setDevicePixelRatio(dpr)
+        # 还没有：按等级用本地三档五行石兜底（4级→7526 / 5-6→7528 / 7+→7529）
+        if pm is None and lv:
+            fb = 7526 if lv <= 4 else (7528 if lv <= 6 else 7529)
+            pm = _pm_from(fb)
+        # 最后兜底：通用七级五行石，绝不再画裸 "·"
+        if pm is None:
+            pm = _pm_from(7529)
         cache[key] = pm
         return pm
 
@@ -25694,6 +25767,7 @@ class MainWindow(QMainWindow):
         # 不查本机茗伊库 —— 本机库是另一个角色的数据，拿它兜底必然串号（拂照→饮欢）。
         self.pz_api_box_eq = {}      # tabIndex -> 魔盒装备详情
         self.pz_api_box_worker = None
+        self.pz_api_set_defs = {}    # setId -> 套装 5 部位定义（部位→两档品级名）
         self._pz_api_from_jump = False
         pg = QWidget()
         # 装备详情浮层的父控件（浮层贴行显示，点别处收起）
@@ -25782,6 +25856,11 @@ class MainWindow(QMainWindow):
                 # 图标贴格子左上角；部位名放名字行末尾（省出横向空间给四行信息）
                 ic = QLabel(); ic.setObjectName('pzEqIcon')
                 ic.setFixedSize(34, 34); ic.setAlignment(Qt.AlignCenter)
+                # 魔盒「稀」角标：叠在装备图标右下角，默认隐藏，命中 is_special 才显示。
+                # 用父控件 = row（不是 ic），避免 setPixmap 时把子标签冲掉。
+                rare = QLabel(row); rare.setObjectName('pzRare')
+                rare.setText("稀"); rare.setGeometry(26, 22, 12, 12)
+                rare.setAlignment(Qt.AlignCenter); rare.hide()
                 pos = QLabel(_pos_cn.get(_key_cn.get(_k, -1), ''))
                 pos.setObjectName('pzPos')
                 pos.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -25825,8 +25904,12 @@ class MainWindow(QMainWindow):
                 l4.addWidget(slot_b); l4.addStretch(1)
                 mid.addLayout(l1); mid.addLayout(l2); mid.addLayout(l3); mid.addLayout(l4)
                 rh.addLayout(mid, 1)
+                # rare 先于图标成为 row 的子控件，默认会被后加进布局的图标盖住；
+                # 所有兄弟控件都落位后提到最前，角标才压在图标右下角上。
+                rare.raise_()
                 cv.addWidget(row, 1)
-                self.pz_rows[_k] = {'row': row, 'icon': ic, 'name': nm, 'stars': st,
+                self.pz_rows[_k] = {'row': row, 'icon': ic, 'rare': rare,
+                                    'name': nm, 'stars': st,
                                     'q': ql, 'score': sc, 'props': pr, 'sbox': sbox,
                                     'hole': hl, 'ei_s': ei_s, 'et_s': et_s,
                                     'ei_b': ei_b, 'et_b': et_b, 'pos': pos}
@@ -26231,6 +26314,12 @@ class MainWindow(QMainWindow):
     #      装备分数橙、(+xx) 加成青绿，#f0f000 / #fc9000 / #78d89c）；
     #   ② 与游戏 tooltip 观感对齐的白/灰/紫等（white/gray/purple/attr），
     #      这几项尚未拿到原图逐像素校准，色值沿用旧值。
+    # 装备名文字色：本机 desc 的 font=60 节点自带 r/g/b 时优先用原文；
+    # 在线合成 desc 没有名字节点，按品质取游戏 tooltip 的名字色。
+    _PZ_QUALITY_TEXT = {
+        1: "#F2F2F2", 2: "#66E06A", 3: "#69B9FF",
+        4: "#C08CFF", 5: "#FFD25F", 6: "#FF7A6E",
+    }
     _PZ_DT = {
         "attr":   "#00c648",   # font=105 战斗属性（攻击/破防/破招…）绿字
         "white":  "#eef0f3",   # font=106 基础属性（体质/力道/近身伤害…）白字
@@ -26385,61 +26474,405 @@ class MainWindow(QMainWindow):
         fn = MainWindow._PZ_UI_ICON.get((base, str(frame)))
         return MainWindow._pz_ui_icon(fn) if fn else ""
 
-    def _pz_api_detail_html(self, e):
-        """在线装备详情：只用这条 equipList 记录自己，绝不读 pz_cur。
+    # 在线详情：JX3API 字段名 → 游戏 tooltip「XX提高N」文案用的中英映射
+    _PZ_API_EN2CN = {
+        "atVitalityBase": "体质", "atStrengthBase": "力道",
+        "atAgilityBase": "身法", "atSpunkBase": "元气", "atSpiritBase": "根骨",
+        "atPhysicsAttackPowerBase": "外功攻击", "atMagicAttackPowerBase": "内功攻击",
+        "atPhysicsShieldBase": "外功防御", "atMagicShield": "内功防御",
+        "atPhysicsCriticalStrikeBase": "外功会心等级",
+        "atPhysicsCriticalStrike": "外功会心等级",  # 魔盒 itemMagic 用无 Base 名
+        "atPhysicsCriticalDamagePowerBase": "外功会心效果等级",
+        "atMagicCriticalStrikeBase": "内功会心等级",
+        "atPhysicsOvercomeBase": "外功破防等级", "atMagicOvercome": "内功破防等级",
+        "atStrainBase": "无双等级", "atHasteBase": "加速等级",
+        "atToughnessBase": "御劲等级", "atDecriticalDamagePowerBase": "化劲等级",
+        "atMaxLifeBase": "气血上限", "atTherapyPowerBase": "治疗量",
+        # 魔盒 _SetData 的套装词条用「全门派」口径（附魔表里写作「全会心」）
+        "atAllTypeCriticalStrike": "全会心等级",
+        "atAllTypeCriticalDamagePowerBase": "全会心效果等级",
+    }
+    # 基础属性白字（font=106），其余战斗属性绿字（font=105）
+    _PZ_API_BASE_KEYS = ("atVitalityBase", "atStrengthBase", "atAgilityBase",
+                         "atSpunkBase", "atSpiritBase", "atPhysicsShieldBase",
+                         "atMagicShield", "atMaxLifeBase")
+    # 魔盒 itemMagic 基础词条名 → JX3API itemAttrib 展示名（口径归一化，
+    # 才能用基础值+配装器公式验证 (+加成)）。只有能对上的才显示加成拆分，
+    # 对不上的（橙武额外技能加成等）不编造，只显示 API 当前值。
+    _PZ_API_MAGIC_FIX = {
+        "外功攻击": "基础攻击", "内功攻击": "基础攻击",
+        "外功会心": "会心等级", "内功会心": "会心等级",
+        "外功破防": "破防等级", "内功破防": "破防等级",
+        "加速": "加速等级", "治疗": "治疗量",
+    }
 
-        在线接口没有游戏原文 desc，拼不出熔嵌孔/套装那套 tooltip；那就老老实实
-        显示它给了的：名字、品质星级、精炼、五行石、附魔、属性行。字段缺失就
-        跳过，不编造。关键是点谁显示谁，不再弹出上一次本机角色的别的装备。
+    def _pz_api_as_show(self, e, box_eq=None, set_ctx=None):
+        """JX3API equipList 单条 → 本机 show 项同构（含合成 desc 富文本）。
+
+        set_ctx：由当前在线整身装备算出的套装信息 {count,total,name,members}，
+        不传就只按单件魔盒 _SetData 显示（本地快照路径不需要）。
+
+        喂给本机同一个 _pz_detail_html 渲染，和本机详情天然同款。
+
+        2026-12-11 按游戏真实 tooltip 逐行重做，每一行的数字都从真实字段+
+        配装器固定公式算出，不写死截图内容：
+          · 词条「体质提高483(+60)」：魔盒基础值 + pz_attr_bonus(基础,精炼)
+          · 武器伤害/速度/每秒伤害：魔盒 Base1/Base2/Base3 字段
+          · 两段特殊属性效果：魔盒 _Magic*Type.label（游戏原文富文本）
+          · 熔嵌孔：魔盒 _DiamondAttributeIDn 基础值 + 公式加成
+          · 五彩石三行：API colorDiamond.itemAttr；附魔：attribute1Value1
+          · 品质等级=魔盒 Level(+公式加成)；装备分=pz_base_score(+精炼+石头)
+          · 背景故事：魔盒 _SkillDesc（游戏原文富文本）
         """
-        C = self._PZ_DT
-        def esc(t):
-            return (str(t).replace("&", "&amp;").replace("<", "&lt;")
-                    .replace(">", "&gt;"))
-        def row(color, text, size=13, icon=""):
-            ic = ('<img src="%s" width="16" height="16">' % icon) if icon else ""
-            return ('<div style="margin:0;line-height:150%%;">'
-                    '<span style="color:%s;font-size:%dpx;">%s%s</span></div>'
-                    % (color, size, ic, esc(text)))
-
         def _int(v):
             try:
                 return int(v or 0)
             except (TypeError, ValueError):
                 return 0
 
-        qcolor = {1: "#C8C8C8", 2: "#4CD964", 3: "#3E9BFF",
-                  4: "#A855F7", 5: "#FF9F0A"}
-        nm = str(e.get("itemName") or "在线装备")
-        q = _int(e.get("itemQuality"))
-        st, mx = _int(e.get("strengthLevel")), _int(e.get("maxStrengthLevel"))
-        cap_color = qcolor.get(q, C["white"])
-        out = [
-            '<table width="100%%" cellspacing="0" cellpadding="0"><tr>'
-            '<td align="left"><span style="color:%s;font-size:15px;">%s</span>'
-            '<span style="color:%s;font-size:12px;">%s</span></td>'
-            '<td align="right"><span style="color:%s;font-size:12px;">'
-            '装备栏精炼 %d/%d</span></td></tr></table>'
-            % (cap_color, esc(nm), C["star"], "★" * st, C["white"], st, mx),
-            '<div style="margin:3px 0 4px 0;"></div>',
-            row(C["cyan"], "在线数据 · 魔盒补图", 12),
-        ]
-        for a in (e.get("itemAttrib") or []):
-            if isinstance(a, dict):
-                t = a.get("name") or a.get("text")
-                v = a.get("value") or a.get("val")
-                if t:
-                    out.append(row(C["attr"], "%s%s" % (
-                        t, (" %s" % v) if v not in (None, "") else "")))
-            elif a:
-                out.append(row(C["attr"], "%s" % a))
-        stones = [s for s in (e.get("mountDiamond") or []) if isinstance(s, dict)]
-        if stones:
-            out.append(row(C["attr"], "熔嵌五行石 ×%d" % len(stones)))
-        for ench in (e.get("enchantEffects") or e.get("enchant") or []):
-            if isinstance(ench, dict) and ench.get("name"):
-                out.append(row(C["purple"], ench.get("name")))
-        return "".join(out)
+        def _esc(t):
+            return (str(t).replace("&", "&amp;").replace("<", "&lt;")
+                    .replace(">", "&gt;"))
+
+        def _node(s, font=None, icon=None, rgb=None):
+            """单个 text 节点（不带换行）——用于一行多色拼接。"""
+            attrs = ""
+            if font:
+                attrs += " font=%d" % font
+            if rgb:
+                attrs += " r=%d g=%d b=%d" % rgb
+            node = '<text>text="%s"%s </text>' % (_esc(s), attrs)
+            if icon:
+                node = ('<image>w=16 h=16 path="fromiconid" frame=%s</image>' % icon) + node
+            return node
+
+        def _text(s, font=None, icon=None, rgb=None):
+            return _node(s, font, icon, rgb) + '<text>text="\\\n"</text>'
+
+        def _line(*nodes):
+            """多个节点拼成一行，末尾统一换行（供 (+xx) 拆分成独立 font 节点）。"""
+            return "".join(nodes) + '<text>text="\\\n"</text>'
+
+        box = box_eq if isinstance(box_eq, dict) else {}
+        idx = _int(e.get("itemIndex"))
+        st_lv = _int(e.get("strengthLevel"))
+        pieces = []
+
+        # ① 部位行：游戏里紧跟「总数」那行，如「武器　千机匣」。
+        #    名称是渲染占位 phase=0 的第一行，必须有一个，否则后面词条错位。
+        pos_cn = jcl_calc.POS_CN.get(idx, "") if jcl_calc else ""
+        subtype = str(box.get("DetailType") or "")
+        # 武器细分（千机匣/剑/…）魔盒没有中文字段，用部位名兜底，不编造。
+        pieces.append(_text(pos_cn or "武器", 106))
+
+        # ② 武器伤害/速度/每秒伤害：魔盒 Base1Min(基础) + Base2Min(浮动)、
+        #    Base3Min=速度×16；每秒伤害=(2×基础+浮动)/2（游戏口径）。
+        if idx == 0 and jcl_calc:  # 0=武器（含暗器等），其余部位无伤害行
+            b1 = _int(box.get("Base1Min"))
+            b2 = _int(box.get("Base2Min"))
+            sp = box.get("Base3Min")
+            if b1 > 0:
+                dmg = "伤害提高%d-%d" % (b1, b1 + b2)
+                if sp not in (None, "", 0, "0"):
+                    try:
+                        dmg += "  速度%.1f" % (float(sp) / 16.0)
+                    except (TypeError, ValueError):
+                        pass
+                pieces.append(_text("武器" + dmg, 106))
+                if b2 >= 0:
+                    pieces.append(_text("每秒伤害%d" % int((2 * b1 + b2) / 2), 106))
+
+        # ③ 来源标签（副本/声望/生活技能…），font=163（青，本机同款）
+        for d in (e.get("itemDesc") or []):
+            if d:
+                pieces.append(_text(str(d), 163, rgb=(154, 200, 204)))
+
+        # ④ 基础/战斗词条：主体用魔盒基础值，(+加成) 用配装器公式。
+        #    顺序按魔盒 itemMagic（体质/力道/外功攻击/会心/破防/加速…），
+        #    和游戏 tooltip 完全一致；技能触发/套装那几条(label)留到⑧处理。
+        for m in (e.get("itemMagic") or []):
+            if not isinstance(m, dict):
+                continue
+            raw = str(m.get("itemName") or "")
+            if raw in ("技能触发", "技能效果"):
+                continue
+            cn = self._PZ_API_EN2CN.get(str(m.get("typeName") or "")) or raw
+            if self._PZ_API_EN2CN.get(str(m.get("typeName") or "")):
+                cn = self._PZ_API_EN2CN[str(m["typeName"])]
+            mv = m.get("itemValue") or {}
+            base = mv.get("Param1Min")
+            if base in (None, "") or not cn:
+                continue
+            b = _int(base)
+            # 游戏里基础属性「体质/力道/防御/气血」白字 font=106，其余绿字 105。
+            is_base = any(cn.startswith(k) for k in self._PZ_BASE_ATTR)
+            font = 106 if is_base else 105
+            nodes = [_node("%s提高%d" % (cn, b), font)]
+            if jcl_calc and st_lv > 0:
+                bonus = jcl_calc.pz_attr_bonus(b, st_lv)
+                if bonus > 0:
+                    nodes.append(_node(" (+%d)" % bonus, 192))
+            pieces.append(_line(*nodes))
+
+        # ⑤ 两段特殊属性效果：魔盒 _Magic7~15Type 的 label 就是游戏原文富文本。
+        #    游戏里分成两块（技能触发 / 套装招式），各有一行「特殊属性效果」标头
+        #    （font=100 黄）；每条特效带圆点「· 」、金橙字。
+        #    12-11 用户截图纠正：特效正文是金橙（魔盒 label 原文 font=101），
+        #    不是绿字。之前误按本机 font=101=装备分数橙改写成 105 绿，整段发绿；
+        #    这里保留 font=101，由本机色表 orange #fc9000 渲染，和游戏一致。
+        fx = []
+        for i in range(1, 17):
+            m = box.get("_Magic%dType" % i)
+            if isinstance(m, dict) and m.get("label"):
+                fx.append(m["label"])
+        if fx:
+            pieces.append(_text("特殊属性效果", 100))
+            prev_equip_prefix = None
+            second_header_done = False
+            for label in fx:
+                # 提取 <text>text="..." 的正文（保留游戏原始措辞），每条前面
+                # 加圆点；原文里的 \n 换成分隔，让长句按游戏那样折行显示。
+                tm = re.search(r'<[Tt]ext>text="((?:[^"\\]|\\.)*)"', label)
+                if not tm:
+                    continue
+                body = tm.group(1).replace('\\"', '"').replace('\\n', '\n')
+                # 游戏里特效分两段、各带一个「特殊属性效果」标头：前段是
+                # 「装备：」技能触发，后段是招式/套装效果。按前缀切换插入第二标头。
+                equip_prefix = body.startswith("装备：") or body.startswith("装备:")
+                if prev_equip_prefix is True and not equip_prefix and not second_header_done:
+                    pieces.append(_text("特殊属性效果", 100))
+                    second_header_done = True
+                prev_equip_prefix = equip_prefix
+                for ln in body.split("\n"):
+                    ln = ln.strip()
+                    if ln:
+                        pieces.append(_text("· %s" % ln, 101))
+
+        # ⑥ 熔嵌孔：魔盒 _DiamondAttributeIDn = [属性英文, 基础值, …]；
+        #    游戏显示的是「基础值 + 精炼加成」(八级石精炼8 → 304+38=342？
+        #    实测游戏显示38，即熔嵌孔属性本身也只有精炼加成那部分，按公式取加成)。
+        #    图标 frame=7528（本机同款五行石帧），font=161 绿。
+        stone_icons = []
+        for i in range(1, 4):
+            da = box.get("_DiamondAttributeID%d" % i)
+            if not isinstance(da, (list, tuple)) or len(da) < 2:
+                continue
+            en = str(da[0])
+            cn = self._PZ_API_EN2CN.get(en)
+            v = _int(da[1])
+            if not cn or v <= 0:
+                continue
+            bonus = jcl_calc.pz_attr_bonus(v, st_lv) if jcl_calc and st_lv > 0 else 0
+            shown = bonus if bonus > 0 else v
+            pieces.append(_text("熔嵌孔：%s提高%d" % (cn, shown), 161, icon=7528))
+            stone_icons.append(7528)
+
+        # ⑦ 五彩石三行（API colorDiamond.itemAttr，font=105 绿 + 自身图标）
+        #    再小/大附魔（attribute1Value1，font=113 紫 + 特效图标 frame=44）。
+        cd = e.get("colorDiamond")
+        if isinstance(cd, dict):
+            cd_icon = _int(cd.get("iconId")) or None
+            for en, val in (cd.get("itemAttr") or {}).items():
+                cn = self._PZ_API_EN2CN.get(str(en))
+                if cn and val:
+                    pieces.append(_text("%s提高%s" % (cn, val), 105, icon=cd_icon))
+        for key in ("minEnchant", "maxEnchant"):
+            ench = e.get(key)
+            if not isinstance(ench, dict) or not ench:
+                continue
+            eff = _int(ench.get("attribute1Value1") or ench.get("attribute1Value2"))
+            typ = str(ench.get("attribute1ID") or "")
+            cn = self._PZ_API_EN2CN.get(typ)
+            if eff > 0 and cn:
+                pieces.append(_text("%s提高%d" % (cn, eff), 113, icon=44))
+                continue
+            # 限时大附魔（atExecuteScript / atSkillEventHandler）API 不给数值
+            # 属性文案，attribute1Name 也常为空。用接口里的真实附魔物品名补一行，
+            # 不再整行漏掉；不编造脚本效果文案。
+            nm = str(ench.get("itemName") or "").strip()
+            if nm:
+                prefix = "大附魔：" if key == "maxEnchant" else "附魔："
+                pieces.append(_text(prefix + nm, 113, icon=44))
+
+        # ⑧ 需要等级：魔盒 Require1Value（API 的 needLevel 在线接口常缺）
+        need = _int(box.get("Require1Value")) or _int(e.get("needLevel"))
+        if need:
+            pieces.append(_text("需要等级%d" % need, 106))
+
+        # ⑨ 未强化（限时）：未精炼且是限时装备时游戏有这行（灰字 font=102）
+        if st_lv <= 0:
+            pieces.append(_text("未强化(限时)", 102))
+
+        # ⑩ 背景故事：魔盒 _SkillDesc（游戏原文富文本，font=100 黄诗句）
+        if box.get("_SkillDesc"):
+            story = str(box["_SkillDesc"])
+            pieces.append(story)
+            # 原文末尾 text 节点没有换行，紧跟的「品质等级」会粘到诗句末尾。
+            # 单独补一个只含换行的节点，强制在此断行（最稳，不碰原文结构）。
+            pieces.append('<text>text="\\\n"</text>')
+
+        # ⑪ 品质等级 = 魔盒 Level(+精炼公式加成)；font=163 黄 + 192 绿加成
+        lv = _int(box.get("Level"))
+        if lv > 0:
+            qnodes = [_node("品质等级%d" % lv, 163)]
+            if jcl_calc and st_lv > 0:
+                qb = jcl_calc.pz_attr_bonus(lv, st_lv)
+                if qb > 0:
+                    qnodes.append(_node(" (+%d)" % qb, 192))
+            pieces.append(_line(*qnodes))
+
+        # ⑫ 装备分数 = pz_base_score(装等,品质,部位) + (+精炼分+石头分)
+        #    全部由配装器固定公式从真实字段算出（已逐项验证：1726/214/633）。
+        if jcl_calc and lv > 0:
+            bs = jcl_calc.pz_base_score(lv, _int(box.get("Quality")), idx)
+            if bs > 0:
+                rf = jcl_calc.pz_score_bonus(bs, st_lv)
+                stones_core = 0.0
+                for s in (e.get("mountDiamond") or []):
+                    if isinstance(s, dict):
+                        # 五行石等级从 iconId 反推：7530=八级，7529=七级…
+                        iid = _int(s.get("iconId"))
+                        lvl = iid - 7522 if 7523 <= iid <= 7532 else 0
+                        stones_core += jcl_calc.pz_stone_score(lvl)
+                cd_score = _int((cd or {}).get("itemScore"))
+                ench_score = 0
+                for key in ("minEnchant", "maxEnchant"):
+                    en = e.get(key)
+                    if isinstance(en, dict):
+                        ench_score += _int(en.get("itemScore"))
+                stone_total = int(stones_core + 0.5) + cd_score + ench_score
+                snodes = [_node("装备分数%d" % bs, 101)]
+                bp = []
+                if rf > 0:
+                    bp.append(str(rf))
+                if stone_total > 0:
+                    bp.append(str(stone_total))
+                if bp:
+                    snodes.append(_node(" (+%s)" % "+".join(bp), 192))
+                pieces.append(_line(*snodes))
+
+        # ⑬ 推荐心法：魔盒 BelongSchool（门派名）+ 该门派默认心法
+        #    （游戏显示「唐门(惊羽诀)」，心法名由 jcl_calc 门派映射取，不写死）
+        force = str(box.get("BelongSchool") or "")
+        if force and force != "通用":
+            force_text = force
+            if jcl_calc:
+                mid = getattr(jcl_calc, "FORCE_NAME_MOUNT", {}).get(force)
+                mname = (getattr(jcl_calc, "MOUNT_NAMES", {}) or {}).get(mid)
+                if mname:
+                    force_text = "%s(%s)" % (force, mname)
+            pieces.append(_text("推荐心法：%s" % force_text, 106))
+
+        # ⑭ 套装效果：件数按当前在线整身同 setId 的装备算（用户不用一件件查），
+        #    条目取魔盒 _SetData；游戏原文 label 优先，空 label 用 attr+固定属性名。
+        sd = box.get("_SetData") or {}
+        sc = set_ctx if isinstance(set_ctx, dict) else {}
+        tiers = []
+        for k in sd:
+            try:
+                tiers.append(int(str(k).split("_")[0]))
+            except (TypeError, ValueError):
+                pass
+        # 分母 = 套装部位数。PVE 门派套 / PVP 防具套固定 5 个部位
+        #（帽子、上衣、腰带、护手、鞋子；裤子不计入）。
+        # 旧写法 max(tiers) 取的是 _SetData 的键号最大值=6，那些 5_/6_ 档
+        # 全是 null 空位，键号只是「效果激活档位」，不是套装件数，故得 6 是错的。
+        total = _int(sc.get("total")) or 5
+        cnt = _int(sc.get("count"))
+        sname = str(sc.get("name") or "").strip()
+        members = [str(x) for x in (sc.get("members") or []) if x]
+        if sname and total:
+            pieces.append(_text("%s(%d/%d)" % (sname, cnt, total), 108))
+        for nm in members:
+            pieces.append(_text(nm, 108))
+        if sd or members:
+            pieces.append(_text("套装属性效果", 100))
+        for key in sorted(sd.keys(), key=lambda k: (_int(str(k).split("_")[0]), k)):
+            v = sd.get(key)
+            if not v:
+                continue
+            try:
+                tier = int(str(key).split("_")[0])
+            except (TypeError, ValueError):
+                continue
+            body = ""
+            if isinstance(v, dict):
+                label = str(v.get("label") or "")
+                tm = re.search(r'<[Tt]ext>text="((?:[^"\\]|\\.)*)"', label)
+                if tm:
+                    body = (tm.group(1).replace('\\"', '"')
+                            .replace('\\n', '').replace('\n', ''))
+                av = v.get("attr")
+                if not body and isinstance(av, (list, tuple)) and len(av) >= 2:
+                    cn2 = self._PZ_API_EN2CN.get(str(av[0])) or str(av[0])
+                    val = _int(av[1]) or _int(av[2] if len(av) > 2 else 0)
+                    if val:
+                        body = "%s提高%d" % (cn2, val)
+            else:
+                body = str(v)
+            if body:
+                pieces.append(_text("[%d] %s" % (tier, body), 108))
+
+        desc = "".join(pieces)
+        q = _int(e.get("itemQuality")) or _int(box.get("Quality"))
+        st, mx = st_lv, _int(e.get("maxStrengthLevel")) or _int(box.get("MaxStrengthLevel"))
+        return {
+            "name": str(e.get("itemName") or box.get("Name") or "在线装备"),
+            "strength": st, "max_strength": mx,
+            "desc": desc,
+            "quality": q,
+            "stones": [{"icon": i} for i in stone_icons],
+            "small_ench": [], "big_ench": [],
+        }
+
+    def _pz_api_detail_html(self, e, box_eq=None):
+        """在线装备详情（游戏同款）：把在线记录合成 desc → 走本机同一渲染函数。
+
+        这样排版/配色/图标/文案格式与本机详情完全一致；点谁显示谁，
+        不读 pz_cur，不额外联网、不花 JX3API 额度。
+        """
+        # 套装段做成游戏同款：标题「套装名(已穿/5)」，下面固定 5 行，每行
+        # 「低档名 / 高档名」成对，穿了任一件那行黄、没穿灰；分母 5 = 套装部位数
+        #（冠/衣/腰带/护腕/鞋），不是 _SetData 的键号(6)，也不是效果档位(2/4)。
+        # set_def 由 PzBoxEquipWorker 从魔盒整套数据配出；没回来就降级只列已穿件。
+        sid = str(e.get("setId") or "")
+        set_ctx = None
+        if sid and sid != "0":
+            detail = getattr(self, "pz_api_detail", {}) or {}
+            same = [v for v in detail.values() if isinstance(v, dict)
+                    and str(v.get("setId") or "") == sid]
+            names = [str(v.get("itemName") or v.get("name") or "")
+                     for v in same]
+            names = [n for n in names if n]
+            sdef = (getattr(self, "pz_api_set_defs", {}) or {}).get(int(sid))
+            if sdef and sdef.get("slots"):
+                # 游戏本机格式：每个部位一行「低档 / 高档」；只一档就单行。
+                members = []
+                for sl in sdef["slots"]:
+                    lo, hi = sl.get("low") or "", sl.get("high") or ""
+                    members.append("%s / %s" % (lo, hi) if hi else lo)
+                set_ctx = {
+                    "count": len(same), "total": 5,
+                    "name": sdef.get("name") or "套装", "members": members,
+                }
+            elif names:
+                # 降级：套装定义没取到时，仍按旧逻辑列已穿件（不编造未穿部位）。
+                pref_count = {}
+                for n in names:
+                    for L in range(2, len(n) + 1):
+                        p = n[:L]
+                        pref_count[p] = pref_count.get(p, 0) + 1
+                pref = max((p for p, c in pref_count.items() if c >= 2),
+                           key=len, default="")
+                set_ctx = {"count": len(same), "total": 5,
+                           "name": pref or "套装", "members": names}
+        s = self._pz_api_as_show(e, box_eq, set_ctx)
+        # 在线记录的字段是 itemName（本机 show 才是 name），两种都收，
+        # 否则套装成员行全被当成未穿染灰、件数也会算成 0。
+        equipped = {v.get("itemName") or v.get("name")
+                    for v in (getattr(self, "pz_api_detail", {}) or {}).values()
+                    if isinstance(v, dict) and (v.get("itemName") or v.get("name"))}
+        return self._pz_detail_html(s, equipped)
 
     def _pz_detail_html(self, s, equipped_names):
         """单件装备 → 游戏同款详情 HTML（QTextBrowser 富文本子集）。"""
@@ -26514,6 +26947,13 @@ class MainWindow(QMainWindow):
         name = s.get("name") or ""
         st = int(s.get("strength") or 0)
         mx = int(s.get("max_strength") or 0)
+        # 装备名颜色：本机详情用游戏原文 font=60 的 rgb；在线详情没有名字
+        # 节点时按品质取色（橙色 5 = 游戏 tooltip 金黄 #FFD25F）。
+        lines = self._pz_desc_items(s.get("desc") or "")
+        name_rgb = next((rgb for _ln, _ic, segs in lines
+                         for _t, f, rgb in segs if f == 60 and rgb), None)
+        name_color = (_hex(name_rgb) if name_rgb else
+                      self._PZ_QUALITY_TEXT.get(int(s.get("quality") or 0), C["title"]))
         out = [
             # 标题行用表格排版：左＝名字+星级，右＝装备栏精炼（Qt 富文本没有
             # float:right，表格是唯一稳的左右分栏写法）
@@ -26522,7 +26962,7 @@ class MainWindow(QMainWindow):
             '<span style="color:{sc};font-size:12px;">{stx}</span></td>'
             '<td align="right"><span style="color:{wc};font-size:12px;">'
             '装备栏精炼 {st}/{mx}</span></td></tr></table>'.format(
-                tc=C["title"], nm=esc(name), sc=C["star"], stx="★" * st,
+                tc=name_color, nm=esc(name), sc=C["star"], stx="★" * st,
                 wc=C["white"], st=st, mx=mx),
             '<div style="margin:3px 0 4px 0;"></div>',
         ]
@@ -26571,7 +27011,6 @@ class MainWindow(QMainWindow):
         # 「A / B」是同一部位的两件装备（不同赛季/来源，名字可能都不带套装名，
         # 例：苍饮·欢饮腰带 / 元元·酣漪腰带），穿任意一件都激活这一格，
         # 所以两半都算，不能只认以套装名开头的那半边。
-        lines = self._pz_desc_items(s.get("desc") or "")
         set_idx, set_name, set_total, set_count = -1, "", 0, 0
         set_rows = set()          # 真正的套装成员行（A / B 装备行）的下标
         for i, (ln, _, _) in enumerate(lines):
@@ -26762,6 +27201,7 @@ class MainWindow(QMainWindow):
         用页面内浮层而不是 Qt.Popup：Popup 会抢鼠标，点另一件装备得点两次
         才能换；浮层只靠 eventFilter 里「点到别处就收」关闭，单击即可换件。
         """
+        self._pz_pop_key = pos_key   # 魔盒详情异步到达后，用它刷新当前浮层
         page = getattr(self, "pz_page", None)
         if page is None:
             return
@@ -26771,7 +27211,13 @@ class MainWindow(QMainWindow):
             e = (getattr(self, "pz_api_detail", None) or {}).get(pos_key)
             if not e:
                 return
-            html = self._pz_api_detail_html(e)
+            # 套装效果富文本在魔盒 box_eq 里，按 tabIndex 取；没有就只显示 JX3API 字段
+            try:
+                _tab = int(e.get("tabIndex") or 0)
+            except (TypeError, ValueError):
+                _tab = 0
+            _box_eq = (getattr(self, "pz_api_box_eq", None) or {}).get(_tab)
+            html = self._pz_api_detail_html(e, _box_eq)
             pop = getattr(self, "_pz_pop", None)
             if pop is None:
                 pop = QFrame(page)
@@ -26803,6 +27249,7 @@ class MainWindow(QMainWindow):
             H = max(140, min(need_h, max(160, page.height() - 24)))
             pop.resize(W, H)
             self._pz_pop_place(pop, pos_key, W, H, page)
+            pop.show()          # 2026-12-11：在线分支创建后一直漏了 show，点装备行浮层从不出现
             pop.raise_()
             br.verticalScrollBar().setValue(0)
             return
@@ -26978,6 +27425,7 @@ class MainWindow(QMainWindow):
                 rw["icon"].setText("")
                 rw["icon"].setToolTip("")
                 rw["icon"].setStyleSheet("")
+                rw["rare"].hide()
                 rw["name"].setText("—")
                 rw["stars"].setText("")
                 rw["q"].setText("")
@@ -27012,6 +27460,7 @@ class MainWindow(QMainWindow):
             rw["icon"].setStyleSheet(
                 "QLabel#pzEqIcon{border:1px solid %s;border-radius:6px;"
                 "background:transparent;}" % qc)
+            rw["rare"].setVisible(bool(s.get("special")))
             nm = s["name"] or "—"
             rw["name"].setText(nm if len(nm) <= 9 else nm[:9] + "…")
             # 2026-11-29：用户要求删掉装备行的悬停框，保持界面干净。
@@ -27035,7 +27484,8 @@ class MainWindow(QMainWindow):
             rw["hole"].setToolTip("")
             self._pz_clear_stones(rw["sbox"])
             for stone in (s.get("stones") or [])[:3]:
-                sm = self._pz_stone_pixmap(stone.get("icon"), 14)
+                sm = self._pz_stone_pixmap(stone.get("icon"), 14,
+                                          level=stone.get("level") or 0)
                 sl = QLabel()
                 sl.setFixedSize(14, 14)
                 if sm is not None:
@@ -27210,6 +27660,7 @@ class MainWindow(QMainWindow):
         if not jcl_calc:
             return
         tabs = []
+        set_groups = {}      # setId -> [同套装备名]（取套装 5 部位定义用）
         for e in data.get("equipList") or []:
             if not isinstance(e, dict):
                 continue
@@ -27217,20 +27668,37 @@ class MainWindow(QMainWindow):
                 tab = int(e.get("tabIndex") or 0)
             except (TypeError, ValueError):
                 continue
+            nm = str(e.get("itemName") or "")
+            try:
+                sid = int(e.get("setId") or 0)
+            except (TypeError, ValueError):
+                sid = 0
+            if sid > 0 and nm:
+                set_groups.setdefault(sid, []).append(nm)
             if tab > 0 and (force or tab not in self.pz_api_box_eq):
-                tabs.append(tab)
+                # 带装备名，避免魔盒三分类撞号（同 id 不同装备）
+                tabs.append((tab, nm))
         if not tabs:
             return
         if self.pz_api_box_worker is not None and self.pz_api_box_worker.isRunning():
             return
-        w = PzBoxEquipWorker(tabs, self)
+        w = PzBoxEquipWorker(tabs, set_groups, self)
 
         def _got(out):
             if getattr(self, "pz_src", "local") != "api":
                 return   # 魔盒详情在途期间已切回本机：丢弃，别重画在线数据
             self.pz_api_box_eq.update(out or {})
+            if getattr(w, "set_defs", None):
+                self.pz_api_set_defs.update(w.set_defs)
             MainWindow._PZ_PM_CACHE.clear()
             self._pz_render_api(data, cached=True)
+            # 12-11 用户截图发现：魔盒详情还没回来时点装备，浮层只显示 API
+            # 那半截（无特效/品质/装分），之后 box 数据到了也不会自动补。
+            # 这里把当前开着的浮层重开一次，用刚到的 box_eq 补齐完整详情。
+            key = getattr(self, "_pz_pop_key", None)
+            pop = getattr(self, "_pz_pop", None)
+            if key and pop is not None and pop.isVisible():
+                self._pz_detail_open(key)
 
         w.done.connect(_got)
         w.finished.connect(lambda: setattr(self, "pz_api_box_worker", None))
@@ -27277,6 +27745,7 @@ class MainWindow(QMainWindow):
                 rw["icon"].setText("")
                 rw["icon"].setToolTip("")
                 rw["icon"].setStyleSheet("")
+                rw["rare"].hide()
                 rw["name"].setText("—")
                 rw["stars"].setText("")
                 rw["q"].setText("")
@@ -27313,6 +27782,9 @@ class MainWindow(QMainWindow):
             rw["icon"].setStyleSheet(
                 "QLabel#pzEqIcon{border:1px solid %s;border-radius:6px;"
                 "background:transparent;}" % qc)
+            # 稀角标按魔盒详情判（精简 / 套装 / 技能触发），字段都在 box_eq 里
+            rw["rare"].setVisible(bool(
+                jcl_calc.is_special_equip(box_eq) if (jcl_calc and box_eq) else False))
             nm = str(e.get("itemName") or "—")
             rw["name"].setText(nm if len(nm) <= 9 else nm[:9] + "…")
             rw["name"].setToolTip("")
@@ -27330,7 +27802,13 @@ class MainWindow(QMainWindow):
             rw["hole"].setMinimumWidth(0)
             self._pz_clear_stones(rw["sbox"])
             for stone in (e.get("mountDiamond") or [])[:3]:
-                sm = self._pz_stone_pixmap(_int((stone or {}).get("iconId")), 14)
+                if not isinstance(stone, dict):
+                    continue
+                _slv = _int(stone.get("level") or stone.get("Level")
+                            or stone.get("stoneLevel"))
+                sm = self._pz_stone_pixmap(
+                    _int(stone.get("iconId") or stone.get("IconID")
+                         or stone.get("icon")), 14, level=_slv)
                 sl = QLabel()
                 sl.setFixedSize(14, 14)
                 if sm is not None:
@@ -27542,7 +28020,11 @@ class MainWindow(QMainWindow):
         self._pz_set_src("local", persist=False)
         self._switch_page(14)
         roles = getattr(self, "pz_roles", None) or []
-        hit = next((r for r in roles if (r.get("name") or "").strip() == base), None)
+        # 2026-12-11：茗伊对重名角色会在库里存成「名字·服务器」（如 半盏酒·破阵子），
+        # 剥掉 · 后缀再比，否则本地明明有快照也被当成没有、错走在线查询。
+        # 带 @ 后缀的（如 玖月儿1@隐侠）按用户要求暂不处理，保持原样。
+        hit = next((r for r in roles
+                    if (r.get("name") or "").split("·")[0].strip() == base), None)
         if hit:
             self.pz_sel_role.set_value(hit["ownerkey"], notify=False)
             self.pz_ownerkey = hit["ownerkey"]
@@ -30370,26 +30852,70 @@ class MainWindow(QMainWindow):
             return
         zone = str(cand.get("zone") or "").strip()
         srv = str(cand.get("server") or "").strip()
+        # 2026-12-11：kungfu 三种写法都要收 —— 门派名直接用；心法名
+        # （易筋经/孤锋诀/问水诀…）走 jcl_calc 反推门派；推栏拼音走
+        # KUNGFU_CN。反不出才留空交给免费渠道 official.force 兜底，
+        # 绝不把心法名当门派种进去（配色错，还会挡住兜底）。
+        _kf_raw = str(cand.get("kungfu") or "").strip()
+        _kf = ""
+        if _kf_raw and jcl_calc:
+            _kf = jcl_calc.force_from_kungfu(_kf_raw)
+            if not _kf:
+                _kf = str(_JjcDialogBase.KUNGFU_CN.get(
+                    _kf_raw.lower(), "") or "").strip()
         role = {"jx3id": jid, "name": name,
                 "server": f"{zone}/{srv}" if (zone and srv) else (srv or zone),
-                "zone": zone, "roleId": rid, "profession":
-                str(cand.get("kungfu") or "").strip(),
+                "zone": zone, "roleId": rid, "profession": _kf or _kf_raw,
                 "global_id": gid, "manual": True}
         extras = [r for r in (self.cfg.get("char_extra_roles") or [])
                   if isinstance(r, dict)
                   and str(r.get("jx3id") or "") != jid]
         extras.append(role)
         self.cfg["char_extra_roles"] = extras
+        # 2026-12-11：搜索候选已经带 roleId / globalId / 门派 / 区服 —— 直接种进
+        # identity 分区当缓存。这样「搜一个角色花 4 次额度」变成：搜索 1 次
+        # （拿 ID，省不掉）+ 状态刷新 1 次（真实在线）；身份 / 名片那两笔
+        # /role/detail + /card/record 不再自动花。门派 / 帮会 / 装分 / 名片图 /
+        # 获赞全部由推栏免费渠道（CharStatusWorker）补上。
+        now = time.time()
+        ent = dict(self.char_card_cache.get(jid) or {})
+        idt = dict(ent.get("identity") or {})
+        # _kf 已在上面把门派名/心法名/拼音统一归一成标准中文门派名。
+        for _k, _v in (("roleId", rid), ("globalId", gid),
+                       ("forceName", _kf),
+                       ("serverName", srv), ("zoneName", zone)):
+            if _v and not str(idt.get(_k) or "").strip():
+                idt[_k] = _v
+        if idt:
+            ent["identity"] = idt
+        ats = dict(ent.get("at") or {})
+        # 两张付费分区都打上时间戳：card 分区留空也不是「没查过」，新鲜度判断
+        # 就不会把 /role/detail + /card/record 当成待补项反复扣额度。
+        # 想要更全的身份细节（曾用名 / 帮会履历）仍可单卡 ↻ 强制补查。
+        if not ats.get("identity"):
+            ats["identity"] = now
+        if not ats.get("card"):
+            ats["card"] = now
+        ent["at"] = ats
+        ent.setdefault("history", {})
+        ent.setdefault("errors", [])
+        self.char_card_cache[jid] = ent
         self._save_cfg()
+        self._char_cache_save()
         self._char_fill_roles()
         roles = self._char_visible_roles()
         idx = next((i for i, r in enumerate(roles)
                     if str(r.get("jx3id") or "") == jid), -1)
         if idx >= 0:
-            # 加到墙上后把它设成当前角色，并立刻刷这一张
+            # 设成当前角色后只走免费渠道刷。不调 _char_refresh_one —— 它里面
+            # force=True 的 _char_card_refresh 会花身份 + 名片两笔 JX3API 额度。
             self.char_cur = roles[idx]
             self._char_sync_title()
-            self._char_refresh_one(idx)
+            self._char_status_refresh(force=True, only=idx)  # 在线/门派/装分/名片图/获赞（推栏免费）
+            self._char_stat_refresh(only=idx)                # 资历/奇遇数（魔盒免费）
+            c = self._char_card_for(jid)
+            if c is not None:
+                self._char_apply_card(c, self.char_card_cache.get(jid) or {})
         self.char_api_state.setText(f"已添加「{name}」")
 
     def _char_seniority(self, jid):
@@ -30502,6 +31028,13 @@ class MainWindow(QMainWindow):
                         if not v.get("status"):
                             v["status"] = v.get("unua")
                         v.pop("unua", None)
+                        fixed = True
+                    # 2026-12-11：老 version 的 status 块没有 at，_char_status_refresh
+                    # 据此算 TTL，读到 0 就当过期 → 每次打开都白花 1 次 JX3API 批量
+                    # 在线额度。用缓存文件修改时间兜底，让 TTL 立即生效。
+                    _st = v.get("status")
+                    if isinstance(_st, dict) and not _st.get("at"):
+                        _st["at"] = mtime
                         fixed = True
                     out[str(k)] = v
                 if fixed:
@@ -31165,6 +31698,10 @@ class MainWindow(QMainWindow):
                 if "official" not in data and _off_ok(prev.get("official")):
                     data["official"] = prev["official"]
                     data["stale"] = True
+            # 2026-12-11：status 必须自带时间戳。_char_status_refresh 读的是
+            # status["at"]，以前从没写过 → ts 恒为 0 → 每次开软件都判成过期，
+            # 触发 CharStatusWorker 里那次 JX3API /role/online/status（1 次额度）。
+            data["at"] = time.time()
             out["status"] = data
             self.char_card_cache[str(jid)] = out
             self._char_cache_save()
@@ -33944,6 +34481,10 @@ QFrame#pzAttrRow {{ background: rgba(22,19,15,0.035); border: 1px solid {C_LINE}
 QLabel#pzAttrVal {{ color: {C_TEXT}; font-size: 13px; font-weight: 700; }}
 QLabel#pzEqIcon {{ color: {C_ACCENT}; font-size: 18px; border: 1px solid {C_LINE};
     border-radius: 6px; background: rgba(22,19,15,0.03); }}
+/* 魔盒同款「稀」角标：金色盾牌小标，叠在装备图标右下 */
+QLabel#pzRare {{ color: #5A3200; font-size: 9px; font-weight: 800;
+    background: #F5C33B; border: 1px solid #B8860B; border-radius: 3px;
+    qproperty-indent: 0; }}
 QLabel#pzEqName {{ color: {C_TEXT}; font-size: 12px; font-weight: 600; }}
 QFrame#pzEqRow {{ background: rgba(22,19,15,0.028); border: 1px solid transparent;
     border-radius: 7px; }}
@@ -36547,6 +37088,13 @@ def _shot(path):
         w._switch_page(13)
     if "--page" in sys.argv and sys.argv[sys.argv.index("--page") + 1] == "pz":
         w._switch_page(14)
+    # --pz-role 名字 --pz-server 区服：打包后软件自查在线装备并截图（走真实查询链路）
+    if "--pz-role" in sys.argv:
+        _role = sys.argv[sys.argv.index("--pz-role") + 1]
+        _srv = (sys.argv[sys.argv.index("--pz-server") + 1]
+                if "--pz-server" in sys.argv else "")
+        w.no_save = True
+        w._pz_open_online(_role, _srv, jump=False)
     if "--page" in sys.argv and sys.argv[sys.argv.index("--page") + 1] == "snap":
         w._switch_page(16)
     if "--page" in sys.argv and sys.argv[sys.argv.index("--page") + 1] == "ledger":
@@ -36836,7 +37384,29 @@ def _shot(path):
         delay = 3600           # 配装页首次要读本地 SQLite + 起 JCL 引擎
     if "--real" in sys.argv:
         delay = 90000          # 等真实数据就绪，下面的轮询会提前收尾
-    QTimer.singleShot(delay, _finish)
+    if "--pz-role" in sys.argv:
+        # 在线装备查询在途：轮询等 PzEquipWorker 落地再截图，最多等 75s
+        _deadline = time.time() + 75
+        def _poll_pz():
+            _busy = any(
+                (getattr(w, a, None) is not None and getattr(w, a).isRunning())
+                for a in ("pz_api_worker", "pz_api_box_worker"))
+            if not _busy or time.time() > _deadline:
+                # --pz-click：自检「点装备行弹详情」——点一件在线装备再截图
+                if "--pz-click" in sys.argv and getattr(w, "pz_api_detail", None):
+                    _ck = (sys.argv[sys.argv.index("--pz-click") + 1]
+                           if "--pz-click" in sys.argv
+                           and sys.argv.index("--pz-click") + 1 < len(sys.argv)
+                           else (next(iter(w.pz_api_detail)) or ""))
+                    if _ck in w.pz_api_detail:
+                        w._pz_detail_open(_ck)
+                        app.processEvents()
+                _finish()
+            else:
+                QTimer.singleShot(400, _poll_pz)
+        QTimer.singleShot(800, _poll_pz)
+    else:
+        QTimer.singleShot(delay, _finish)
 
     if "--real" in sys.argv:
         # 自检用：走真实登录态读一次，数据到位后再截图

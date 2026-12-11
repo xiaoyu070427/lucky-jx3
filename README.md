@@ -7,7 +7,7 @@
 
 ## 下载
 
-最新版请到 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 下载 `lucky-jx3.exe`，单文件免安装，双击即用。当前版本 **v1.9**，Windows 10/11 x64。
+最新版请到 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 下载 `lucky-jx3.exe`，单文件免安装，双击即用。当前版本 **v1.11**，Windows 10/11 x64。
 
 ## 功能一览
 
@@ -70,6 +70,19 @@ python build_slim.py
 | 魔盒 token | 程序内登录后仅保存在本机 `%APPDATA%\JX3KeyMover\`，不上传 |
 
 `jcl_data/tuilan_headers.json`、`feedback_config.json`、`role_money_snapshot.json` 目前是**已清空的空模板**，请填入你自己的数据。**切勿把填了真实 token / 手机号 / 个人信息的配置文件提交到 Git。**
+
+## v1.11 更新
+
+- 在线装备详情改为游戏同款完整版：装备名按品质取色（橙武金光 / 紫 / 蓝 / 绿 / 白 / 红），属性/评分按魔盒配装器公式计算，补齐五彩石、大小附魔、特效原文。
+- 套装改为固定 5 部位显示（冠、衣、腰带、护腕、鞋），已穿黄 / 未穿灰，`[2]/[4]` 为激活档位；相邻品级同 setId 可混搭累计。
+- 修复魔盒数据晚到导致详情只显示半截的问题（跨线程信号改为 object 传递）。
+- 更新后文件名为 `开心大侠v1.11.exe`。
+
+## v1.10 更新
+
+- 配装属性按魔盒分 DPS / 奶 / T 三套并移除破招；心法从武器推荐心法反推；门派编号按茗伊 ownerforce 实测校正。
+- 属性简称 / Shift 提示 / 快照时间 / 配装码 stone 修复；社区补时间按角色一次查询并兼容区服别名。
+- 修复从主页点角色进来顶上在线、右侧显示本机其他角色的串号 bug。
 
 ## v1.9 更新
 
