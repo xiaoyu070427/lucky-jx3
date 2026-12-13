@@ -1141,6 +1141,41 @@ def browser_name_safe() -> str:
 JX3API_BASE = "https://www.jx3api.com"
 
 
+def _api_audit(path: str, charged: bool = True) -> None:
+    """把每一次 JX3API 请求写到本机日志，方便核对「额度到底是谁花掉的」。
+
+    只在真正准备发请求时记一行；写失败静默忽略，绝不影响正常查询。
+    日志不含令牌，只有时间 / 路径 / 是否计费 / 触发它的调用点。
+    """
+    try:
+        import datetime
+        import traceback
+        src = ""
+        frames = list(reversed(traceback.extract_stack()[:-1]))
+        # 优先记真正发起调用的那一层（软件代码），跳过本文件内部的包装函数
+        for fr in frames:
+            if "jx3_keymover.py" in str(fr.filename or ""):
+                src = "%s:%d" % (os.path.basename(fr.filename), fr.lineno)
+                break
+        if not src:
+            for fr in frames:
+                fn = str(fr.filename or "")
+                if "jx3box_api.py" not in fn:
+                    src = "%s:%d" % (os.path.basename(fn), fr.lineno)
+                    break
+        if not src:
+            fr = frames[-1] if frames else None
+            if fr is not None:
+                src = "%s:%d" % (os.path.basename(fr.filename), fr.lineno)
+        line = "%s\t%s\t%s\t%s\n" % (
+            datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            path, "计费" if charged else "查账不计次", src)
+        with open(data_dir() / "jx3api_calls.log", "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
 def jx3api_get(path: str, token: str = "", ticket: str = "", params=None,
                timeout: float = 15.0):
     """调一次 JX3API，成功返回 detail 字段，失败抛 BoxError
@@ -1151,6 +1186,7 @@ def jx3api_get(path: str, token: str = "", ticket: str = "", params=None,
     """
     if not token:
         raise BoxError("还没有填 JX3API 令牌")
+    _api_audit(path)
     url = JX3API_BASE + path
     q = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     # ticket 必须走 query。2026-11 实测：只放请求头时服务端收不到，
@@ -1215,6 +1251,7 @@ def jx3api_role_online(roles, token: str = "", ticket: str = "", node: str = "",
     ticket = str(ticket or "").strip()
     if not ticket:
         raise BoxError("还没有填推栏 ticket")
+    _api_audit("/role/online/status")
     query = []
     for r in roles or []:
         srv = str((r or {}).get("server") or "").strip()
@@ -1274,6 +1311,7 @@ def jx3api_token_stats(token: str = "", timeout: float = 15.0) -> dict:
     token = (token or "").strip()
     if not token:
         raise BoxError("还没有填 JX3API 令牌")
+    _api_audit("/token/stats", charged=False)
     req = urllib.request.Request(
         JX3API_BASE + "/token/stats",
         data=json.dumps({"token": token}).encode("utf-8"),

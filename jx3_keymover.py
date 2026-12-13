@@ -139,7 +139,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.11"
+APP_VER = "1.12"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -12349,6 +12349,10 @@ class CharStatusWorker(QThread):
     全链路只走推栏官方：stranger 批量给在线 / 门派 / 阵营 / 等级，badge 给
     装分 / 资历，jjc_rank 给段位与 MMR，pvp_card_direct 给名片图与获赞。
     这些接口要么免票可用、要么没票据时直接跳过，不再经任何第三方中转。
+
+    2026-12-12：唯一花钱的那步（JX3API 批量在线）由 paid 闸门控制 ——
+    只有用户手动点「全部刷新」/ 单卡 ↻ 才传 True；进页面、启动、加角色、
+    存票据等自动路径一律 False，绝不在后台烧令牌额度。
     """
 
     one = Signal(str, dict)        # jx3id, {ok, online, gear, jjc, ...}
@@ -12357,12 +12361,14 @@ class CharStatusWorker(QThread):
     spent = Signal(int)            # 这次额外花掉的 JX3API 额度（0 或 1）
 
     def __init__(self, parent, roles, force=False, token="", ticket="",
-                 gids=None, rids=None):
+                 gids=None, rids=None, paid=False):
         super().__init__(parent)
         self.roles = [dict(r) for r in (roles or [])]
         self.force = force
         self.token = str(token or "").strip()
         self.ticket = str(ticket or "").strip()
+        # 付费闸门：False 时跳过 JX3API 批量在线（那 1 次额度），只走免费渠道
+        self.paid = bool(paid)
         # 上次缓存下来的「全局角色 ID」：名片图与单查接口要用
         self.gids = dict(gids or {})
         # JX3API 的数字 roleId：推栏 badge 拿装分用（含无 JJC 记录的角色）
@@ -12621,7 +12627,9 @@ class CharStatusWorker(QThread):
         #    空山新雨这种 role/detail 给 null 甚至 404 的角色，这条照样有帮会。
         #    所以帮会 / 门派 / 体型 / 阵营这四项都要补一次，规则是「只填空缺、
         #    不覆盖已有值」；在线状态只在前面几步都没给时才采用。
-        if self.ticket and self.token:
+        #    2026-12-12 付费闸门：paid=False（进页面/启动/加角色/存票据等
+        #    自动路径）时整段跳过，这 1 次额度只在用户手动刷新时才花。
+        if self.paid and self.ticket and self.token:
             it = self._official_cached().get((srv, name))
             if it is not None:
                 gl = it.get("gameLogin")
@@ -18352,6 +18360,14 @@ class MainWindow(QMainWindow):
             # ChildAdded…），这里真正关心的只有按下、松开、滚轮三种。先把类型
             # 挡掉，别让每个无关事件都跑一遍下面的 getattr/isinstance 判断链。
             _t = ev.type()
+            if _t == QEvent.Resize and obj is getattr(self, "dg_table", None):
+                # 秘境表：窗口/面板尺寸变化时列宽重新铺满整块区域
+                if not getattr(self, "_dg_resizing", False):
+                    self._dg_resizing = True
+                    try:
+                        self._dg_fit_columns()
+                    finally:
+                        self._dg_resizing = False
             if _t not in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
                           QEvent.Wheel):
                 return super().eventFilter(obj, ev)
@@ -25010,6 +25026,18 @@ class MainWindow(QMainWindow):
         ("snap_time", "快照时间", False),
     )
     SNAP_TABS = ("角色统计", "背包统计", "装备统计", "秘境统计", "任务统计", "奇遇统计")
+    # 秘境统计页固定信息列（秘境列按数据动态生成，见 _dg_dungeon_ids）。
+    DG_BASE_COLS = (
+        ("name", "名字"),
+        ("force", "门派"),
+        ("region", "大区"),
+        ("server", "服务器"),
+        ("level", "等级"),
+        ("equip_score", "装分"),
+        ("snap_ago", "快照计时"),
+        ("snap_time", "快照时间"),
+    )
+    DG_TEXT_KEYS = ("name", "force", "region", "server")
     # 快照页金钱图标尺寸（宽, 高）：四段「数字+图标」实际像素宽据此算列宽，
     # 不用 QLabel 的富文本 sizeHint（它虚高，会把快照计时挤出可视区）。
     SNAP_MONEY_ICON_SIZE = {"gold_brick": (11, 11), "gold": (12, 9),
@@ -25267,14 +25295,17 @@ class MainWindow(QMainWindow):
         fh.addWidget(tip)
         rv.addLayout(fh)
 
-        # ④ 其余 5 页先留空壳
+        # ④ 第 4 页「秘境统计」真实内容；其余页先留空壳
         self.snap_stack = QStackedWidget()
         self.snap_stack.addWidget(role_page)
         for t in self.SNAP_TABS[1:]:
-            ph = QLabel('「%s」先留空' % t)
-            ph.setObjectName('hint')
-            ph.setAlignment(Qt.AlignCenter)
-            self.snap_stack.addWidget(ph)
+            if t == "秘境统计":
+                self.snap_stack.addWidget(self._build_page_dungeon())
+            else:
+                ph = QLabel('「%s」先留空' % t)
+                ph.setObjectName('hint')
+                ph.setAlignment(Qt.AlignCenter)
+                self.snap_stack.addWidget(ph)
         v.addWidget(self.snap_stack, 1)
 
         # 默认可见列 + 状态；列顺序/排序/勾选从配置恢复（写盘长期记住）
@@ -25293,6 +25324,17 @@ class MainWindow(QMainWindow):
         self._snap_filling = False
         self._snap_rows = []
         self._snap_role_filter = ""
+        # 秘境统计页状态（首次切到该页时才加载，见 _snap_tab）
+        self._dg_rows = []
+        self._dg_visible = []
+        self._dg_base_vis = [k for k, _ in self.DG_BASE_COLS]
+        self._dg_order = []
+        self._dg_cat_cache = None
+        self._dg_group_cache = None
+        self._dg_loaded = False
+        self._dg_filling = False
+        self._dg_sort_key = "snap_ago"
+        self._dg_sort_desc = True
 
         self.snap_page = pg
         self.snap_tabs[0].setChecked(True)
@@ -25367,9 +25409,592 @@ class MainWindow(QMainWindow):
         self._snap_init_colors()
         self._snap_apply_style()
         self._snap_apply()
+        self._dg_apply_style()
+        self._dg_apply()
+
+    # ── 秘境统计页（读茗伊 dungeon_stat.v3.db）─────────────────────────────
+    def _build_page_dungeon(self):
+        """游戏内「秘境统计」页：信息列 + 动态秘境进度列（每格 done/total）。"""
+        pg = QWidget()
+        v = QVBoxLayout(pg)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+
+        bh = QHBoxLayout(); bh.setSpacing(8)
+        self.dg_search = QLineEdit()
+        self.dg_search.setPlaceholderText('输入回车键搜索角色…')
+        self.dg_search.setClearButtonEnabled(True)
+        self.dg_search.returnPressed.connect(self._dg_apply)
+        bh.addWidget(self.dg_search, 1)
+        self.dg_cols_btn = QPushButton('显示列 ▾')
+        self.dg_cols_btn.setObjectName("snapDrop")
+        self.dg_cols_btn.setCursor(Qt.PointingHandCursor)
+        self.dg_cols_btn.clicked.connect(self._dg_cols_menu)
+        bh.addWidget(self.dg_cols_btn)
+        self.dg_btn = QPushButton('刷新')
+        self.dg_btn.setObjectName('pzBtn')
+        self.dg_btn.setFixedHeight(28)
+        self.dg_btn.setCursor(Qt.PointingHandCursor)
+        self.dg_btn.clicked.connect(self._dg_refresh)
+        bh.addWidget(self.dg_btn)
+        v.addLayout(bh)
+
+        self.dg_table = QTableWidget(0, 0)
+        self.dg_table.setObjectName('snapTable')
+        self.dg_table.verticalHeader().setVisible(False)
+        self.dg_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.dg_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.dg_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.dg_table.setShowGrid(False)
+        self.dg_table.setFocusPolicy(Qt.NoFocus)
+        hh = self.dg_table.horizontalHeader()
+        hh.setSectionsMovable(False)
+        hh.setHighlightSections(False)
+        hh.setSortIndicatorShown(False)
+        hh.sectionClicked.connect(self._dg_sort_by_col)
+        self.dg_table.verticalHeader().setDefaultSectionSize(30)
+        v.addWidget(self.dg_table, 1)
+
+        fh = QHBoxLayout(); fh.setSpacing(8)
+        lab = QLabel('秘境进度为茗伊快照里的周常/次数格（已完成/总格）；门派已按标准门派名归一。')
+        lab.setObjectName('hint')
+        fh.addWidget(lab, 1)
+        v.addLayout(fh)
+
+        self.dg_state = QLabel('')
+        self.dg_state.setObjectName('hint')
+        v.addWidget(self.dg_state)
+        return pg
+
+    def _dg_dungeon_ids(self):
+        """当前所有角色出现过的秘境 ID，按名称排序（配置可见顺序优先）。"""
+        ids = set()
+        for r in getattr(self, "_dg_rows", []):
+            ids.update((r.get("progress") or {}).keys())
+            ids.update((r.get("copy") or {}).keys())
+        return sorted(ids)
+
+    def _dg_catalog(self):
+        """魔盒全量秘境分类清单（id -> {name,cat,players,refresh}），只读缓存。"""
+        if getattr(self, "_dg_cat_cache", None) is None:
+            cat = {}
+            try:
+                p = os.path.join(mingyi_money.data_dir(), "dungeon_catalog.json")
+                with open(p, encoding="utf-8") as f:
+                    cat = (json.load(f) or {}).get("items") or {}
+            except Exception:
+                cat = {}
+            self._dg_cat_cache = cat or {}
+        return self._dg_cat_cache
+
+    def _dg_groups(self):
+        """魔盒 /fb/info 真实字段生成的秘境分类（类别/资料片/人数档）。"""
+        if getattr(self, "_dg_group_cache", None) is None:
+            data = {}
+            try:
+                p = os.path.join(mingyi_money.data_dir(), "dungeon_groups.json")
+                with open(p, encoding="utf-8") as f:
+                    data = json.load(f) or {}
+            except Exception:
+                data = {}
+            self._dg_group_cache = data
+        return self._dg_group_cache
+
+    def _dg_dungeon_name(self, mid):
+        # 优先角色快照里的真名 → 全量秘境清单 → 地图名缓存 → 地图%d
+        for r in getattr(self, "_dg_rows", []):
+            for p in (r.get("progresses") or []):
+                if p.get("id") == mid:
+                    return p.get("name") or ("地图%d" % mid)
+        item = self._dg_catalog().get(str(mid)) or {}
+        if item.get("name"):
+            return item["name"]
+        names = mingyi_money._dungeon_map_names() if mingyi_money else {}
+        if mid in names:
+            return names[mid]
+        return "地图%d" % mid
+
+    def _dg_apply_style(self):
+        t = getattr(self, "dg_table", None)
+        if t is None:
+            return
+        fg, sub, line, sel = (self._snap_fg, self._snap_sub,
+                              self._snap_line, self._snap_sel)
+        t.setStyleSheet(
+            "QTableWidget#snapTable{background:transparent;border:none;outline:none;"
+            "font-size:12.5px;color:%s;}"
+            "QTableWidget#snapTable::item{padding:2px 4px;color:%s;"
+            "border-bottom:1px solid %s;}"
+            "QTableWidget#snapTable::item:selected{background:%s;color:%s;}"
+            "QTableWidget#snapTable QHeaderView::section{background:transparent;"
+            "border:none;border-bottom:1px solid %s;color:%s;"
+            "font-size:11px;font-weight:700;padding:5px 4px;}"
+            % (fg, fg, line, sel, fg, line, sub))
+
+    def _dg_refresh(self):
+        """重读本机 dungeon_stat.v3.db → 缓存 → 上屏。"""
+        rows = []
+        err = ''
+        try:
+            if mingyi_money:
+                rows = mingyi_money.load_dungeon_stat(self._money_root()) or []
+                err = mingyi_money.last_error() or ''
+        except Exception as e:
+            err = str(e)
+        self._dg_rows = rows
+        all_ids = self._dg_dungeon_ids()
+        base_all = [k for k, _ in self.DG_BASE_COLS]
+        base_saved = self.cfg.get("dg_base_vis")
+        vis_saved = self.cfg.get("dg_visible")
+        if vis_saved is None and base_saved is None:
+            # 首次：读茗伊「显示列」配置复刻默认列（name/force/level/equip_score + 3秘境）
+            try:
+                cfgcols = mingyi_money.load_dungeon_columns(self._money_root()) if mingyi_money else {}
+            except Exception:
+                cfgcols = {}
+            my_cols = cfgcols.get("cols") or []
+            mine_base = []
+            mine_dg = []
+            for c in my_cols:
+                if c in base_all:
+                    mine_base.append(c)
+                elif str(c).startswith("dungeon_") and str(c)[8:].isdigit():
+                    mine_dg.append(int(str(c)[8:]))
+            self._dg_base_vis = mine_base or list(base_all)
+            self._dg_visible = [i for i in mine_dg if i in all_ids]
+            # 茗伊排序 key 也照搬（dungeon_587 → d:587）
+            my_sort = str(cfgcols.get("sort") or "")
+            if my_sort.startswith("dungeon_") and my_sort[8:].isdigit():
+                self._dg_sort_key = "d:%s" % my_sort[8:]
+                self._dg_sort_desc = (str(cfgcols.get("order") or "asc").lower() == "desc")
+        else:
+            self._dg_base_vis = [k for k in (base_saved or []) if k in base_all] or list(base_all)
+            saved = [int(x) for x in (vis_saved or []) if str(x).isdigit()]
+            self._dg_visible = [i for i in saved if i in all_ids] or list(all_ids)
+        # 显示顺序（游戏「上移/下移」）：旧配置没有 dg_order 时按基础列 + 秘境列初始化
+        order = []
+        for k in (self.cfg.get("dg_order") or []):
+            k = str(k)
+            if k in base_all:
+                if k not in order:
+                    order.append(k)
+            elif k.startswith("d:") and k[2:].isdigit() and int(k[2:]) in all_ids:
+                if k not in order:
+                    order.append(k)
+        for k in list(self._dg_base_vis) + ["d:%d" % i for i in self._dg_visible]:
+            if k not in order:
+                order.append(k)
+        self._dg_order = order
+        self._dg_sort_key = str(self.cfg.get("dg_sort_key") or self._dg_sort_key)
+        self._dg_sort_desc = bool(self.cfg.get("dg_sort_desc", self._dg_sort_desc))
+        self._dg_apply()
+        if not rows:
+            self.dg_state.setText('没读到秘境数据' + ('：' + err if err else ''))
+
+    def _dg_cell(self, r, key):
+        """(文本, 颜色角色) —— key 为 'd:<id>' 表示某秘境格。"""
+        if key == "name":
+            return str(r.get("name") or "—"), ""
+        if key == "force":
+            return str(r.get("force_cn") or "—"), ""
+        if key == "region":
+            return str(r.get("region") or "—"), ""
+        if key == "server":
+            return str(r.get("server") or "—"), ""
+        if key == "level":
+            v = self._snap_num(r.get("level"))
+            return (str(v) if v else "—"), ""
+        if key == "equip_score":
+            v = self._snap_num(r.get("equip_score"))
+            return (str(v) if v else "—"), "gold"
+        if key == "snap_ago":
+            return self._snap_ago(r.get("time")), ""
+        if key == "snap_time":
+            return self._snap_stamp(r.get("time")), ""
+        if key.startswith("d:"):
+            mid = int(key[2:])
+            prog = (r.get("progress") or {}).get(mid)
+            if prog is None:
+                if (r.get("copy") or {}).get(mid) is None:
+                    return "—", ""
+                return "已记录", "done"
+            done = sum(1 for x in prog if x)
+            return ("%d/%d" % (done, len(prog))), ("done" if done == len(prog) and done else "")
+        return "—", ""
+
+    def _dg_sort_value(self, r, key):
+        if key in ("snap_ago", "snap_time"):
+            return (1, self._snap_num(r.get("time")))
+        txt, _ = self._dg_cell(r, key)
+        txt = str(txt).strip()
+        if key.startswith("d:"):
+            mid = int(key[2:])
+            flags = (r.get("progress") or {}).get(mid) or []
+            return (1, sum(1 for x in flags if x))
+        try:
+            return (1, float(txt)) if txt and txt != "—" else (0, "")
+        except (TypeError, ValueError):
+            return (0, txt.lower())
+
+    def _dg_sort_by_col(self, col):
+        vis = self._dg_vis()
+        if col < 0 or col >= len(vis):
+            return
+        key = vis[col]
+        if key == self._dg_sort_key:
+            self._dg_sort_desc = not self._dg_sort_desc
+        else:
+            self._dg_sort_key = key
+            self._dg_sort_desc = True
+        self.cfg["dg_sort_key"] = key
+        self.cfg["dg_sort_desc"] = self._dg_sort_desc
+        self._save_cfg()
+        self._dg_apply()
+
+    def _dg_vis(self):
+        """实际显示顺序：基础列从左到右固定（名字第一），副本列永远尾随在最右。
+
+        分组固定：基础信息列（name/门派/等级…）在前、秘境副本列（d:*）在后。
+        「上移/下移」只能在各自组内换序，不能让副本列越过基础列。
+        """
+        base_vis = list(getattr(self, "_dg_base_vis", []))
+        dung_vis = list(getattr(self, "_dg_visible", []))
+        visible = set(base_vis) | {"d:%d" % i for i in dung_vis}
+        order = [k for k in getattr(self, "_dg_order", []) if k in visible]
+        # 补齐 order 里没有的（按权威顺序补，避免 set 遍历顺序不稳）
+        for k, _ in self.DG_BASE_COLS:
+            if k in visible and k not in order:
+                order.append(k)
+        for i in dung_vis:
+            k = "d:%d" % i
+            if k not in order:
+                order.append(k)
+        base = [k for k in order if not k.startswith("d:")]
+        dungs = [k for k in order if k.startswith("d:")]
+        if "name" in base:
+            base.remove("name")
+            base.insert(0, "name")
+        return base + dungs
+
+    def _dg_detail(self, r):
+        """悬停一整行：该角色的秘境进度明细（自绘气泡 HTML）。"""
+        ac = getattr(self, "_snap_accent", "#1B6E63")
+        pairs = [
+            ("名字", str(r.get("name") or "—")),
+            ("门派", str(r.get("force_cn") or "—")),
+            ("大区", str(r.get("region") or "—")),
+            ("服务器", str(r.get("server") or "—")),
+            ("等级", str(self._snap_num(r.get("level")))),
+            ("装分", str(self._snap_num(r.get("equip_score"))) or "—"),
+            ("快照时间", self._snap_stamp(r.get("time"))),
+            ("快照计时", self._snap_ago(r.get("time"))),
+        ]
+        ps = r.get("progresses") or []
+        if ps:
+            pairs.append(("秘境进度", ""))
+            for p in ps:
+                marks = "".join("■" if x else "□" for x in p.get("flags") or [])
+                pairs.append(("　" + p.get("name", ""),
+                              "%s  %d/%d" % (marks, p.get("done", 0), p.get("total", 0))))
+        return "<br>".join(
+            ('<b style="color:%s">%s：</b>%s' % (ac, k, v)) if v
+            else ('<b style="color:%s">%s</b>' % (ac, k)) for k, v in pairs)
+
+    def _dg_cols_menu(self):
+        """显示列（对齐游戏内菜单）：排序列/升降序/上移下移/隐藏 + 秘境进度分类。"""
+        m = QMenu(self)
+        m.setStyleSheet(
+            "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
+        round_popup(m)
+        vis_keys = self._dg_vis()
+        titles = dict(self.DG_BASE_COLS)
+        skip = getattr(self, "_dg_sort_key", "snap_ago")
+
+        def _title(k):
+            return titles.get(k, self._dg_dungeon_name(int(k[2:]))
+                              if str(k).startswith("d:") else str(k))
+
+        # 当前显示的列：每项都有「排序列 / 升序 / 降序 / 上移 / 下移 / 隐藏」
+        n_base = sum(1 for k in vis_keys if not str(k).startswith("d:"))
+        for c0, key in enumerate(vis_keys):
+            sub = m.addMenu(_title(key) + ("  ↓" if key == skip and self._dg_sort_desc
+                                           else "  ↑" if key == skip else ""))
+            round_popup(sub)
+            a = sub.addAction("排序列")
+            a.triggered.connect(lambda _=False, x=key: self._dg_set_sort(x))
+            a = sub.addAction("升序")
+            a.setCheckable(True)
+            a.setChecked(key == skip and not self._dg_sort_desc)
+            a.triggered.connect(lambda _=False, x=key: self._dg_set_sort(x, False))
+            a = sub.addAction("降序")
+            a.setCheckable(True)
+            a.setChecked(key == skip and self._dg_sort_desc)
+            a.triggered.connect(lambda _=False, x=key: self._dg_set_sort(x, True))
+            sub.addSeparator()
+            is_dung = str(key).startswith("d:")
+            # 名字列固定第一；基础列区与副本列区互不跨越
+            up_min = n_base if is_dung else 1
+            down_max = len(vis_keys) - 1 if is_dung else n_base - 1
+            a = sub.addAction("上移")
+            a.setEnabled(c0 > up_min)
+            a.triggered.connect(lambda _=False, x=key: self._dg_move(x, -1))
+            a = sub.addAction("下移")
+            a.setEnabled(c0 < down_max)
+            a.triggered.connect(lambda _=False, x=key: self._dg_move(x, 1))
+            a = sub.addAction("隐藏此列")
+            a.setEnabled(key != "name")
+            a.triggered.connect(lambda _=False, x=key: (
+                self._dg_toggle_col(int(x[2:])) if x.startswith("d:")
+                else self._dg_toggle_base(x)))
+        m.addSeparator()
+
+        # 未显示的基础列，勾选直接加回来
+        base_vis = set(getattr(self, "_dg_base_vis", []))
+        for key, label in self.DG_BASE_COLS:
+            if key in base_vis:
+                continue
+            a = m.addAction(label)
+            a.setCheckable(True)
+            a.triggered.connect(lambda _=False, x=key: self._dg_toggle_base(x))
+
+        # 秘境进度 → 7 类（团队/小队/家园/周常×2/推荐×2）→ 资料片/人数档 → 秘境
+        groups = self._dg_groups()
+        g_items = groups.get("items") or {}
+        g_cats = groups.get("cats") or []
+        g_order = groups.get("groups") or []
+        have = set(self._dg_dungeon_ids())
+        shown = set(getattr(self, "_dg_visible", []))
+        dg_menu = m.addMenu("秘境进度")
+        round_popup(dg_menu)
+
+        def _add_dungeon(parent, mid):
+            nm = (g_items.get(str(mid)) or {}).get("name") or self._dg_dungeon_name(mid)
+            a = parent.addAction(nm + ("  •" if mid in have else ""))
+            a.setCheckable(True)
+            a.setChecked(mid in shown)
+            a.triggered.connect(lambda _=False, x=mid: self._dg_toggle_col(x))
+
+        def _sorted_ids(mids):
+            return sorted(mids, key=lambda z: (z not in have, z))
+
+        def _by_field(parent, mids, field, order, layer_prefix=False):
+            buckets = {}
+            for mid in mids:
+                val = (g_items.get(str(mid)) or {}).get(field) or "其他"
+                buckets.setdefault(val, []).append(mid)
+            keys = [k for k in order if k in buckets]
+            keys += sorted(k for k in buckets if k not in keys)
+            for val in keys:
+                sub2 = parent.addMenu(("———— %s ————" % val) if layer_prefix else val)
+                round_popup(sub2)
+                for mid in _sorted_ids(buckets[val]):
+                    _add_dungeon(sub2, mid)
+
+        for c in g_cats:
+            ckey = c.get("key")
+            mids = [int(k) for k, v in g_items.items() if ckey in (v.get("cats") or [])]
+            if not mids:
+                continue
+            sub = dg_menu.addMenu("%s (%d)" % (c.get("label") or ckey, len(mids)))
+            round_popup(sub)
+            if ckey in ("weekly_small", "weekly_team"):
+                _by_field(sub, mids, "group", g_order)
+            elif ckey in ("team", "small"):
+                layers = (groups.get("layers_team") if ckey == "team"
+                          else groups.get("layers_small")) or []
+                _by_field(sub, mids, "layer", layers, layer_prefix=True)
+            elif ckey == "home":
+                # 家园按魔盒地图 Name 前缀（伊丽川/浪客行/据点…）再分一层
+                _by_field(sub, mids, "area", [])
+            else:
+                for mid in _sorted_ids(mids):
+                    _add_dungeon(sub, mid)
+        m.exec(self.dg_cols_btn.mapToGlobal(
+            QPoint(0, self.dg_cols_btn.height() + 5)))
+
+    def _dg_save_order(self):
+        order = list(getattr(self, "_dg_order", []))
+        self.cfg["dg_order"] = list(order)
+        self.cfg["dg_base_vis"] = list(getattr(self, "_dg_base_vis", []))
+        self.cfg["dg_visible"] = [int(i) for i in getattr(self, "_dg_visible", [])]
+        self._save_cfg()
+
+    def _dg_toggle_base(self, key):
+        """勾选/取消一个基础信息列。"""
+        base = list(getattr(self, "_dg_base_vis", []))
+        if key in base:
+            base.remove(key)
+            if getattr(self, "_dg_order", None) and key in self._dg_order:
+                self._dg_order.remove(key)
+        else:
+            base = [k for k, _ in self.DG_BASE_COLS if k in base or k == key]
+            if getattr(self, "_dg_order", None) and key not in self._dg_order:
+                self._dg_order.append(key)
+        self._dg_base_vis = base
+        self._dg_save_order()
+        self._dg_apply()
+
+    def _dg_toggle_col(self, mid):
+        key = "d:%d" % mid
+        vis = list(getattr(self, "_dg_visible", []))
+        if mid in vis:
+            vis.remove(mid)
+            if getattr(self, "_dg_order", None) and key in self._dg_order:
+                self._dg_order.remove(key)
+        else:
+            vis.append(mid)
+            if getattr(self, "_dg_order", None) and key not in self._dg_order:
+                self._dg_order.append(key)
+        self._dg_visible = vis
+        self._dg_save_order()
+        self._dg_apply()
+
+    def _dg_move(self, key, delta):
+        """显示列「上移/下移」：名字固定第一；基础列区与副本列区互不跨越。"""
+        vis = self._dg_vis()
+        if key not in vis or key == "name":
+            return
+        n_base = sum(1 for k in vis if not k.startswith("d:"))
+        is_dung = key.startswith("d:")
+        i = vis.index(key)
+        j = i + delta
+        if j < 1 or j >= len(vis):
+            return
+        # 分组边界：副本列不能上移进基础列区，基础列不能下移进副本列区
+        if is_dung and j < n_base:
+            return
+        if (not is_dung) and j >= n_base:
+            return
+        vis[i], vis[j] = vis[j], vis[i]
+        self._dg_order = vis
+        self._dg_save_order()
+        self._dg_apply()
+
+    def _dg_set_sort(self, key, desc=None):
+        """显示列「排序列 / 升序 / 降序」。"""
+        if desc is None:
+            if key == getattr(self, "_dg_sort_key", ""):
+                self._dg_sort_desc = not getattr(self, "_dg_sort_desc", True)
+            else:
+                self._dg_sort_key = key
+                self._dg_sort_desc = True
+        else:
+            self._dg_sort_key = key
+            self._dg_sort_desc = bool(desc)
+        self.cfg["dg_sort_key"] = self._dg_sort_key
+        self.cfg["dg_sort_desc"] = self._dg_sort_desc
+        self._save_cfg()
+        self._dg_apply()
+
+    def _dg_fit_columns(self):
+        """基础列按自然宽度固定从左到右；只有副本列伸缩、平分剩余并铺满右侧。
+
+        - 基础信息列（name/门派/…）：钉死在自然内容宽度，不随窗口缩放。
+        - 副本列（d:*）：分掉 viewport 剩余宽度，列少时铺满、列多时保留横向滚动。
+        - 没有副本列时不强行拉伸，基础列保持自然宽度。
+        """
+        t = getattr(self, "dg_table", None)
+        vis = list(getattr(self, "_dg_vis_keys", []))
+        if t is None or not vis or getattr(self, "_dg_filling", False):
+            return
+        natural = getattr(self, "_dg_col_w", {}) or {}
+        widths = [max(56, int(natural.get(k, 0) or 0) + 8) for k in vis]
+        # 排序列多留一点给箭头
+        sk = getattr(self, "_dg_sort_col", "")
+        if sk in vis:
+            widths[vis.index(sk)] += 14
+        n_dung = sum(1 for k in vis if str(k).startswith("d:"))
+        if n_dung:
+            # 副本列永远在末尾（_dg_vis 保证），只动尾部这 n_dung 列
+            avail = max(0, t.viewport().width())
+            fixed_total = sum(widths[:-n_dung])
+            room = avail - fixed_total
+            MIN_DUNG = 56
+            if room >= n_dung * MIN_DUNG:
+                # 副本列平分剩余，余数逐列 +1 铺满
+                each, rest = divmod(room, n_dung)
+                for i in range(n_dung):
+                    widths[-n_dung + i] = each + (1 if i < rest else 0)
+            # 余量连最小可读宽度都不够时保持自然宽度，交给 QTableView 横向滚动
+        self._dg_filling = True
+        try:
+            for i, w in enumerate(widths):
+                t.setColumnWidth(i, w)
+        finally:
+            self._dg_filling = False
+
+    def _dg_apply(self):
+        t = getattr(self, "dg_table", None)
+        if t is None:
+            return
+        vis = self._dg_vis()
+        titles = dict(self.DG_BASE_COLS)
+        headers = [titles.get(k, self._dg_dungeon_name(int(k[2:])) if k.startswith("d:") else k)
+                   for k in vis]
+        t.setColumnCount(len(headers))
+        t.setHorizontalHeaderLabels(headers)
+        text_keys = self.DG_TEXT_KEYS
+        for c0, key in enumerate(vis):
+            it = t.horizontalHeaderItem(c0)
+            if it is not None:
+                it.setTextAlignment((Qt.AlignLeft if key in text_keys
+                                     else Qt.AlignHCenter) | Qt.AlignVCenter)
+        hh = t.horizontalHeader()
+        for c in range(len(headers)):
+            hh.setSectionResizeMode(c, QHeaderView.Fixed)
+        hh.setStretchLastSection(False)
+
+        kw = str(self.dg_search.text() or "").strip().lower() if hasattr(self, "dg_search") else ""
+        rows = list(getattr(self, "_dg_rows", []))
+        if kw:
+            rows = [r for r in rows if kw in str(r.get("name") or "").lower()]
+        sk = getattr(self, "_dg_sort_key", "snap_ago")
+        if sk not in vis:
+            sk = "snap_ago"
+        rows = sorted(rows, key=lambda r: self._dg_sort_value(r, sk),
+                      reverse=getattr(self, "_dg_sort_desc", True))
+
+        t.setRowCount(0)
+        base = getattr(self, "_snap_fg", "#EAF0FA")
+        gold = getattr(self, "_snap_gold", "#D3B25C")
+        accent = getattr(self, "_snap_accent", "#1B6E63")
+        col_w = {k: 0 for k in vis}
+        self._dg_filling = True
+        t.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            detail = self._dg_detail(r)
+            for c0, key in enumerate(vis):
+                txt, role = self._dg_cell(r, key)
+                col_w[key] = max(col_w[key], t.fontMetrics().horizontalAdvance(txt) + 22)
+                it = QTableWidgetItem(txt)
+                it.setTextAlignment((Qt.AlignLeft if key in text_keys
+                                     else Qt.AlignHCenter) | Qt.AlignVCenter)
+                color = gold if role == "gold" else (accent if role == "done" else base)
+                it.setForeground(QBrush(QColor(color)))
+                it.setToolTip(detail)
+                t.setItem(i, c0, it)
+        for key, w in col_w.items():
+            if w:
+                t.setColumnWidth(vis.index(key), w)
+        if vis and sk in vis:
+            c = vis.index(sk)
+            title = titles.get(sk, self._dg_dungeon_name(int(sk[2:])) if sk.startswith("d:") else sk)
+            hi = QTableWidgetItem(title + (' ↓' if self._dg_sort_desc else ' ↑'))
+            hi.setTextAlignment((Qt.AlignLeft if sk in text_keys else Qt.AlignHCenter) | Qt.AlignVCenter)
+            t.setHorizontalHeaderItem(c, hi)
+            t.setColumnWidth(c, col_w.get(sk, 60) + 14)
+        self._dg_vis_keys = list(vis)
+        self._dg_col_w = dict(col_w)
+        self._dg_sort_col = sk
+        self._dg_filling = False
+        self._dg_fit_columns()
+        if rows:
+            self.dg_state.setText('%d 个角色 · %d 个秘境列' % (len(rows), len(self._dg_visible)))
+        else:
+            self.dg_state.setText('没读到秘境数据')
 
     def _snap_tab(self, name):
-        """顶部页签切换：角色统计有内容，其余空壳。"""
+        """顶部页签切换：角色统计 + 秘境统计有内容，其余空壳。"""
         try:
             idx = self.SNAP_TABS.index(name)
         except ValueError:
@@ -25377,6 +26002,10 @@ class MainWindow(QMainWindow):
         self.snap_stack.setCurrentIndex(idx)
         for i, b in enumerate(getattr(self, "snap_tabs", [])):
             b.setChecked(i == idx)
+        if name == "秘境统计" and not getattr(self, "_dg_loaded", False):
+            self._dg_loaded = True
+            self._dg_refresh()
+            self._dg_apply_style()
 
     def _snap_menu_style(self):
         m = QMenu(self)
@@ -26384,12 +27013,19 @@ class MainWindow(QMainWindow):
             if m.group(1) is not None:
                 attrs = m.group(1)
                 mp = re.search(r'path="([^"]+)"', attrs)
-                mf = re.search(r'frame=(\d+)', attrs)
+                mf = re.search(r'frame=(s?\d+)', attrs)   # s 前缀=带方块底五行石
                 if not (mp and mf):
                     continue
-                pend = (MainWindow._pz_icon_url(mf.group(1), stone=True)
-                        if mp.group(1) == "fromiconid"
-                        else MainWindow._pz_fe_icon(mp.group(1), mf.group(1)))
+                _fr = mf.group(1)
+                if mp.group(1) == "fromiconid":
+                    # 12-13：frame=sNNNN 前缀 = 本机同款「带方块底」五行石图标，
+                    # 用原图 NNNN.png；普通数字帧仍用透明底 stone_NNNN.png。
+                    if _fr.startswith("s") and _fr[1:].isdigit():
+                        pend = MainWindow._pz_icon_url(_fr[1:], stone=False)
+                    else:
+                        pend = MainWindow._pz_icon_url(_fr, stone=True)
+                else:
+                    pend = MainWindow._pz_fe_icon(mp.group(1), _fr)
                 continue
             txt = m.group(2).replace("\\n", "\n").replace("\\t", "")
             txt = txt.replace("\\", "").replace("\t", "  ")
@@ -26419,17 +27055,36 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _pz_icon_url(icon_id, stone=False):
-        """图标 ID → file:// 绝对路径（五行石优先透明底 stone_<id>.png）。"""
-        if not jcl_calc or not icon_id:
+        """图标 ID → file:// 绝对路径（五行石优先透明底 stone_<id>.png）。
+
+        12-13：内置图库只收 7526/7528/7529，八级石 7530 等新图在用户目录
+        的在线图标缓存 equip_icon 里。这里也查一次，否则在线详情里 8 级石
+        会掉回写死的 7528（6 级图标）。
+        """
+        if not icon_id:
             return ""
         try:
-            p = jcl_calc.icon_path(icon_id)
+            iid = int(icon_id)
+        except (TypeError, ValueError):
+            return ""
+        p = ""
+        try:
+            if jcl_calc:
+                p = jcl_calc.icon_path(iid) or ""
         except Exception:
             p = ""
         if not p:
+            # 在线图标缓存（BoxApi.data_dir()/equip_icon/<id>.png）
+            try:
+                cache = os.path.join(BoxApi.data_dir(), "equip_icon", "%d.png" % iid)
+                if os.path.isfile(cache):
+                    p = cache
+            except Exception:
+                pass
+        if not p:
             return ""
         if stone:
-            nb = os.path.join(os.path.dirname(p), "stone_%d.png" % int(icon_id))
+            nb = os.path.join(os.path.dirname(p), "stone_%d.png" % iid)
             if os.path.isfile(nb):
                 p = nb
         return "file:///" + p.replace("\\", "/")
@@ -26456,7 +27111,14 @@ class MainWindow(QMainWindow):
     _PZ_LABEL_ICON = {
         "秘境挑战": "ui_jingmi.png",
         "竞技对抗": "ui_pvp.png",
+        "休闲": "ui_leisure.png",
         "套装属性效果": "ui_set.png",
+    }
+    # 游戏 tooltip 三种用途标签的原文颜色（实拍取色），在线合成 desc 时直接用。
+    _PZ_LABEL_RGB = {
+        "秘境挑战": (154, 200, 204),
+        "竞技对抗": (255, 116, 122),
+        "休闲": (106, 205, 122),
     }
 
     @staticmethod
@@ -26504,6 +27166,22 @@ class MainWindow(QMainWindow):
         "外功会心": "会心等级", "内功会心": "会心等级",
         "外功破防": "破防等级", "内功破防": "破防等级",
         "加速": "加速等级", "治疗": "治疗量",
+    }
+    # JX3API itemAttrib 用的是面板口径名（基础攻击/会心等级/破防等级），
+    # 和 itemMagic / 魔盒 _DiamondAttributeIDn 的属性 key 不是一套写法。
+    # 熔嵌孔要算「石头实际给了多少」，必须把这两套口径对齐。
+    _PZ_API_ATTR_NAME = {
+        "atVitalityBase": "体质", "atStrengthBase": "力道",
+        "atAgilityBase": "身法", "atSpunkBase": "元气", "atSpiritBase": "根骨",
+        "atPhysicsAttackPowerBase": "基础攻击", "atMagicAttackPowerBase": "基础攻击",
+        "atPhysicsShieldBase": "外功防御", "atMagicShield": "内功防御",
+        "atPhysicsCriticalStrike": "会心等级", "atPhysicsCriticalStrikeBase": "会心等级",
+        "atMagicCriticalStrikeBase": "会心等级",
+        "atPhysicsCriticalDamagePowerBase": "会心效果等级",
+        "atPhysicsOvercomeBase": "破防等级", "atMagicOvercome": "破防等级",
+        "atAllTypeOvercomeBase": "破防等级",
+        "atStrainBase": "无双等级", "atHasteBase": "加速等级",
+        "atMaxLifeBase": "气血上限", "atTherapyPowerBase": "治疗量",
     }
 
     def _pz_api_as_show(self, e, box_eq=None, set_ctx=None):
@@ -26558,14 +27236,39 @@ class MainWindow(QMainWindow):
         st_lv = _int(e.get("strengthLevel"))
         pieces = []
 
-        # ① 部位行：游戏里紧跟「总数」那行，如「武器　千机匣」。
+        # ① 用途标签：游戏只有「秘境挑战 / 竞技对抗 / 休闲」三种，位置在
+        #    「不可交易」之前、装备名之后。API 的 itemDesc 有原文时优先；
+        #    没有就按魔盒来源字段归类（副本→秘境挑战，PVP→竞技对抗，其余休闲）。
+        #    这是在线合成，本机路径直接用茗伊 desc 原文，不受这里影响。
+        labels = []
+        for d in (e.get("itemDesc") or []):
+            t = str(d or "").strip()
+            if t and t in self._PZ_LABEL_RGB:
+                labels.append(t)
+        if not labels:
+            itype = str(e.get("itemType") or "").upper()
+            get_type = str(box.get("GetType") or "")
+            magic_type = str(box.get("MagicType") or "")
+            if itype == "PVE" or "副本" in get_type or "挑战" in get_type:
+                labels.append("秘境挑战")
+            elif itype == "PVP" or "PVP" in magic_type or "竞技" in get_type \
+                    or "阵营" in get_type:
+                labels.append("竞技对抗")
+            else:
+                labels.append("休闲")
+        for lab in labels:
+            pieces.append(_text(lab, 163, rgb=self._PZ_LABEL_RGB[lab]))
+
+        # ② 部位行：游戏里紧跟「总数」那行，如「武器　千机匣」。
         #    名称是渲染占位 phase=0 的第一行，必须有一个，否则后面词条错位。
         pos_cn = jcl_calc.POS_CN.get(idx, "") if jcl_calc else ""
+        if idx == 0:
+            pos_cn = "武器"      # 游戏 tooltip 主武器行只写「武器」
         subtype = str(box.get("DetailType") or "")
         # 武器细分（千机匣/剑/…）魔盒没有中文字段，用部位名兜底，不编造。
         pieces.append(_text(pos_cn or "武器", 106))
 
-        # ② 武器伤害/速度/每秒伤害：魔盒 Base1Min(基础) + Base2Min(浮动)、
+        # ③ 武器伤害/速度/每秒伤害：魔盒 Base1Min(基础) + Base2Min(浮动)、
         #    Base3Min=速度×16；每秒伤害=(2×基础+浮动)/2（游戏口径）。
         if idx == 0 and jcl_calc:  # 0=武器（含暗器等），其余部位无伤害行
             b1 = _int(box.get("Base1Min"))
@@ -26581,11 +27284,6 @@ class MainWindow(QMainWindow):
                 pieces.append(_text("武器" + dmg, 106))
                 if b2 >= 0:
                     pieces.append(_text("每秒伤害%d" % int((2 * b1 + b2) / 2), 106))
-
-        # ③ 来源标签（副本/声望/生活技能…），font=163（青，本机同款）
-        for d in (e.get("itemDesc") or []):
-            if d:
-                pieces.append(_text(str(d), 163, rgb=(154, 200, 204)))
 
         # ④ 基础/战斗词条：主体用魔盒基础值，(+加成) 用配装器公式。
         #    顺序按魔盒 itemMagic（体质/力道/外功攻击/会心/破防/加速…），
@@ -26620,11 +27318,26 @@ class MainWindow(QMainWindow):
         #    12-11 用户截图纠正：特效正文是金橙（魔盒 label 原文 font=101），
         #    不是绿字。之前误按本机 font=101=装备分数橙改写成 105 绿，整段发绿；
         #    这里保留 font=101，由本机色表 orange #fc9000 渲染，和游戏一致。
-        fx = []
+        fx, use_fx = [], []
         for i in range(1, 17):
             m = box.get("_Magic%dType" % i)
             if isinstance(m, dict) and m.get("label"):
                 fx.append(m["label"])
+        # 魔盒详情没到时，API itemMagic 的 itemDesc 就是游戏特效原文（装备：…），
+        # 不能因为缺缓存就整段不显示；这里补上同源兜底。
+        if not fx:
+            for m in (e.get("itemMagic") or []):
+                if not isinstance(m, dict) or str(m.get("itemName") or "") not in ("技能触发", "技能效果"):
+                    continue
+                raw = str(m.get("itemDesc") or "")
+                if raw:
+                    fx.append('<text>text="%s" </text>' % raw.replace('"', '\\"'))
+        # 橙武「使用：大幅提升…」这类主动特效在游戏 tooltip 里排在附魔之后、
+        # 诗词之前；「进入战斗后…」这类被动特效排在词条之后、熔嵌孔之前。
+        # 按原文前缀分流，不把两种特效混成一段。
+        fx = [x for x in fx if not re.search(r'text="使用[：:]', x)]
+        use_fx = [x for x in (box.get("_Magic%dType" % i) for i in range(1, 17))
+                  if isinstance(x, dict) and re.search(r'text="使用[：:]', str(x.get("label") or ""))]
         if fx:
             pieces.append(_text("特殊属性效果", 100))
             prev_equip_prefix = None
@@ -26648,11 +27361,46 @@ class MainWindow(QMainWindow):
                     if ln:
                         pieces.append(_text("· %s" % ln, 101))
 
-        # ⑥ 熔嵌孔：魔盒 _DiamondAttributeIDn = [属性英文, 基础值, …]；
-        #    游戏显示的是「基础值 + 精炼加成」(八级石精炼8 → 304+38=342？
-        #    实测游戏显示38，即熔嵌孔属性本身也只有精炼加成那部分，按公式取加成)。
-        #    图标 frame=7528（本机同款五行石帧），font=161 绿。
+        # ⑥ 熔嵌孔：属性类型由装备孔决定（魔盒 _DiamondAttributeIDn 的 key），
+        #    数值由实际镶嵌的五行石等级决定。JX3API itemAttrib 是最终面板值，
+        #    所以石头贡献 = 最终值 - 装备词条当前值 - 该词条精炼加成 - 附魔加成。
+        #    实测「斫崖转石」外功破防 284 - 219 - 27 = 38，与游戏截图一致；
+        #    「苍黎·缄影护腕」外功攻击 320 - 262 - 20 = 38、会心同理。
+        #    不用截图硬编码，取不到真实字段时才退回旧口径（孔基础值+精炼）。
+        attr_final = {}
+        for it in (e.get("itemAttrib") or []):
+            if isinstance(it, dict) and it.get("name"):
+                attr_final[str(it["name"])] = _int(it.get("value"))
+        base_by_key, extra_by_name = {}, {}
+        for m in (e.get("itemMagic") or []):
+            if not isinstance(m, dict):
+                continue
+            k = str(m.get("typeName") or "")
+            mv = m.get("itemValue") or {}
+            if k and mv.get("Param1Min") not in (None, ""):
+                base_by_key[k] = _int(mv.get("Param1Min"))
+        for ench_key in ("minEnchant", "maxEnchant"):
+            en = e.get(ench_key)
+            if isinstance(en, dict):
+                ek = str(en.get("attribute1ID") or "")
+                val = _int(en.get("attribute1Value1"))
+                nm = self._PZ_API_ATTR_NAME.get(ek) or self._PZ_API_EN2CN.get(ek)
+                if nm and val:
+                    extra_by_name[nm] = extra_by_name.get(nm, 0) + val
+        cd0 = e.get("colorDiamond")
+        if isinstance(cd0, dict):
+            for k, val in (cd0.get("itemAttr") or {}).items():
+                nm = self._PZ_API_ATTR_NAME.get(str(k)) or self._PZ_API_EN2CN.get(str(k))
+                if nm:
+                    extra_by_name[nm] = extra_by_name.get(nm, 0) + _int(val)
+
         stone_icons = []
+        # mountDiamond 按孔顺序给出实际镶嵌的五行石（含 iconId，八级=7530）。
+        # 12-13：之前写死 7528（六级），本机 8 级石头就画错图标。这里按真实
+        # iconId 取；取不到才按属性档兜底（4级→7526/5-6→7528/7+→7529）。
+        mounts = [m for m in (e.get("mountDiamond") or [])
+                  if isinstance(m, dict) and (m.get("iconId") or m.get("itemId"))]
+        mi = 0
         for i in range(1, 4):
             da = box.get("_DiamondAttributeID%d" % i)
             if not isinstance(da, (list, tuple)) or len(da) < 2:
@@ -26663,11 +27411,37 @@ class MainWindow(QMainWindow):
             if not cn or v <= 0:
                 continue
             bonus = jcl_calc.pz_attr_bonus(v, st_lv) if jcl_calc and st_lv > 0 else 0
-            shown = bonus if bonus > 0 else v
-            pieces.append(_text("熔嵌孔：%s提高%d" % (cn, shown), 161, icon=7528))
-            stone_icons.append(7528)
+            attr_name = self._PZ_API_ATTR_NAME.get(en, cn)
+            base = base_by_key.get(en)
+            final = attr_final.get(attr_name)
+            if base is not None and final is not None:
+                refine = jcl_calc.pz_attr_bonus(base, st_lv) if jcl_calc and st_lv > 0 else 0
+                shown = max(0, final - base - refine - extra_by_name.get(attr_name, 0))
+            else:
+                shown = bonus if bonus > 0 else v
+            # 本机熔嵌孔是「深棕方块 + 金宝石」实体图标，不是透明底火焰。
+            # frame 前缀 s（solid）→ _pz_desc_items 走 stone=False 取带底原图。
+            iid = 0
+            if mi < len(mounts):
+                m = mounts[mi]
+                try:
+                    iid = int(m.get("iconId") or 0)
+                except (TypeError, ValueError):
+                    iid = 0
+                mi += 1
+            if not iid:
+                iid = 7526 if shown <= 30 else (7528 if shown <= 60 else 7529)
+            _img = ('<image>w=16 h=16 path="fromiconid" frame=s%d</image>' % iid)
+            pieces.append(_img + _node("熔嵌孔：%s提高%d" % (cn, shown), 161) +
+                          '<text>text="\\\n"</text>')
+            stone_icons.append(iid)
 
-        # ⑦ 五彩石三行（API colorDiamond.itemAttr，font=105 绿 + 自身图标）
+        # ⑦ 需要等级：游戏里紧跟熔嵌孔，在小/大附魔之前。
+        need = _int(box.get("Require1Value")) or _int(e.get("needLevel"))
+        if need:
+            pieces.append(_text("需要等级%d" % need, 106))
+
+        # ⑧ 五彩石三行（API colorDiamond.itemAttr，font=105 绿 + 自身图标）
         #    再小/大附魔（attribute1Value1，font=113 紫 + 特效图标 frame=44）。
         cd = e.get("colorDiamond")
         if isinstance(cd, dict):
@@ -26676,32 +27450,170 @@ class MainWindow(QMainWindow):
                 cn = self._PZ_API_EN2CN.get(str(en))
                 if cn and val:
                     pieces.append(_text("%s提高%s" % (cn, val), 105, icon=cd_icon))
-        for key in ("minEnchant", "maxEnchant"):
-            ench = e.get(key)
-            if not isinstance(ench, dict) or not ench:
-                continue
-            eff = _int(ench.get("attribute1Value1") or ench.get("attribute1Value2"))
-            typ = str(ench.get("attribute1ID") or "")
-            cn = self._PZ_API_EN2CN.get(typ)
-            if eff > 0 and cn:
-                pieces.append(_text("%s提高%d" % (cn, eff), 113, icon=44))
-                continue
-            # 限时大附魔（atExecuteScript / atSkillEventHandler）API 不给数值
-            # 属性文案，attribute1Name 也常为空。用接口里的真实附魔物品名补一行，
-            # 不再整行漏掉；不编造脚本效果文案。
+        # 12-13：游戏本机 tooltip 的附魔两行 =「图标 + 效果说明」：
+        #   小附魔 = 绿漩涡(FEPanel 41, ench_small) + 属性说明「力道提高36」
+        #   大附魔 = 红眼(FEPanel 44, ench_big) + 触发效果原文
+        #           「释放伤害招式…名剑大会中无法生效」
+        # 说明文字从内置附魔库 enchant_details.json 按 itemName 取（小附魔 AttriName /
+        # 大附魔 _AttriName 富文本原文），这是真实数据；取不到再用 API 字段兜底。
+        # 昨天(12-12)曾误改成「附魔：<itemName> 无图标」，与本机不符，这里纠正。
+        def _rich_text(raw):
+            m = re.search(r'<[Tt]ext>text="((?:[^"\\]|\\.)*)"', str(raw or ""))
+            s = m.group(1) if m else str(raw or "")
+            return (s.replace('\\"', '"').replace("\\n", "")
+                     .replace("\n", "").strip())
+
+        def _ench_name_key(s):
+            """附魔名归一化：API「定尘血玉·伤·腰」↔魔盒「定尘血石·伤·腰」。
+
+            12-13：大附魔效果在魔盒 enchant 表里，API 的物品名偶有异体字
+            （玉/石），精确匹配不上就退回空 attribute1Name，只剩物品名、没有
+            效果描述。归一化到「去分隔符 + 常见异体字」再查，不做模糊猜测。
+            """
+            s = str(s or "").strip()
+            for a, b in (("玉", "石"), ("·", ""), (" ", ""), ("　", "")):
+                s = s.replace(a, b)
+            return s
+
+        def _ench_desc(ench, is_big):
             nm = str(ench.get("itemName") or "").strip()
-            if nm:
-                prefix = "大附魔：" if key == "maxEnchant" else "附魔："
-                pieces.append(_text(prefix + nm, 113, icon=44))
+            ent = None
+            if nm and jcl_calc:
+                try:
+                    res = jcl_calc.load_resources()
+                    by_name = (res or {}).get("enchant_by_name")
+                    if by_name is None:
+                        by_name = {}
+                        for _e in ((res or {}).get("enchant") or {}).values():
+                            _n = str(_e.get("Name") or "").strip()
+                            if _n:
+                                by_name.setdefault(_n, _e)
+                        res["enchant_by_name"] = by_name
+                    ent = by_name.get(nm)
+                    if not ent:
+                        # 归一化再查（异体字/中点差异）。只匹配唯一命中，
+                        # 多个候选时不要用第一个，免得张冠李戴。
+                        k = _ench_name_key(nm)
+                        hit = [_v for _n, _v in by_name.items()
+                               if _ench_name_key(_n) == k]
+                        if len(hit) == 1:
+                            ent = hit[0]
+                except Exception:
+                    ent = None
+            if ent:
+                raw = (ent.get("_AttriName") if is_big else None) or ent.get("AttriName")
+                txt = _rich_text(raw)
+                if txt:
+                    return txt
+            # 库里没有：小附魔按 attribute1ID + attribute1Value1 生成
+            # 「力道提高36」（和本机同款口径，en2cn 映射不编造）；
+            # 大附魔用 API 的 attribute1Name 原文（触发类常为空则退回物品名）。
+            if not is_big:
+                en_id = str(ench.get("attribute1ID") or "")
+                cn = self._PZ_API_EN2CN.get(en_id)
+                val = str(ench.get("attribute1Value1") or ench.get("attribute1Value2") or "").strip()
+                if cn and val and val.isdigit():
+                    return "%s提高%s" % (cn, val)
+            api_name = str(ench.get("attribute1Name") or "").strip()
+            return api_name or nm
 
-        # ⑧ 需要等级：魔盒 Require1Value（API 的 needLevel 在线接口常缺）
-        need = _int(box.get("Require1Value")) or _int(e.get("needLevel"))
-        if need:
-            pieces.append(_text("需要等级%d" % need, 106))
+        small = e.get("minEnchant")
+        big = e.get("maxEnchant")
+        if isinstance(small, dict) and small:
+            desc = _ench_desc(small, False)
+            if desc:
+                _img = ('<image>w=16 h=16 path="ui/Image/UICommon/FEPanel.UITex" '
+                        'frame=41</image>')
+                pieces.append(_img + _node(desc, 113) +
+                              '<text>text="\\\n"</text>')
+        else:
+            # 游戏里「小附魔没打」显示灰色「未强化」+ 灰漩涡图标（FEPanel 42）。
+            _img = ('<image>w=16 h=16 path="ui/Image/UICommon/FEPanel.UITex" '
+                    'frame=42</image>')
+            pieces.append(_img + _node("未强化", 102) +
+                          '<text>text="\\\n"</text>')
+        # 大附魔没打就直接跳过，游戏里不会出现空的大附魔行。
+        if isinstance(big, dict) and big:
+            desc = _ench_desc(big, True)
+            if desc:
+                _img = ('<image>w=16 h=16 path="ui/Image/UICommon/FEPanel.UITex" '
+                        'frame=44</image>')
+                pieces.append(_img + _node(desc, 113) +
+                              '<text>text="\\\n"</text>')
 
-        # ⑨ 未强化（限时）：未精炼且是限时装备时游戏有这行（灰字 font=102）
-        if st_lv <= 0:
-            pieces.append(_text("未强化(限时)", 102))
+        # 主动特效「使用：…」：游戏里排在附魔之后、诗词之前，保留原文措辞。
+        for raw in use_fx:
+            tm = re.search(r'<[Tt]ext>text="((?:[^"\\]|\\.)*)"', str(raw.get("label") or ""))
+            if not tm:
+                continue
+            body = (tm.group(1).replace('\\"', '"').replace('\\n', '\n')
+                    .replace('\n', '').strip())
+            if body:
+                pieces.append(_text(body, 101))
+
+        # ⑭ 套装效果：件数按当前在线整身同 setId 的装备算（用户不用一件件查），
+        #    条目取魔盒 _SetData；游戏原文 label 优先，空 label 用 attr+固定属性名。
+        sd = box.get("_SetData") or {}
+        sc = set_ctx if isinstance(set_ctx, dict) else {}
+        tiers = []
+        for k in sd:
+            try:
+                tiers.append(int(str(k).split("_")[0]))
+            except (TypeError, ValueError):
+                pass
+        # 分母 = 套装部位数。PVE 门派套 / PVP 防具套固定 5 个部位
+        #（帽子、上衣、腰带、护手、鞋子；裤子不计入）。
+        # 旧写法 max(tiers) 取的是 _SetData 的键号最大值=6，那些 5_/6_ 档
+        # 全是 null 空位，键号只是「效果激活档位」，不是套装件数，故得 6 是错的。
+        total = _int(sc.get("total")) or 5
+        cnt = _int(sc.get("count"))
+        sname = str(sc.get("name") or "").strip()
+        members = [str(x) for x in (sc.get("members") or []) if x]
+        # 游戏里套装段第一行是「能激活套装属性的内功：XX内功」，
+        # 门派由装备的 BelongSchool 给出（API 的 schoolName 兜底），不写死。
+        if sd or members:
+            force = str(box.get("BelongSchool") or e.get("schoolName") or "").strip()
+            if force and force != "通用":
+                pieces.append(_text("能激活套装属性的内功：%s内功" % force, 100))
+        if sname and total:
+            pieces.append(_text("%s(%d/%d)" % (sname, cnt, total), 108))
+        for nm in members:
+            pieces.append(_text(nm, 108))
+        if sd or members:
+            pieces.append(_text("套装属性效果", 100))
+        # 12-12：游戏本机 tooltip 把「同一激活档位」的多条效果合到一行、中文逗号
+        # 隔开（[2]全会心等级提高381，全会心效果等级提高140），[N] 后不留空格。
+        # 魔盒 _SetData 的键是「档位_序号」(2_1/2_2/4_1/4_2…)，原来一个键一行，
+        # 于是同档位被拆成多行、还多了空格，和本机对不上。这里按档位归并后输出。
+        by_tier = {}
+        for key in sorted(sd.keys(), key=lambda k: (_int(str(k).split("_")[0]), k)):
+            v = sd.get(key)
+            if not v:
+                continue
+            try:
+                tier = int(str(key).split("_")[0])
+            except (TypeError, ValueError):
+                continue
+            body = ""
+            if isinstance(v, dict):
+                label = str(v.get("label") or "")
+                tm = re.search(r'<[Tt]ext>text="((?:[^"\\]|\\.)*)"', label)
+                if tm:
+                    body = (tm.group(1).replace('\\"', '"')
+                            .replace('\\n', '').replace('\n', ''))
+                av = v.get("attr")
+                if not body and isinstance(av, (list, tuple)) and len(av) >= 2:
+                    cn2 = self._PZ_API_EN2CN.get(str(av[0])) or str(av[0])
+                    val = _int(av[1]) or _int(av[2] if len(av) > 2 else 0)
+                    if val:
+                        body = "%s提高%d" % (cn2, val)
+            else:
+                body = str(v)
+            if body:
+                by_tier.setdefault(tier, []).append(body)
+        for tier in sorted(by_tier):
+            joined = "，".join(by_tier[tier])
+            pieces.append(_text("[%d]%s" % (tier, joined), 108))
 
         # ⑩ 背景故事：魔盒 _SkillDesc（游戏原文富文本，font=100 黄诗句）
         if box.get("_SkillDesc"):
@@ -26753,65 +27665,16 @@ class MainWindow(QMainWindow):
 
         # ⑬ 推荐心法：魔盒 BelongSchool（门派名）+ 该门派默认心法
         #    （游戏显示「唐门(惊羽诀)」，心法名由 jcl_calc 门派映射取，不写死）
-        force = str(box.get("BelongSchool") or "")
-        if force and force != "通用":
-            force_text = force
-            if jcl_calc:
-                mid = getattr(jcl_calc, "FORCE_NAME_MOUNT", {}).get(force)
-                mname = (getattr(jcl_calc, "MOUNT_NAMES", {}) or {}).get(mid)
-                if mname:
-                    force_text = "%s(%s)" % (force, mname)
+        force = str(box.get("BelongSchool") or "").strip()
+        # 12-13：BelongSchool 除真实门派外还有「精简」「——」「通用」这些
+        # 标签值，原来只要非空就打印，出现「推荐心法：精简」。只认映射表里的
+        # 门派名，其他一律不显示这行（本机也没有）。
+        force_mid = (getattr(jcl_calc, "FORCE_NAME_MOUNT", {}).get(force)
+                     if jcl_calc else None)
+        if force_mid:
+            mname = (getattr(jcl_calc, "MOUNT_NAMES", {}) or {}).get(force_mid)
+            force_text = "%s(%s)" % (force, mname) if mname else force
             pieces.append(_text("推荐心法：%s" % force_text, 106))
-
-        # ⑭ 套装效果：件数按当前在线整身同 setId 的装备算（用户不用一件件查），
-        #    条目取魔盒 _SetData；游戏原文 label 优先，空 label 用 attr+固定属性名。
-        sd = box.get("_SetData") or {}
-        sc = set_ctx if isinstance(set_ctx, dict) else {}
-        tiers = []
-        for k in sd:
-            try:
-                tiers.append(int(str(k).split("_")[0]))
-            except (TypeError, ValueError):
-                pass
-        # 分母 = 套装部位数。PVE 门派套 / PVP 防具套固定 5 个部位
-        #（帽子、上衣、腰带、护手、鞋子；裤子不计入）。
-        # 旧写法 max(tiers) 取的是 _SetData 的键号最大值=6，那些 5_/6_ 档
-        # 全是 null 空位，键号只是「效果激活档位」，不是套装件数，故得 6 是错的。
-        total = _int(sc.get("total")) or 5
-        cnt = _int(sc.get("count"))
-        sname = str(sc.get("name") or "").strip()
-        members = [str(x) for x in (sc.get("members") or []) if x]
-        if sname and total:
-            pieces.append(_text("%s(%d/%d)" % (sname, cnt, total), 108))
-        for nm in members:
-            pieces.append(_text(nm, 108))
-        if sd or members:
-            pieces.append(_text("套装属性效果", 100))
-        for key in sorted(sd.keys(), key=lambda k: (_int(str(k).split("_")[0]), k)):
-            v = sd.get(key)
-            if not v:
-                continue
-            try:
-                tier = int(str(key).split("_")[0])
-            except (TypeError, ValueError):
-                continue
-            body = ""
-            if isinstance(v, dict):
-                label = str(v.get("label") or "")
-                tm = re.search(r'<[Tt]ext>text="((?:[^"\\]|\\.)*)"', label)
-                if tm:
-                    body = (tm.group(1).replace('\\"', '"')
-                            .replace('\\n', '').replace('\n', ''))
-                av = v.get("attr")
-                if not body and isinstance(av, (list, tuple)) and len(av) >= 2:
-                    cn2 = self._PZ_API_EN2CN.get(str(av[0])) or str(av[0])
-                    val = _int(av[1]) or _int(av[2] if len(av) > 2 else 0)
-                    if val:
-                        body = "%s提高%d" % (cn2, val)
-            else:
-                body = str(v)
-            if body:
-                pieces.append(_text("[%d] %s" % (tier, body), 108))
 
         desc = "".join(pieces)
         q = _int(e.get("itemQuality")) or _int(box.get("Quality"))
@@ -26852,7 +27715,7 @@ class MainWindow(QMainWindow):
                     lo, hi = sl.get("low") or "", sl.get("high") or ""
                     members.append("%s / %s" % (lo, hi) if hi else lo)
                 set_ctx = {
-                    "count": len(same), "total": 5,
+                    "count": len(same), "total": len(members),
                     "name": sdef.get("name") or "套装", "members": members,
                 }
             elif names:
@@ -26947,6 +27810,14 @@ class MainWindow(QMainWindow):
         name = s.get("name") or ""
         st = int(s.get("strength") or 0)
         mx = int(s.get("max_strength") or 0)
+        # 游戏规则：稀世(品质5)满精炼 8，其余满精炼 6。
+        # 本机/在线数据没带 MaxStrengthLevel 时按品质兜底，不统一写死 8。
+        if mx <= 0:
+            mx = 8 if int(s.get("quality") or 0) >= 5 else 6
+        mx = max(mx, st)
+        # 实心星=已精炼，空心星=未精炼；空心用灰色，和游戏 tooltip 一致。
+        stars = ('<span style="color:%s;">%s</span><span style="color:%s;">%s</span>'
+                 % (C["star"], "★" * min(st, mx), C["gray"], "☆" * max(mx - st, 0)))
         # 装备名颜色：本机详情用游戏原文 font=60 的 rgb；在线详情没有名字
         # 节点时按品质取色（橙色 5 = 游戏 tooltip 金黄 #FFD25F）。
         lines = self._pz_desc_items(s.get("desc") or "")
@@ -26962,7 +27833,7 @@ class MainWindow(QMainWindow):
             '<span style="color:{sc};font-size:12px;">{stx}</span></td>'
             '<td align="right"><span style="color:{wc};font-size:12px;">'
             '装备栏精炼 {st}/{mx}</span></td></tr></table>'.format(
-                tc=name_color, nm=esc(name), sc=C["star"], stx="★" * st,
+                tc=name_color, nm=esc(name), sc=C["star"], stx=stars,
                 wc=C["white"], st=st, mx=mx),
             '<div style="margin:3px 0 4px 0;"></div>',
         ]
@@ -26988,10 +27859,13 @@ class MainWindow(QMainWindow):
             return False
 
         def is_ench_icon(ic):
-            # 红眼图标（FEPanel 44 → ench_big.png）= 特效说明行标记。
-            # 12-10：41 是附魔属性行的绿色小附魔图标，不再算「特效」，
-            # 它的颜色跟着 font=113 走，图标照样显示。
-            return bool(ic) and "ench_big" in str(ic)
+            # FEPanel 41 → ench_small（小附魔绿眼）、44 → ench_big（大附魔红眼）
+            # 都是附魔说明行标记，都要带图标。颜色由 segs 的 font=113 决定，
+            # 不要在这里 override，否则小附魔紫色会被改掉。
+            # 12-13：原来只认 ench_big，导致「全攻击提升90点」这类用「提升」
+            # （非「提高」）的小附魔既进不了 phase==2 分支、也不匹配词条分支，
+            # 掉到兜底后图标丢失。现在小/大附魔图标都认。
+            return bool(ic) and ("ench_big" in str(ic) or "ench_small" in str(ic))
 
         si = 0
         phase = 0            # 0头部 1词条 2熔嵌孔/附魔 3需要等级 4特效 5套装
@@ -27065,10 +27939,12 @@ class MainWindow(QMainWindow):
             if ln.startswith("外观名称") or ln.startswith("外观："):
                 continue
             # ── 头部 ──
-            if ln.startswith("秘境挑战") or ln.startswith("竞技对抗"):
-                _lab = "秘境挑战" if ln.startswith("秘境挑战") else "竞技对抗"
+            if ln.startswith("秘境挑战") or ln.startswith("竞技对抗") \
+                    or ln.startswith("休闲"):
+                _lab = next((x for x in ("秘境挑战", "竞技对抗", "休闲")
+                             if ln.startswith(x)), "")
                 ic = ln_icon or self._pz_ui_icon(self._PZ_LABEL_ICON.get(_lab, ""))
-                # 这两行 desc 自带 rgb（如秘境挑战 154,200,204），以 rgb 为准
+                # 三种用途标签都自带原文 rgb（秘境挑战 154,200,204 等），以 rgb 为准
                 out.append(seg_row(segs, ic, 12))
                 continue
             # 部位行（帽子 / 武器·短棒 / 戒指 …）：desc 里紧跟「总数」那行，
@@ -30787,8 +31663,9 @@ class MainWindow(QMainWindow):
         r = roles[int(i)]
         name = str(r.get("name") or r.get("jx3id") or "这个角色")
         tok = str(self.cfg.get("jx3api_token") or "").strip()
-        # 免费数据（在线 / 装分 / 名片图 / 获赞）只刷这一个
-        n, st = self._char_status_refresh(force=True, only=int(i))
+        # 免费数据（在线 / 装分 / 名片图 / 获赞）只刷这一个；
+        # 单卡 ↻ 是手动入口，允许那 1 次 JX3API 批量在线补真实在线 / 帮会
+        n, st = self._char_status_refresh(force=True, only=int(i), paid=True)
         if st == "busy":
             self._char_live(f"「{name}」正在刷新中…结束后会自动补一次", hold=8)
         elif st == "demo":
@@ -31564,11 +32441,12 @@ class MainWindow(QMainWindow):
         c.set_fresh(tip=self._char_history_tip(c.jx3id, out))
 
     # ── 在线 / 装备分 / JJC 分数（推栏官方，不花 JX3API 额度）──
-    def _char_status_refresh(self, force=False, only=None):
+    def _char_status_refresh(self, force=False, only=None, paid=False):
         """按 20 分钟缓存补查：在线状态变化快，装备分 / JJC 分数一天也动不了几次
 
-        填了推栏票据时会额外走 1 次 JX3API /role/online/status（批量、上限 1 次），
-        换来的才是真实「游戏在线」——匿名接口对陌生角色恒为离线。
+        2026-12-12：paid=True 只在用户手动点「全部刷新」/ 单卡 ↻ 时传。
+        自动路径（进页面 / 启动 / 加角色 / 存票据）一律 False —— 推栏免费
+        渠道照常补，但不再自动调用 JX3API /role/online/status 烧令牌额度。
 
         返回 (本次要查的角色数, 状态)，状态给调用方拼反馈用：
         demo / none / fresh（都在缓存期内）/ busy（上一轮还没跑完）/ start。
@@ -31615,6 +32493,10 @@ class MainWindow(QMainWindow):
                 # 正在刷的时候又点了「全部刷新」/ 保存了票据：这一轮结束后补跑一次，
                 # 否则这次点击会被静默丢掉（保存票据后一直不刷新就是这么来的）
                 self._char_status_again = True
+                # 补刷沿用「付费与否」的上下文：手动点进来的补刷仍可付费，
+                # 自动路径（存票据等）的补刷依旧不碰额度
+                self._char_status_again_paid = bool(
+                    getattr(self, "_char_status_again_paid", False)) or bool(paid)
             return 0, "busy"
         for r in plan:
             c = self._char_card_for(str(r.get("jx3id") or ""))
@@ -31645,7 +32527,8 @@ class MainWindow(QMainWindow):
                 rids[jid] = rid
         w = CharStatusWorker(self, plan, force=force,
                        token=str(self.cfg.get("jx3api_token") or "").strip(),
-                       ticket=self._ticket(), gids=gids, rids=rids)
+                       ticket=self._ticket(), gids=gids, rids=rids,
+                       paid=bool(paid))
         w.one.connect(self._char_status_done)
         w.note.connect(self._char_ticket_note)
         w.status.connect(self._char_query_status)
@@ -31748,8 +32631,11 @@ class MainWindow(QMainWindow):
         self._char_status_count = 0
         if getattr(self, "_char_status_again", False):
             self._char_status_again = False
+            again_paid = bool(getattr(self, "_char_status_again_paid", False))
+            self._char_status_again_paid = False
             self._char_live("正在补刷一轮（刚才点的刷新）…", hold=30)
-            QTimer.singleShot(60, lambda: self._char_status_refresh(force=True))
+            QTimer.singleShot(60, lambda: self._char_status_refresh(
+                force=True, paid=again_paid))
             return
         if n:
             log = getattr(self, "_char_query_log", None) or []
@@ -31867,8 +32753,9 @@ class MainWindow(QMainWindow):
         """
         force = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
         self._char_card_refresh(force=force)
-        # 在线 / 装备分 / JJC 走推栏官方，不花 JX3API 的额度，跟着一起刷
-        self._char_status_refresh(force=force)
+        # 在线 / 装备分 / JJC 走推栏官方免费渠道，跟着一起刷。
+        # 只有这一个手动入口允许 JX3API 批量在线补真实在线 / 帮会（1 次额度）
+        self._char_status_refresh(force=force, paid=True)
         # 资历 / 绝世·普通奇遇走魔盒成就（免费，不花 JX3API 额度）。
         # 以前两个刷新按钮都不碰这一路，只能靠「连接魔盒」顺带补 —— 这就是
         # 「有信息不显示，点刷新没用、点连接魔盒就好了」的根因。
@@ -32042,8 +32929,10 @@ class MainWindow(QMainWindow):
         else:
             self.char_chip_box.setText("未连接")
         self._char_sync_title()            # 标题后那句跟着状态走
+        # 2026-12-13：进页面 / 启动只读本机缓存的额度，**不再自动请求 JX3API**
+        # （/token/stats 虽实测不扣次数，但用户要求「不手动就不调 API」）。
+        # 要更新数字请点令牌框后那个额度胶囊，或手动刷新后自动跟一次。
         self._api_quota_chip()
-        self._api_quota_refresh()          # 超过 10 分钟才会真的发请求
         if not box_roles and tok and not getattr(self, "_char_demo", False):
             w = getattr(self, "_char_worker", None)
             if w is None or not w.isRunning():

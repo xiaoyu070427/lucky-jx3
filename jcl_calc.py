@@ -997,13 +997,20 @@ _BOX_SET_SEARCH = "https://node.jx3box.com/equip/armor?name=%s"
 # 套装 5 个部位；游戏详情的显示顺序就是冠→衣→腰带→护腕→鞋。
 _SET_SLOTS = ("冠", "衣", "腰带", "护腕", "鞋")
 _SET_SLOT_ALIAS = {
-    "头盔": "冠", "帽子": "冠", "头": "冠",
-    "上衣": "衣", "衣服": "衣",
+    "头盔": "冠", "帽子": "冠", "头": "冠", "冠": "冠", "帽": "冠",
+    "上衣": "衣", "衣服": "衣", "衣": "衣",
     "腰带": "腰带", "腰": "腰带",
-    "护腕": "护腕", "手腕": "护腕", "袖": "护腕",
-    "鞋": "鞋", "鞋子": "鞋", "靴": "鞋",
+    "护腕": "护腕", "护手": "护腕", "手腕": "护腕", "袖": "护腕",
+    "鞋": "鞋", "鞋子": "鞋", "靴": "鞋", "靴子": "鞋",
+    # 首饰套（PVP 威望/竞技）：链/佩/指环，与防具套分开计数。
+    "项链": "链", "链": "链",
+    "腰坠": "佩", "佩": "佩", "坠": "佩",
+    "指环": "指环", "戒指": "指环",
 }
 _SETDEF_CACHE = "jcl_setdef_cache.json"   # 存用户目录，跨进程复用
+# 魔盒套装接口：按 setId 直接拿整套部位清单。防具套 5 部位、首饰套
+#（如妄戏浮屠·问岁 7153）只有链/佩/指环 3 部位，按 AucSubType 去重。
+_SET_BY_ID = "https://node.jx3box.com/equip/set/%d"
 
 
 def _setdef_cache_path():
@@ -1013,12 +1020,98 @@ def _setdef_cache_path():
 
 
 def _slot_of_name(name):
-    """'元元·酣暮护腕' → '护腕'。取名字末尾能匹配上的部位词。"""
+    """'元元·酣暮护腕' → '护腕'。取名字末尾能匹配上的部位词。
+
+    2026-12-12：遍历别名表全量 key（按长度倒序，避免「腰」抢在「腰带」前）。
+    魔盒对部分套装用「护手 / 靴」而不是「护腕 / 鞋」（如九幽阎罗·无天），
+    旧版只认四个字面词 → 只配出 3 个部位，套装段就少显示未穿的两行。
+    """
     n = str(name or "").strip()
-    for raw in ("护腕", "腰带", "鞋", "冠", "衣"):
+    for raw in sorted(_SET_SLOT_ALIAS, key=len, reverse=True):
         if n.endswith(raw):
-            return _SET_SLOT_ALIAS.get(raw, raw)
+            return _SET_SLOT_ALIAS[raw]
     return ""
+
+
+def fetch_set_def_by_id(set_id, timeout=6):
+    """按 setId 从魔盒套装接口取完整部位清单（防具套 5 部位、首饰套 3 部位）。
+
+    优先走这个接口：它直接给出同 setId 的所有装备，不受「冠/衣/腰带/护腕/鞋」
+    5 部位白名单限制，首饰套（链/佩/指环）也能配齐。list 里同一 AucSubType
+    是同一部位的不同品级/属性档，按品级分 low/high。
+    返回与 fetch_set_def 相同的 {"slots":[...], "setid", "name", "tier"}；
+    失败返回 None。
+    """
+    global _ONLINE_DISABLED
+    if _ONLINE_DISABLED:
+        return None
+    set_id = _int_safe(set_id)
+    if set_id <= 0:
+        return None
+    # 磁盘缓存：套装定义几乎不变，命中就不联网。
+    try:
+        with open(_setdef_cache_path(), encoding="utf-8") as f:
+            _cached = json.load(f)
+        if isinstance(_cached, dict) and isinstance(_cached.get(str(set_id)), dict):
+            return _cached[str(set_id)]
+    except (OSError, ValueError):
+        pass
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(_SET_BY_ID % set_id,
+                                 headers={"User-Agent": _BOX_UA})
+    try:
+        with op.open(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError:
+        return None
+    except Exception:
+        _ONLINE_DISABLED = True
+        return None
+    rows = data.get("list") or []
+    info = data.get("info") or {}
+    by_slot = {}          # 归一部位 -> {level: name}
+    for it in rows:
+        if not isinstance(it, dict):
+            continue
+        nm = str(it.get("Name") or "").strip()
+        sl = _slot_of_name(nm)
+        if not nm or not sl:
+            continue
+        lv = _int_safe(it.get("Level"))
+        by_slot.setdefault(sl, {})[lv] = nm
+    if not by_slot:
+        return None
+    slots = []
+    tier = 0
+    for sl in _SET_SLOTS + ("链", "佩", "指环"):
+        d = by_slot.get(sl) or {}
+        if not d:
+            continue
+        lv_sorted = sorted(d)
+        low = d[lv_sorted[0]]
+        high = d[lv_sorted[-1]] if len(lv_sorted) > 1 and d[lv_sorted[-1]] != low else ""
+        slots.append({"slot": sl, "low": low, "high": high,
+                      "tier": max(lv_sorted)})
+        tier = max(tier, max(lv_sorted))
+    if not slots:
+        return None
+    out = {"slots": slots, "setid": set_id,
+           "name": str(info.get("Name") or "").strip(), "tier": tier}
+    try:
+        with open(_setdef_cache_path(), encoding="utf-8") as f:
+            cache = json.load(f)
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    cache[str(set_id)] = out
+    try:
+        os.makedirs(os.path.dirname(_setdef_cache_path()), exist_ok=True)
+        with open(_setdef_cache_path(), "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return out
 
 
 def fetch_set_def(names, set_id, timeout=6):
@@ -1037,6 +1130,12 @@ def fetch_set_def(names, set_id, timeout=6):
     set_id = _int_safe(set_id)
     if set_id <= 0:
         return None
+    # 12-13：优先走 setId 直查接口。防具套 5 部位、首饰套 3 部位都能配齐，
+    # 不再受「冠/衣/腰带/护腕/鞋」白名单限制（首饰套截图只显示已穿 1 件
+    # 就是因为这里返回 None，渲染降级成只列已穿件）。
+    by_id = fetch_set_def_by_id(set_id, timeout=timeout)
+    if by_id and by_id.get("slots"):
+        return by_id
     if isinstance(names, str):
         names = [names]
     names = [str(x).strip() for x in (names or []) if str(x).strip()]
@@ -1052,7 +1151,11 @@ def fetch_set_def(names, set_id, timeout=6):
     except (OSError, ValueError):
         cache = {}
     if str(set_id) in cache:
-        return cache[str(set_id)]
+        cached = cache[str(set_id)]
+        # 2026-12-12：旧缓存可能只存了 3 个部位（当时「护手/靴」没被识别）。
+        # 少于 5 个部位视为不完整，丢弃重抓，别让残缺定义一直显示少行。
+        if isinstance(cached, dict) and len(cached.get("slots") or []) >= len(_SET_SLOTS):
+            return cached
 
     def _prefix(nm):
         sl = _slot_of_name(nm)
@@ -1109,6 +1212,10 @@ def fetch_set_def(names, set_id, timeout=6):
     for sl in _SET_SLOTS:
         d = by_slot.get(sl) or {}
         if not d:
+            # 魔盒这套确实缺该部位：也占一行（名字按「套装前缀 + 部位词」补），
+            # 这样游戏同款的 5 行永远齐全，没穿的那行渲染成灰色。
+            guess = "%s%s" % (first_pre, sl)
+            slots.append({"slot": sl, "low": guess, "high": "", "tier": 0})
             continue
         lv_sorted = sorted(d)
         low = d[lv_sorted[0]]

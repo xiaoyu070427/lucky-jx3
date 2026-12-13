@@ -885,3 +885,227 @@ def warm_cache(root=""):
 def get_role_money(guid, root="", plain_path=""):
     """按角色 GUID 取一条金钱记录，找不到返回 None。"""
     return load_role_money(root=root, plain_path=plain_path).get(str(guid))
+
+
+# ── 茗伊秘境统计快照（dungeon_stat.v3.db / DungeonInfo）──────────────────
+# 2026-12-13 实测：这是游戏内「茗伊快照 → 秘境统计」页的原始数据源。
+# 路径固定在全局 my#data/!all-users@zhcn_hd/userdata/role_statistics/。
+# progress_info 形如 {[836]={false,false,false,false,false},[835]={...}}，
+# 每个地图 ID 后跟一段 bool 数组（该秘境的周常/进度格）；copy_info 形如 {[835]={2046}}。
+# 地图 ID→名称来自魔盒 node.jx3box.com/map，缓存在 jcl_data/dungeon_map_names.json。
+_DUNGEON_DB_REL = os.path.join(
+    "interface", "my#data", "!all-users@zhcn_hd", "userdata",
+    "role_statistics", "dungeon_stat.v3.db")
+_DUNGEON_BLOCK = re.compile(r'\[(\d+)\]=\{([^}]*)\}')
+_FORCE_CN = {
+    1: "天策", 2: "纯阳", 3: "万花", 4: "七秀", 5: "少林", 6: "五毒",
+    7: "唐门", 8: "明教", 9: "丐帮", 10: "苍云", 11: "长歌", 12: "霸刀",
+    13: "蓬莱", 14: "凌雪阁", 15: "衍天宗", 16: "北天药宗", 17: "刀宗",
+    18: "万灵山庄", 19: "段氏", 20: "无相楼",
+}
+# 茗伊 ownerforce 编码 → 标准 ForceID（与 jcl_calc._OWNERFORCE_TO_FORCE 同源）
+_OWNER_FORCE = {
+    2: 3, 3: 1, 4: 2, 5: 4, 6: 6, 9: 9, 10: 8, 21: 10, 22: 11, 25: 14,
+    211: 15, 212: 16, 213: 17, 214: 18, 215: 19,
+}
+
+
+def _dungeon_db_path(root=""):
+    """逐级上溯找 dungeon_stat.v3.db，兼容游戏根 / bin/zhcn_hd / .../userdata。"""
+    cands = []
+    if root:
+        p = str(root)
+        for _ in range(6):
+            cands.append(os.path.join(p, _DUNGEON_DB_REL))
+            cands.append(os.path.join(p, "dungeon_stat.v3.db"))
+            nxt = os.path.dirname(p.rstrip("\\/"))
+            if not nxt or nxt == p:
+                break
+            p = nxt
+    for hint in _GAME_HINTS:
+        cands.append(os.path.join(hint, _DUNGEON_DB_REL))
+    if not cands:
+        for r in live_client_roots():
+            cands.append(os.path.join(r, _DUNGEON_DB_REL))
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    return ""
+
+
+def _dungeon_map_names():
+    try:
+        p = os.path.join(data_dir(), "dungeon_map_names.json")
+        with open(p, encoding="utf-8") as f:
+            return {int(k): v for k, v in json.load(f).items()}
+    except Exception:
+        return {}
+
+
+def _parse_dungeon_block(text):
+    """把 {[836]={true,false},[835]={...}} 解析成 {836:[bool,...]}。"""
+    out = {}
+    for mid, body in _DUNGEON_BLOCK.findall(text or ""):
+        vals = [v.strip().lower() == "true"
+                for v in body.split(",") if v.strip()]
+        out[int(mid)] = vals
+    return out
+
+
+def load_dungeon_stat(root=""):
+    """读本机茗伊秘境统计快照，返回按快照时间倒序的角色列表。
+
+    每条：{guid,account,region,server,name,force,force_cn,level,equip_score,
+           time, copy:{id:[...]}, progress:{id:[bool,...]}, progresses:[{id,name,flags,done,total}]}
+    只读、复制临时文件读，不联网、不碰任何 API 额度。
+    """
+    global _LAST_ERROR
+    p = _dungeon_db_path(root)
+    if not p:
+        _set_error("找不到茗伊 dungeon_stat.v3.db")
+        return []
+    tmp = os.path.join(tempfile.gettempdir(),
+                       "dungeon_stat_%d.db" % os.getpid())
+    try:
+        shutil.copy2(p, tmp)
+        con = sqlite3.connect(tmp)
+        raw = con.execute(
+            "select guid,account,region,server,name,force,level,equip_score,"
+            "copy_info,progress_info,time from DungeonInfo").fetchall()
+        con.close()
+    except Exception as e:
+        _set_error("读秘境快照失败: %s" % e)
+        return []
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    names = _dungeon_map_names()
+    out = []
+    for (guid, account, region, server, name, force, level, es,
+         copy_info, progress_info, ts) in raw:
+        try:
+            fid = _OWNER_FORCE.get(int(force or 0), int(force or 0))
+        except (TypeError, ValueError):
+            fid = 0
+        prog = _parse_dungeon_block(progress_info)
+        progresses = []
+        for mid, flags in sorted(prog.items()):
+            progresses.append({
+                "id": mid, "name": names.get(mid, "地图%d" % mid),
+                "flags": flags, "done": sum(1 for x in flags if x),
+                "total": len(flags),
+            })
+        out.append({
+            "guid": str(guid or ""), "account": str(account or ""),
+            "region": str(region or ""), "server": str(server or ""),
+            "name": str(name or ""), "force": fid,
+            "force_cn": _FORCE_CN.get(fid, "—"),
+            "level": int(level or 0), "equip_score": int(es or 0),
+            "time": int(ts or 0),
+            "copy": _parse_dungeon_block(copy_info),
+            "progress": prog, "progresses": progresses,
+        })
+    out.sort(key=lambda r: r["time"], reverse=True)
+    _LAST_ERROR = ""
+    return out
+
+
+# ── 茗伊秘境统计「显示列」配置（settings.db / MY_RoleStatistics_DungeonStat.aColumn）
+# 2026-12-13 实测：茗伊把用户勾选的显示列+顺序存在全局 config/settings.db，
+# value 是 Lua 序列化 blob：{v="", d={1="name",2="force",...,5="dungeon_828",...}}。
+# dungeon_<id> 是勾选的秘境列，其余是基础信息列。读它即可复刻「当年的默认显示列」。
+_SETTINGS_DB_REL = os.path.join("interface", "my#data",
+                                "!all-users@zhcn_hd", "config", "settings.db")
+_DUNGEON_COL_KEY = "MY_RoleStatistics_DungeonStat.aColumn"
+
+
+def _settings_db_path(root=""):
+    """逐级上溯找全局 settings.db。"""
+    cands = []
+    if root:
+        p = str(root)
+        for _ in range(6):
+            cands.append(os.path.join(p, _SETTINGS_DB_REL))
+            cands.append(os.path.join(p, "config", "settings.db"))
+            cands.append(os.path.join(p, "settings.db"))
+            nxt = os.path.dirname(p.rstrip("\\/"))
+            if not nxt or nxt == p:
+                break
+            p = nxt
+    for hint in _GAME_HINTS:
+        cands.append(os.path.join(hint, _SETTINGS_DB_REL))
+        cands.append(os.path.join(hint, "config", "settings.db"))
+    for p in cands:
+        if p and os.path.isfile(p):
+            return p
+    return ""
+
+
+def load_dungeon_columns(root=""):
+    """读茗伊秘境统计页勾选的显示列（含顺序）。
+
+    返回：
+      {"cols": ["name","force",...,"dungeon_828",...],  # 按用户顺序
+       "sort": "dungeon_587", "order": "asc"}
+    cols 里 dungeon_<id> 表示秘境列；读不到返回 {"cols": [], ...}。
+    只读、复制临时文件，不联网不碰 API。
+    """
+    out = {"cols": [], "sort": "", "order": ""}
+    p = _settings_db_path(root)
+    if not p:
+        return out
+    tmp = os.path.join(tempfile.gettempdir(),
+                       "my_settings_%d.db" % os.getpid())
+    try:
+        shutil.copy2(p, tmp)
+        con = sqlite3.connect(tmp)
+        row = con.execute("select value from data where key=?",
+                          (_DUNGEON_COL_KEY,)).fetchone()
+        sort = con.execute(
+            "select value from data where key='MY_RoleStatistics_DungeonStat.szSort'"
+        ).fetchone()
+        order = con.execute(
+            "select value from data where key='MY_RoleStatistics_DungeonStat.szSortOrder'"
+        ).fetchone()
+        con.close()
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return out
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    if row and row[0]:
+        try:
+            obj, _ = _lua_table(bytes(row[0]))
+            d = obj.get("d") or {}
+            cols = []
+            for k in sorted(d.keys(), key=lambda x: float(x)):
+                name = d[k]
+                if isinstance(name, bytes):
+                    name = name.decode("gbk", "replace")
+                name = str(name).strip()
+                if name:
+                    cols.append(name)
+            out["cols"] = cols
+        except Exception:
+            pass
+    # szSort/szSortOrder 是纯字符串 blob（前面 15 字节头 + ASCII 值），取可打印尾部
+    for key, r in (("sort", sort), ("order", order)):
+        if r and r[0]:
+            try:
+                s = bytes(r[0]).decode("ascii", "replace")
+                tail = "".join(c for c in s if c.isalnum() or c in "_-")
+                # 头里含 v、vs、ds 等标记，取最后一段有意义的 token
+                toks = [t for t in s.replace("\x00", " ").split() if t]
+                if toks:
+                    out[key] = toks[-1].strip()
+            except Exception:
+                pass
+    return out

@@ -7,7 +7,7 @@
 
 ## 下载
 
-最新版请到 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 下载 `lucky-jx3.exe`，单文件免安装，双击即用。当前版本 **v1.11**，Windows 10/11 x64。
+最新版请到 [Releases](https://github.com/xiaoyu070427/lucky-jx3/releases/latest) 下载 `lucky-jx3.exe`，单文件免安装，双击即用。当前版本 **v1.12**，Windows 10/11 x64。
 
 ## 功能一览
 
@@ -70,6 +70,15 @@ python build_slim.py
 | 魔盒 token | 程序内登录后仅保存在本机 `%APPDATA%\JX3KeyMover\`，不上传 |
 
 `jcl_data/tuilan_headers.json`、`feedback_config.json`、`role_money_snapshot.json` 目前是**已清空的空模板**，请填入你自己的数据。**切勿把填了真实 token / 手机号 / 个人信息的配置文件提交到 Git。**
+
+## v1.12 更新
+
+- 新增「秘境统计」页：读取茗伊本地 `dungeon_stat.v3.db`，按角色展示各秘境完成进度；显示列支持排序、上移下移、隐藏，秘境进度按团队 / 小队 / 家园 / 武林通鉴 / 推荐分类下钻（分类来自魔盒真实数据）。
+- 表格列宽：基础信息列固定从左到右，秘境副本列平分剩余区域铺满，且始终排在最右侧。
+- 金币来源改为读游戏客户端明文 `userdata.db`（不解密、不用内置快照）；角色搜索先查本机快照与自建库，移除第三方中转。
+- JX3API 仅在手动刷新时调用，启动 / 切页 / 删角色不再自动消耗额度。
+- 装备细节修正：套装未穿灰显、八级五行石真实图标、大小附魔图标与说明、推荐心法只认真实门派。
+- 更新后文件名为 `开心大侠v1.12.exe`。
 
 ## v1.11 更新
 
