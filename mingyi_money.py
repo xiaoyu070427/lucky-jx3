@@ -23,7 +23,7 @@ import struct
 import tempfile
 import time
 
-from jcl_calc import _GAME_HINTS, data_dir, live_client_roots
+from jcl_calc import _GAME_HINTS, data_dir, live_client_roots, server_tag, data_rel
 
 # ── 茗伊 role_stat.jx3dat 直读（2026-12-04 攻破）────────────────────────
 # 从 MiCan pyd 实测：manifest / role_stat 的 derive_luadata_key 输出是固定常量，
@@ -132,9 +132,7 @@ def _aes_cbc_decrypt_iv(raw, key, iv):
         prev = blk
     return bytes(out)
 
-_ROLE_STAT_REL = os.path.join(
-    "interface", "my#data", "!all-users@zhcn_hd", "userdata",
-    "role_statistics", "role_stat.jx3dat")
+_ROLE_STAT_REL = data_rel("", "role_stat.jx3dat")  # 默认正式服，实际按来源路径推断
 _SNAPSHOT_NAME = "role_money_snapshot.json"
 _USER_CACHE_NAME = "role_money_cache.json"
 _LAST_ERROR = ""
@@ -155,7 +153,9 @@ def find_role_stat(override=""):
 
     override 允许是游戏根、bin/zhcn_hd，或设置里存的 ...\\zhcn_hd\\userdata，
     所以逐级上溯，别因为多一层 userdata 就找不到。
+    服别按来源路径推断（正式 @zhcn_hd / 体验服 @zhcn_exp），并补相反服别兜底。
     """
+    src = str(override or "")
     cands = []
     if override:
         if override.lower().endswith(".jx3dat"):
@@ -163,18 +163,20 @@ def find_role_stat(override=""):
         else:
             p = str(override)
             for _ in range(5):
-                cands.append(os.path.join(p, _ROLE_STAT_REL))
+                cands.append(os.path.join(p, data_rel(src, "role_stat.jx3dat")))
                 nxt = os.path.dirname(p.rstrip("\\/"))
                 if not nxt or nxt == p:
                     break
                 p = nxt
+            alt = "@zhcn_exp" if server_tag(src) == "@zhcn_hd" else "@zhcn_hd"
+            cands.append(os.path.join(str(override), data_rel(alt, "role_stat.jx3dat")))
     for hint in _GAME_HINTS:
-        cands.append(os.path.join(hint, _ROLE_STAT_REL))
+        cands.append(os.path.join(hint, data_rel(hint, "role_stat.jx3dat")))
     if not cands:
         # 没有 override、也没有任何线索时，问「真定位」（运行中进程 / 注册表），
         # 别再拿写死的盘符瞎猜——分享给别人时那套路径根本不存在。
         for root in live_client_roots():
-            cands.append(os.path.join(root, _ROLE_STAT_REL))
+            cands.append(os.path.join(root, data_rel(root, "role_stat.jx3dat")))
     for p in cands:
         if p and os.path.isfile(p):
             return p
@@ -730,22 +732,33 @@ def load_client_money(root=""):
     except OSError as e:
         _set_error("枚举角色目录失败: %s" % e)
         return {}
-    out = {}
-    for name in entries:
-        if not name.endswith("@zhcn_hd"):
-            continue
-        guid = name.split("@", 1)[0]
-        if not guid.isdigit():
-            continue          # !all-users / #双线区_破阵子 这些不是角色
-        db = os.path.join(data_root, name, "userdata", "userdata.db")
-        if not os.path.isfile(db):
-            continue
-        try:
-            row = _read_client_row(db)
-        except Exception:
-            continue
-        if row and row.get("name"):
-            out[guid] = _normalize_row(guid, row)
+    # 2026-12-14 本地修复：服别按实际路径推断，只读当前服后缀避免两服串号；
+    # 当前服一个都没读到再兜底另一服。
+    want = server_tag(root or base)
+    alt = "@zhcn_exp" if want == "@zhcn_hd" else "@zhcn_hd"
+
+    def _read_by_tag(tag):
+        got = {}
+        for name in entries:
+            if not name.endswith(tag):
+                continue
+            guid = name.split("@", 1)[0]
+            if not guid.isdigit():
+                continue      # !all-users / #双线区_破阵子 这些不是角色
+            db = os.path.join(data_root, name, "userdata", "userdata.db")
+            if not os.path.isfile(db):
+                continue
+            try:
+                row = _read_client_row(db)
+            except Exception:
+                continue
+            if row and row.get("name"):
+                got[guid] = _normalize_row(guid, row)
+        return got
+
+    out = _read_by_tag(want)
+    if not out:
+        out = _read_by_tag(alt)
     if not out:
         _set_error("客户端 userdata.db 里没有角色统计（这个号还没进过游戏）")
     return out

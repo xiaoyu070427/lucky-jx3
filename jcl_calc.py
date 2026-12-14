@@ -41,9 +41,24 @@ import urllib.parse
 # 游戏进程反推）。传空就表示「还没定位」，上层应提示用户去定位，而不是
 # 拿一个别人的路径瞎猜。保留变量名只为兼容 mingyi_money 的 import。
 _GAME_HINTS = []
-_DB_REL = os.path.join(
-    "interface", "my#data", "!all-users@zhcn_hd", "userdata",
-    "role_statistics", "equip_stat.v4.db")
+# 2026-12-14 合并本地修复：茗伊数据目录按服别分（正式 @zhcn_hd / 体验服 @zhcn_exp）。
+# 上游 v1.12 仍写死 @zhcn_hd，定位到测试服后配装库永远读不到，这里按来源路径推断。
+def server_tag(source=""):
+    """从客户端路径 / 模式串推断茗伊数据目录的服别后缀。"""
+    s = str(source or "").lower().replace("/", "\\")
+    if any(k in s for k in ("zhcn_exp", "jx3_exp", "zhcn_test",
+                            "体验服", "体服", "test")):
+        return "@zhcn_exp"
+    return "@zhcn_hd"
+
+
+def data_rel(source="", filename="equip_stat.v4.db"):
+    """按来源路径推断服别，构造 interface/my#data/... 相对路径。"""
+    return os.path.join("interface", "my#data", "!all-users" + server_tag(source),
+                        "userdata", "role_statistics", filename)
+
+
+_DB_REL = data_rel("", "equip_stat.v4.db")   # 默认正式服，兼容旧调用
 
 DETAIL_SOURCE = "online"  # 2026-12-09 起只有魔盒在线（+ 用户目录缓存），无内置库
 
@@ -751,17 +766,21 @@ def find_equip_db(override=""):
 
     没有 override 时不再瞎猜写死的盘符，而是问 live_client_roots()
     （运行中的游戏进程 / 注册表），找不到就返回空，让上层提示去定位。
+    服别按 override / hint 自身路径推断，并补相反服别兜底（2026-12-14 本地修复）。
     """
     cands = []
     if override:
-        cands.append(os.path.join(override, _DB_REL))
+        cands.append(os.path.join(override, data_rel(override)))
         cands.append(override if override.lower().endswith(".db") else "")
     for hint in _GAME_HINTS:
-        cands.append(os.path.join(hint, _DB_REL))
+        cands.append(os.path.join(hint, data_rel(hint)))
     if not cands:
         # 无任何线索时才去问「真定位」，避免每次调用都枚举进程
         for root in live_client_roots():
-            cands.append(os.path.join(root, _DB_REL))
+            cands.append(os.path.join(root, data_rel(root)))
+    alt = "@zhcn_exp" if server_tag(override) == "@zhcn_hd" else "@zhcn_hd"
+    if override:
+        cands.append(os.path.join(override, data_rel(alt, "equip_stat.v4.db")))
     for p in cands:
         if p and os.path.isfile(p):
             return p
