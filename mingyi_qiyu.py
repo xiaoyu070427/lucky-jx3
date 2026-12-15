@@ -5,7 +5,7 @@
 明文结构为 {guid: {"serendipity_<定义表ID>": {"count": n, ...}, ...}}，
 分母来自定义表 data/serendipity/zhcn_hd.jx3dat 的 nMaxAttemptNum（绝大多数=3）。
 
-由于 jx3dat 是 AES-CBC + CNDKG 加密、密钥派生在 MiCan 的编译模块里，
+由于 jx3dat 是 AES-CBC + CNDKG 加密、密钥派生在外部编译模块里，
 程序不内置解密算法，改用「已解出的明文快照」按文件哈希匹配：
   - jcl_data/qiyu_attempt_def.json      qiyu_id -> {max, def_id}
   - jcl_data/qiyu_attempt_snapshot.json guid -> {def_id: count}

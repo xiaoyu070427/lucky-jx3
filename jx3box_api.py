@@ -34,6 +34,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -205,9 +206,21 @@ def _free_port(start=9222, tries=40) -> int:
     raise BoxError("本机没有可用的调试端口")
 
 
+def _local_opener():
+    """本地 CDP 请求复用同一个直连 opener（别每请求 build_opener 造 SSL 上下文和环）。"""
+    global _LOCAL_OPENER
+    if _LOCAL_OPENER is None:
+        _LOCAL_OPENER = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}))
+    return _LOCAL_OPENER
+
+
+_LOCAL_OPENER = None
+
+
 def _local_json(port: int, path: str, timeout=4.0):
     """访问 CDP 的 HTTP 端点（/json/version、/json/list）。本地地址禁用系统代理"""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = _local_opener()
     url = f"http://127.0.0.1:{port}{path}"
     try:
         with opener.open(url, timeout=timeout) as r:
@@ -1176,6 +1189,122 @@ def _api_audit(path: str, charged: bool = True) -> None:
         pass
 
 
+# ── 免费查询通道：公共 JX3API 中转，L1 接口免令牌 ──────────────────────
+# 2026-12-15 接入：公共 JX3API 中转服务，客户端只带一个共享的客户端令牌
+# （不是官网 JX3API 令牌），中转服务端用自己的令牌向上游查询。
+# 默认常开；调用时放在直连 JX3API 之前尝试，任何失败（不支持 / 需要 VIP /
+# 网络 / 令牌失效）都静默回退直连。
+# 中转支持的 operation 与参数都是白名单（多传一个字段就 422），所以按接口裁剪。
+RELAY_API_BASE = "https://jx3mican.jiuyou.work/mican-api"
+RELAY_API_QUERY = "/v1/jx3api/query"
+RELAY_API_TOKEN = "NffrwfnExwwhEN01JOmetb-xODo-ZBmr7XlhUuGPE4A"
+RELAY_API_VERSION = "9.9.9"        # 服务端校验 body.client_version ∈ x.y.z
+_RELAY_STATE = {"on": False, "cid": ""}
+_TLS = threading.local()             # 记「本次调用是否真的走了中转」给调用方记账
+_RELAY_OPS = {
+    "/role/detail": "role_detail",
+    "/event/records": "event_records",
+    "/card/record": "card_record",
+}
+# 各接口允许带给中转的参数名（role_detail 的 history 可选；event_records
+# 直连时的 full 中转不认，必须丢掉）
+_RELAY_PARAMS = {
+    "/role/detail": ("server", "name", "history"),
+    "/event/records": ("server", "name"),
+    "/card/record": ("server", "name"),
+}
+
+
+def set_jx3_relay(enabled: bool, client_id: str = ""):
+    """打开 / 关闭免费查询通道；client_id 留空则沿用本机已生成的 UUID"""
+    _RELAY_STATE["on"] = bool(enabled)
+    if client_id:
+        _RELAY_STATE["cid"] = str(client_id).strip()
+
+
+def jx3_relay_enabled() -> bool:
+    return bool(_RELAY_STATE["on"])
+
+
+def relay_used() -> bool:
+    """当前线程最近一次 jx3api_* 调用是否走了中转（给额度记账用）"""
+    return bool(getattr(_TLS, "relay_used", False))
+
+
+def _relay_cid() -> str:
+    """中转要求的客户端标识：任意合法 UUID 都能用（实测 2026-12-15）。
+
+    首次使用时生成并落盘，之后固定复用，不借用外部客户端的设备 ID。
+    """
+    cid = _RELAY_STATE.get("cid") or ""
+    if cid:
+        return cid
+    try:
+        p = data_dir() / "relay_cid.txt"
+        if p.is_file():
+            cid = p.read_text("utf-8").strip()
+        if not cid:
+            import uuid
+            cid = str(uuid.uuid4())
+            p.write_text(cid, "utf-8")
+    except Exception:
+        if not cid:
+            import uuid
+            cid = str(uuid.uuid4())
+    _RELAY_STATE["cid"] = cid
+    return cid
+
+
+def _relay_query(operation: str, params: dict, timeout: float = 15.0):
+    """调一次中转：成功返回 detail / data，失败抛 BoxError"""
+    body = {
+        "client_version": RELAY_API_VERSION,
+        "operation": operation,
+        "params": {k: v for k, v in (params or {}).items()
+                   if v not in (None, "")},
+    }
+    headers = {
+        "X-MiCan-Token": RELAY_API_TOKEN,
+        "X-MiCan-Client-ID": _relay_cid(),
+        "User-Agent": USER_AGENT,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    req = urllib.request.Request(
+        RELAY_API_BASE + RELAY_API_QUERY,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            obj = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        msg = ""
+        try:
+            raw = json.loads(e.read().decode("utf-8", "replace"))
+            if isinstance(raw, dict):
+                msg = str(raw.get("msg") or raw.get("detail") or "")
+        except Exception:
+            pass
+        raise BoxError("免费中转：%s" % (msg or ("HTTP %s" % e.code)))
+    except Exception as e:
+        raise BoxError("连不上免费中转：%s" % e)
+    if not isinstance(obj, dict):
+        raise BoxError("免费中转返回格式不认识")
+    st = obj.get("status", obj.get("code"))
+    if st not in (None, 200):
+        msg = obj.get("detail") if isinstance(obj.get("detail"), str) else ""
+        msg = msg or obj.get("msg") or st
+        raise BoxError("免费中转：%s" % msg)
+    return obj.get("detail") if "detail" in obj else obj.get("data")
+
+
+def _relay_get(path: str, params, timeout: float):
+    allow = _RELAY_PARAMS.get(path)
+    p = {k: v for k, v in (params or {}).items()
+         if (allow is None or k in allow) and v not in (None, "")}
+    return _relay_query(_RELAY_OPS[path], p, timeout)
+
+
 def jx3api_get(path: str, token: str = "", ticket: str = "", params=None,
                timeout: float = 15.0):
     """调一次 JX3API，成功返回 detail 字段，失败抛 BoxError
@@ -1183,7 +1312,19 @@ def jx3api_get(path: str, token: str = "", ticket: str = "", params=None,
     新版（2026-11 Go 重写）响应信封是 {"status": 200, "detail": ...}，
     查不到人时 HTTP 依然 200、只是 body 里 status=404 且 detail 是一句话，
     所以不能只看 HTTP 码，也不能读 code / data。
+
+    2026-12-15：免费查询通道可用且该接口支持中转时，先走中转（免令牌），
+    中转失败静默回退到直连 JX3API（需要自带令牌）。
     """
+    _TLS.relay_used = False
+    if jx3_relay_enabled() and path in _RELAY_OPS:
+        try:
+            d = _relay_get(path, params, timeout)
+            _TLS.relay_used = True
+            return d
+        except Exception:
+            if not token:
+                raise
     if not token:
         raise BoxError("还没有填 JX3API 令牌")
     _api_audit(path)
@@ -1232,6 +1373,60 @@ def jx3api_role_detail(server: str, name: str, token: str = "", ticket: str = ""
     return jx3api_get("/role/detail", token, ticket, params) or {}
 
 
+def jx3api_role_detail_relay(server: str, name: str, history: bool = False,
+                             timeout: float = 12.0) -> dict:
+    """只走免费中转的 /role/detail（添加角色后补帮会用）
+
+    和 jx3api_role_detail 不同：这里**只走中转、不回落直连**，
+    中转没开或失败直接抛 BoxError，绝不消耗用户自己的 JX3API 令牌额度。
+    """
+    if not jx3_relay_enabled():
+        raise BoxError("免费查询通道未开启")
+    params = {"server": server, "name": name}
+    if history:
+        params["history"] = 1
+    d = _relay_query("role_detail", params, timeout)
+    return d if isinstance(d, dict) else {}
+
+
+def _relay_flag(v):
+    if isinstance(v, bool):
+        return v
+    try:
+        return bool(int(v))
+    except (TypeError, ValueError):
+        return bool(v)
+
+
+def _relay_online_rows(detail, q):
+    """中转 role_online 返回（推栏字段）→ 直连 /role/online/status 的行结构"""
+    items = detail.get("roles") if isinstance(detail, dict) else detail
+    if isinstance(items, dict):
+        items = [items]
+    out = []
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        nm = str(it.get("name") or "").strip()
+        if q.get("name") and nm and nm != q["name"]:
+            continue
+        gl = _relay_flag(it.get("gameLogin"))
+        app = _relay_flag(it.get("appLogin"))
+        out.append({
+            "serverName": str(it.get("server") or q.get("server") or "").strip(),
+            "roleName": nm or q.get("name") or "",
+            "forceName": str(it.get("forceName") or "").strip(),
+            "bodyName": str(it.get("bodily") or "").strip(),
+            "campName": str(it.get("camp") or "").strip(),
+            "tongName": "",
+            "gameLogin": gl,
+            "appLogin": app,
+            "onlineStatus": gl,
+            "mapName": str(it.get("mapName") or ""),
+        })
+    return out
+
+
 def jx3api_role_online(roles, token: str = "", ticket: str = "", node: str = "",
                        timeout: float = 20.0):
     """批量查「游戏在线状态」：一次请求查多个角色，只花 1 次额度
@@ -1244,14 +1439,12 @@ def jx3api_role_online(roles, token: str = "", ticket: str = "", node: str = "",
     appLogin 三个布尔，另外带门派、体型、阵营、帮会 —— 一张票能查任意角色，
     不是只能查自己的号。
 
+    2026-12-15：免费查询通道可用时先走中转 role_online（单角色、不要票），
+    结果映射成同样字段；中转没返回或失败再回退直连（需要令牌 + ticket）。
+
     返回 list[dict]；查不到的角色不会出现在结果里。
     """
-    if not token:
-        raise BoxError("还没有填 JX3API 令牌")
     ticket = str(ticket or "").strip()
-    if not ticket:
-        raise BoxError("还没有填推栏 ticket")
-    _api_audit("/role/online/status")
     query = []
     for r in roles or []:
         srv = str((r or {}).get("server") or "").strip()
@@ -1260,6 +1453,27 @@ def jx3api_role_online(roles, token: str = "", ticket: str = "", node: str = "",
             query.append({"server": srv, "name": name})
     if not query:
         return []
+    _TLS.relay_used = False
+    relay_err = None
+    if jx3_relay_enabled():
+        try:
+            rows = []
+            for q in query:
+                rows.extend(_relay_online_rows(
+                    _relay_query("role_online", q, timeout), q))
+            if rows:
+                _TLS.relay_used = True
+                return rows
+        except Exception as e:                    # noqa: BLE001 静默回退直连
+            relay_err = e
+    if not token:
+        if relay_err is not None:
+            raise (relay_err if isinstance(relay_err, BoxError)
+                   else BoxError(str(relay_err)))
+        raise BoxError("还没有填 JX3API 令牌")
+    if not ticket:
+        raise BoxError("还没有填推栏 ticket")
+    _api_audit("/role/online/status")
     body = {"query": query, "ticket": ticket}
     if node:
         body["node"] = node

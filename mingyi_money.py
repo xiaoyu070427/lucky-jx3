@@ -26,7 +26,7 @@ import time
 from jcl_calc import _GAME_HINTS, data_dir, live_client_roots, server_tag, data_rel
 
 # ── 茗伊 role_stat.jx3dat 直读（2026-12-04 攻破）────────────────────────
-# 从 MiCan pyd 实测：manifest / role_stat 的 derive_luadata_key 输出是固定常量，
+# 从客户端编译模块实测：manifest / role_stat 的 derive_luadata_key 输出是固定常量，
 # 所有安装一致，不必复刻 md5 / suffix 派生。AES 解出来就是 GBK Lua 明文，
 # 没有 LZF 压缩，CNDKG 头里的长度按 total = orig_len + 16 精确裁剪。
 _ROLE_STAT_KEY = bytes.fromhex("cc7e29b8550f0e3f22884dcc5bf2ac42")
@@ -529,14 +529,14 @@ def parse_lua_plain(text):
 
 
 def _derive_transform(data):
-    """MiCan derive_luadata_key 的 transform：0x42..0x7F 字节减 2，其余不变。"""
+    """derive_luadata_key 的 transform：0x42..0x7F 字节减 2，其余不变。"""
     return bytes((b - 2 if 0x42 <= b <= 0x7F else b) for b in data)
 
 
 def _derive_role_stat_key(seed):
     """从 manifest 里的 32 位 HEX seed 派生 role_stat 的 AES key（纯 Python）。
 
-    实测 MiCan pyd 的 derive_luadata_key：round0 = md5(transform(seed)+SUFFIX_A)
+    实测客户端模块的 derive_luadata_key：round0 = md5(transform(seed)+SUFFIX_A)
     即 AES key；本机 seed D399033C... 算出的 key 与写死常量逐字节一致。
     """
     return hashlib.md5(_derive_transform(seed) + _DERIVE_SUFFIX_A).digest()
@@ -607,7 +607,7 @@ def decrypt_role_stat(path):
 def load_role_stat_direct(root=""):
     """直读加密的茗伊 role_stat.jx3dat，返回 {guid: record}；失败返回 {}。
 
-    这条路不需要游戏登录、不需要 MiCan、不联网，能拿到账号下全部角色。
+    这条路不需要游戏登录、不需要外部助手、不联网，能拿到账号下全部角色。
     """
     stat = find_role_stat(root)
     if not stat:

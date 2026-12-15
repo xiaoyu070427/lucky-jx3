@@ -33,6 +33,46 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
+_DIRECT_OPENER = None
+
+
+def _direct_opener():
+    """全模块复用同一个「不走系统代理」的 opener。
+
+    每次 urllib.request.build_opener 都新建 SSLContext → 枚举 Windows 根证书库，
+    并产生 OpenerDirector↔Handler 循环垃圾（靠自动 GC 收）；魔盒装备接口属于高
+    频调用，统一复用后既快（省一次证书枚举）也不再持续产垃圾。
+    """
+    global _DIRECT_OPENER
+    if _DIRECT_OPENER is None:
+        _DIRECT_OPENER = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}))
+    return _DIRECT_OPENER
+
+
+_PE32W = None
+
+
+def _pe32w_class():
+    """进程快照结构体只建一次类（函数内每次建会新造一批 CField 类型垃圾）。"""
+    global _PE32W
+    if _PE32W is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class PE32W(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t),
+                        ("th32ModuleID", wintypes.DWORD),
+                        ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", ctypes.c_long),
+                        ("dwFlags", wintypes.DWORD),
+                        ("szExeFile", wintypes.WCHAR * 260)]
+        _PE32W = PE32W
+    return _PE32W
+
 # 游戏客户端安装根：**不再硬编码任何具体盘符/目录**。
 #
 # 以前的 E:\Game\剑网三\JX3\bin\zhcn_hd 这类写死路径只对开发机有效，
@@ -62,7 +102,7 @@ _DB_REL = data_rel("", "equip_stat.v4.db")   # 默认正式服，兼容旧调用
 
 DETAIL_SOURCE = "online"  # 2026-12-09 起只有魔盒在线（+ 用户目录缓存），无内置库
 
-# 魔盒官方装备详情接口（权威、最新，运行时不依赖 MiCan）。
+# 魔盒官方装备详情接口（权威、最新，运行时不依赖外部助手程序）。
 _BOX_EQUIP_API = "https://node.jx3box.com/equip/%s?id=%d"
 _BOX_UA = "JX3Toolbox/2.04"
 _EQUIP_SUBS = ("armor", "weapon", "trinket")
@@ -675,16 +715,7 @@ def live_client_roots():
             k32 = ctypes.windll.kernel32
             snap = k32.CreateToolhelp32Snapshot(0x2, 0)
 
-            class PE32W(ctypes.Structure):
-                _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                            ("th32ProcessID", wintypes.DWORD),
-                            ("th32DefaultHeapID", ctypes.c_size_t),
-                            ("th32ModuleID", wintypes.DWORD),
-                            ("cntThreads", wintypes.DWORD),
-                            ("th32ParentProcessID", wintypes.DWORD),
-                            ("pcPriClassBase", ctypes.c_long),
-                            ("dwFlags", wintypes.DWORD),
-                            ("szExeFile", wintypes.WCHAR * 260)]
+            PE32W = _pe32w_class()
             want = {"jx3clientx64", "jx3client"}
             ent = PE32W()
             ent.dwSize = ctypes.sizeof(PE32W)
@@ -1075,11 +1106,10 @@ def fetch_set_def_by_id(set_id, timeout=6):
             return _cached[str(set_id)]
     except (OSError, ValueError):
         pass
-    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(_SET_BY_ID % set_id,
                                  headers={"User-Agent": _BOX_UA})
     try:
-        with op.open(req, timeout=timeout) as r:
+        with _direct_opener().open(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError:
         return None
@@ -1189,7 +1219,7 @@ def fetch_set_def(names, set_id, timeout=6):
         return None
     first_pre = prefixes[0]
 
-    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    op = _direct_opener()
     items = []           # [(name, level, id)]
     seen_pre = set()
 
@@ -1313,7 +1343,7 @@ def fetch_equip_online(tabindex, subtype=None, force=False, expect_name=None):
         url = _BOX_EQUIP_API % (sub, tabindex)
         req = urllib.request.Request(url, headers={"User-Agent": _BOX_UA})
         # 本机环境有干扰代理，显式绕过（与 jx3box_api 的既有做法一致）
-        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        op = _direct_opener()
         try:
             with op.open(req, timeout=6) as r:
                 data = json.loads(r.read().decode("utf-8"))

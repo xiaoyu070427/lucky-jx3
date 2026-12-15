@@ -28,6 +28,7 @@
 import os
 import re
 import sys
+import faulthandler        # 2026-12-15：闪退兜底，C++ 段错误也能落盘定位
 import stat
 import html
 import json
@@ -39,6 +40,7 @@ import difflib
 import math
 import random
 import time
+import gc
 import asyncio
 import base64
 import string
@@ -49,6 +51,7 @@ import struct
 import zipfile
 import zlib
 import traceback
+import functools
 import http.cookiejar
 from collections import OrderedDict
 from pathlib import Path
@@ -86,6 +89,106 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 try:
+    import shiboken6           # 判断 QObject 的 C++ 对象是否已被销毁（防野指针回调）
+except Exception:              # noqa: BLE001
+    shiboken6 = None
+
+
+def _qt_alive(obj):
+    """QObject 的 C++ 对象是否还在。延时回调/事件过滤器里必查，防「闪退」。"""
+    if obj is None:
+        return False
+    if shiboken6 is not None:
+        try:
+            return shiboken6.isValid(obj)
+        except Exception:       # noqa: BLE001
+            return False
+    return True
+
+
+# ── QThread 生命周期（2026-12-15 闪退根因修复）─────────────────────
+# 四次闪退（crash.log 15:38 / 16:07 / 16:44 / 17:07）都停在主线程
+# 「Garbage-collecting」里 abort：QThread 的 Python 包装被回收 / 被删时，
+# C++ QThread 还在跑（或刚发完 finished 没收尾），Qt 直接 qFatal
+# 「QThread: Destroyed while thread is still running」→ 0xC0000409。
+# 根因是 worker 生命周期没有单一所有者：
+#   1) 结束回调读 owner 的「当前 worker」属性，而不是认出「发出 finished 的
+#      那个 worker」：上一轮 worker 的 finished 排队到时属性已被下一轮覆盖，
+#      旧回调就会把正在跑的新 worker deleteLater() / 清掉引用；
+#   2) 线程还在跑时 Python 侧最后一个强引用被清掉（槽位被覆盖或置 None），
+#      GC 回收包装对象时连带析构正在运行的 QThread。
+# 根治：QThread.start 统一登记到模块级注册表——从 start 到线程真正结束由注册表
+# 持有强引用，并脱离父对象（父控件析构不会连带杀线程）；finished 回到主线程、
+# 确认 isFinished（必要时 wait）后才注销；业务侧不再 deleteLater worker，只在
+# 「自己那个 worker」的结束回调里清自己的槽位。
+_LIVE_QTHREADS = {}
+
+
+def _retire_slot(owner, attr, w):
+    """worker 结束后清槽位：只清「仍指向它」的那个，不碰之后新启动的 worker。"""
+    try:
+        if w is not None and getattr(owner, attr, None) is w:
+            setattr(owner, attr, None)
+            return True
+    except Exception:           # noqa: BLE001
+        pass
+    return False
+
+
+def _release_qthread(k):
+    """finished 排队回主线程后收尾：确认线程真正结束才从注册表摘掉强引用。
+
+    写成模块级函数 + functools.partial 绑定 key（不再用函数内闭包）：闭包重试
+    时引用自己会形成「函数→cell→函数」自环垃圾，只能等 GC 来收。
+    """
+    th = _LIVE_QTHREADS.get(k)
+    if th is None:
+        return
+    try:
+        if not th.isFinished() and not th.wait(1000):
+            QTimer.singleShot(50, functools.partial(_release_qthread, k))
+            return
+    except RuntimeError:
+        pass                        # C++ 对象已不在（正常收尾）
+    except Exception:               # noqa: BLE001
+        pass
+    _LIVE_QTHREADS.pop(k, None)
+
+
+def _install_qthread_lifecycle():
+    """给 QThread.start 套一层：线程从启动到真正结束由注册表持有强引用。"""
+    try:
+        if getattr(QThread, "_jx3_lifecycle", False):
+            return
+        _orig_start = QThread.start
+
+        def _start(self, *args, **kwargs):
+            key = id(self)
+            _LIVE_QTHREADS[key] = self
+            try:
+                # finished 在子线程里发出，排队回到主线程时线程可能还在收尾；
+                # 只有确认结束才注销并放掉强引用——绝不析构还在跑的 QThread。
+                self.finished.connect(
+                    functools.partial(_release_qthread, key),
+                    Qt.QueuedConnection)
+            except Exception:       # noqa: BLE001
+                pass
+            try:
+                # 线程不是控件：不挂在会被 deleteLater / 关窗销毁的父对象上，
+                # 否则父对象析构会连带 delete 仍在运行的 QThread。
+                self.setParent(None)
+            except Exception:       # noqa: BLE001
+                pass
+            return _orig_start(self, *args, **kwargs)
+
+        QThread.start = _start
+        QThread._jx3_lifecycle = True
+    except Exception:           # noqa: BLE001
+        pass
+
+
+_install_qthread_lifecycle()
+try:
     from PySide6.QtSvg import QSvgRenderer      # 墨白稿的图标：直接渲染设计稿里的 SVG
 except Exception:                               # noqa: BLE001
     QSvgRenderer = None
@@ -94,6 +197,8 @@ except Exception:                               # noqa: BLE001
 import jx3box_api as BoxApi
 import pendant_data
 import pendant_icons
+import box_ids          # 挂件名 → 魔盒合表 ID（详情弹窗直查，避免同名串味）
+import pendant_quality  # 挂件名 → 魔盒品质（表格图标的品质色外框用）
 import fps_tool        # 逻辑帧 / 帧率上限解锁（由 36002_6700247.bat 移植，纯标准库）
 import piano_tool as Piano   # 自动弹奏：MIDI → 按键序列 → 前台按键注入（纯标准库）
 import hwmon           # 硬件监控：ctypes 直读记忆体 / PDH / NVML / 网卡计数器，纯标准库
@@ -140,7 +245,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.13"
+APP_VER = "1.14"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -681,6 +786,9 @@ QFrame#noticeState, QPushButton#noticeBtn {
 QPushButton#chip, QPushButton#chip:hover {
     background: #37322A !important; border: 1px solid #514A3E !important; }
 QLabel#charChip { background: #37322A !important; border: 1px solid #514A3E !important; }
+/* 墨白版式卡片上的帮会行：原来在构造里内联写死 #3E3A34（浅墨），深色下
+   几乎隐进暖墨底（用户反馈「深色下帮会看不清」）。改由 QSS 按皮肤取色。 */
+QLabel#charIdentityLine { color: #C4BAA8 !important; }
 QFrame#charCard[kind="empty"] { background: #2E2A24 !important; }
 QFrame#charCard[kind="empty"]:hover { background: #38332B !important; }
 /* 门派纹章占位卡的图区底色：ink 写死 #DCD7C9，玄夜压到卡色，避免浅米块刺眼 */
@@ -829,15 +937,23 @@ class TipController(QObject):
         self.card = TipCard()
 
     def eventFilter(self, obj, ev):
+        # 2026-12-15 闪退修复：全局过滤器挂在 QApplication 上，会收到所有
+        # widget 的事件。角色墙重建（_char_rebuild_slots）时旧卡片被 deleteLater，
+        # 若事件队列里还留着指向已删卡片的 ToolTip 事件，GC 期间 _show 里访问
+        # obj.toolTip()/isVisible() 会打到已失效的 C++ 对象 → Shiboken 直接 abort。
+        # 入口先查活，失效事件一律丢弃（气泡是装饰功能，丢几个无所谓）。
+        if not _qt_alive(obj):
+            return False
         t = ev.type()
         if t == QEvent.ToolTip:
             if self._show(obj, ev):
                 return True
-            self.card.hide()
+            if _qt_alive(self.card):
+                self.card.hide()
         elif t in (QEvent.Leave, QEvent.MouseButtonPress, QEvent.Wheel,
                    QEvent.KeyPress, QEvent.WindowDeactivate,
                    QEvent.ApplicationDeactivate):
-            if self.card.isVisible():
+            if _qt_alive(self.card) and self.card.isVisible():
                 self.card.hide()
         return False
 
@@ -863,10 +979,12 @@ class TipController(QObject):
 
     def _show(self, obj, ev):
         try:
-            if not isinstance(obj, QWidget):
+            if not _qt_alive(obj) or not isinstance(obj, QWidget):
                 return False
             tip = obj.toolTip()
             if not tip or not tip.strip() or not obj.isVisible():
+                return False
+            if not _qt_alive(ev):
                 return False
             self.show_at(ev.globalPos(), tip)
             return True
@@ -1351,6 +1469,32 @@ _GAME_PROC_NAMES = ("jx3clientx64", "jx3client", "seasungame",
                     "jx3launcher", "seasunlauncher")
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    """进程快照条目（模块级只定义一次：在函数里每次建 Structure 会新造一批
+    CField/PyCStructType 类型对象，调用几次就攒一堆只能等 GC 收的垃圾）。"""
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+_K32_PROC_BOUND = False
+
+
+def _bind_k32_process_paths(k32):
+    """OpenProcess 原型只绑一次（重复赋 argtypes 也会新造 _FuncPtr）。"""
+    global _K32_PROC_BOUND
+    if not _K32_PROC_BOUND:
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        _K32_PROC_BOUND = True
+
+
 def _exe_paths_from_processes():
     """读正在运行的剑网三进程 exe 全路径（最准的定位依据，与机器无关）。
 
@@ -1368,22 +1512,10 @@ def _exe_paths_from_processes():
         if not snap or snap == invalid:
             return []
 
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [
-                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                ("th32ProcessID", wintypes.DWORD),
-                ("th32DefaultHeapID", ctypes.c_size_t),
-                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                ("th32ParentProcessID", wintypes.DWORD),
-                ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD),
-                ("szExeFile", wintypes.WCHAR * 260),
-            ]
-
-        ent = PROCESSENTRY32W()
-        ent.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ent = _PROCESSENTRY32W()
+        ent.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
         PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        k32.OpenProcess.restype = wintypes.HANDLE
+        _bind_k32_process_paths(k32)
         try:
             ok = k32.Process32FirstW(snap, ctypes.byref(ent))
             while ok:
@@ -1714,7 +1846,7 @@ def human_size(n: int) -> str:
 
 
 # ── 复制内容分组（2026-11-28：按「游戏里的功能」分，不再按文件类型）───────
-# 参考咪罐助手的「选择项目」：用户勾「技能栏」「界面布局」比勾「*.jx3dat」直观。
+# 按「游戏里的功能」分组：用户勾「技能栏」「界面布局」比勾「*.jx3dat」直观。
 # userpreferences.jx3dat 是 "CNDK" + lua 表（return {["Hotkey/1"]={..}, ...}），
 # 头部 = MAGIC + CRC32(payload) + 长度 + 长度，可以按顶层键拆开只复制一部分。
 JX3DAT_NAME = "userpreferences.jx3dat"
@@ -6868,6 +7000,7 @@ class PzCodeDialog(QDialog):
         tag = QLabel("魔盒·数据版"); tag.setObjectName("dlgCap")
         head.addWidget(tag, 0, Qt.AlignBottom)
         head.addStretch(1)
+        head.addWidget(_make_dialog_close_btn(self.accept), 0, Qt.AlignTop)
         v.addLayout(head)
 
         role = (meta or {}).get("role") or {}
@@ -6899,12 +7032,8 @@ class PzCodeDialog(QDialog):
         b_copy.setObjectName("pzBtn"); b_copy.setCursor(Qt.PointingHandCursor)
         self.btn_copy = b_copy
         b_copy.clicked.connect(self._copy)
-        b_ok = QPushButton("关闭")
-        b_ok.setObjectName("priBtn"); b_ok.setCursor(Qt.PointingHandCursor)
-        b_ok.setDefault(True)
-        b_ok.clicked.connect(self.accept)
         row.addWidget(b_open); row.addStretch(1)
-        row.addWidget(b_copy); row.addWidget(b_ok)
+        row.addWidget(b_copy)
         v.addLayout(row)
         self.setFixedWidth(560)
 
@@ -7048,9 +7177,14 @@ class DonateDialog(QDialog):
         v = QVBoxLayout(card)
         v.setContentsMargins(24, 20, 24, 18)
         v.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(9)
         t = QLabel("支持作者")
         t.setObjectName("dlgTitle")
-        v.addWidget(t)
+        head.addWidget(t)
+        head.addStretch(1)
+        head.addWidget(_make_dialog_close_btn(self.accept), 0, Qt.AlignTop)
+        v.addLayout(head)
 
         if paths:
             tip = QLabel("如果这个小工具帮到了你，扫码请作者喝杯茶就行。完全自愿，不影响任何功能。")
@@ -7088,15 +7222,6 @@ class DonateDialog(QDialog):
             row.addStretch(1)
             v.addLayout(row)
 
-        btn = QPushButton("关闭")
-        btn.setObjectName("priBtn")
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setDefault(True)
-        btn.clicked.connect(self.accept)
-        row_b = QHBoxLayout()
-        row_b.addStretch(1)
-        row_b.addWidget(btn)
-        v.addLayout(row_b)
         self.setFixedWidth(max(430, min(4, len(paths)) * 272 + 70))
 
     def paintEvent(self, e):
@@ -7633,6 +7758,115 @@ class QiyuCard(QFrame):
         super().mousePressEvent(ev)
 
 
+def _dialog_close_style(cw=64, ch=38, fs=12):
+    """全局统一的弹窗关闭按钮样式（金色实心 +「关闭」，深浅皮肤都醒目）。
+
+    cw/ch/fs 由 _DialogCloseButton 按所在弹窗大小传入（小窗紧凑、大窗宽大），
+    不再固定 64×38。
+    """
+    q = (lambda d, l: str(l)) if LIGHT_UI["on"] else (lambda d, l: str(d))
+    return (
+        "QPushButton#qiyuCloseBtn{"
+        f"background:{q('#D9B96A', '#5A4632')};"
+        f"border:1px solid {q('#F4DCA2', '#3E3023')};"
+        f"border-radius:{max(5, min(8, ch // 5))}px;"
+        f"color:{q('#2B2118', '#FFF6E4')};"
+        f"font-size:{fs}px;font-weight:700;padding:0;"
+        f"min-height:{ch}px;max-height:{ch}px;min-width:{cw}px;max-width:{cw}px;}}"
+        "QPushButton#qiyuCloseBtn:hover{"
+        f"background:{q('#F4DCA2', '#43392E')};}}"
+        "QPushButton#qiyuCloseBtn:pressed{"
+        f"background:{q('#C8A050', '#2C2218')};}}")
+
+
+class _DialogCloseButton(QPushButton):
+    """弹窗统一关闭按钮：尺寸跟着所在弹窗大小自适应。
+
+    固定 64×38 放在 400px 宽的小弹窗（物品详情）里比标题字还高出一截，
+    把标题行撑高、正文被挤到「在魔盒查看」按钮下面（用户截图反馈）。
+    这里按窗口宽高三档重算，并同步重刷样式与父布局。
+    """
+
+    def __init__(self, text="关闭", parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("qiyuCloseBtn")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._watched = None
+        self._fact = None
+        # 构造时窗口尺寸还没出来，先给大窗档，showEvent / Resize 再按真实窗口重算
+        self.setFixedSize(64, 38)
+        self.setStyleSheet(_dialog_close_style(64, 38, 12))
+        self._fact = (64, 38)
+        self._fit()
+
+    def _fit(self):
+        # 2026-12-15 闪退修复：弹窗被快速关闭销毁后，挂在 window 上的
+        # eventFilter 仍可能收到一次 Show/Resize；此时 self 的 C++ 对象已删，
+        # 直接 self.window()/setFixedSize 会抛 RuntimeError → PySide6 在事件
+        # 回调里让它冒泡会直接 abort 进程（无 traceback 的「闪退」）。先查活。
+        if not _qt_alive(self):
+            return
+        win = self.window()
+        if win is None or win is self or not _qt_alive(win):
+            return
+        ww, hh = int(win.width()), int(win.height())
+        if ww <= 0 or hh <= 0:
+            return
+        # 小窗（物品详情 400 宽）46×26；中窗 54×30；大窗保持 64×38
+        if ww >= 680 and hh >= 460:
+            cw, ch, fs = 64, 38, 12
+        elif ww >= 520 and hh >= 340:
+            cw, ch, fs = 54, 30, 12
+        else:
+            cw, ch, fs = 46, 26, 11
+        if self._fact == (cw, ch):
+            return
+        self._fact = (cw, ch)
+        self.setFixedSize(cw, ch)
+        self.setStyleSheet(_dialog_close_style(cw, ch, fs))
+        self.updateGeometry()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not _qt_alive(self):
+            return
+        self._fit()
+        win = self.window()
+        if (win is not None and win is not self and _qt_alive(win)
+                and win is not self._watched):
+            self._watched = win
+            win.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        # 同 _fit：窗口析构期可能回调到这里，必须查活后再用 self。
+        if not _qt_alive(self):
+            return False
+        if (obj is self._watched and _qt_alive(self._watched)
+                and ev.type() in (QEvent.Resize, QEvent.Show)):
+            self._fit()
+        return super().eventFilter(obj, ev)
+
+    def detach(self):
+        """弹窗关闭前主动摘掉事件过滤器，避免把野回调留在 window 上。"""
+        try:
+            win = self._watched
+            if win is not None and _qt_alive(win):
+                win.removeEventFilter(self)
+        except Exception:       # noqa: BLE001
+            pass
+        self._watched = None
+
+
+def _make_dialog_close_btn(slot=None, tip="关闭窗口"):
+    """所有弹窗统一的关闭按钮：放右上角、金色实心写「关闭」，大小随弹窗自适应。"""
+    b = _DialogCloseButton("关闭")
+    b.setToolTip(tip)
+    if slot is not None:
+        b.clicked.connect(slot)
+    return b
+
+
 class QiyuDetailDialog(QDialog):
     """奇遇详情弹窗：状态 / 时间 / 前置 / 触发方式，数据全部走本地快照。
 
@@ -7678,10 +7912,9 @@ class QiyuDetailDialog(QDialog):
         ico = QLabel()
         ico.setFixedSize(66, 66)
         ico.setAlignment(Qt.AlignCenter)
-        pm = QPixmap(str(img_path)) if img_path else QPixmap()
-        if not pm.isNull():
-            pm = pm.scaled(ico.size(), Qt.KeepAspectRatio,
-                           Qt.SmoothTransformation)
+        # 和外面奇遇卡片同款圆角图（_qiyu_card_pixmap 会按尺寸裁圆角 + 描边）
+        pm = _qiyu_card_pixmap(img_path, 66) if img_path else None
+        if pm is not None and not pm.isNull():
             ico.setPixmap(pm)
         else:
             ico.setText("奇遇")
@@ -7714,26 +7947,7 @@ class QiyuDetailDialog(QDialog):
         # 右上角关闭：实心高对比 + 直接写「关闭」。
         # 原来用 ✕ 图标 + 浅底浅框，用户两次反馈「看不出来」；细符号在浅色皮肤
         # 和截图压缩下几乎消失，这里改成有文字、有底色的按钮，两种皮肤都醒目。
-        xbtn = QPushButton("关闭")
-        xbtn.setObjectName("qiyuCloseBtn")
-        xbtn.setCursor(Qt.PointingHandCursor)
-        xbtn.setFixedSize(64, 38)
-        # 布局在窄窗/长标题时会把按钮压到 28px 高，中文字被裁——显式锁死尺寸
-        xbtn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        xbtn.setToolTip("关闭窗口")
-        xbtn.setStyleSheet(
-            "QPushButton#qiyuCloseBtn{"
-            f"background:{self._qss('#D9B96A', '#5A4632')};"
-            f"border:1px solid {self._qss('#F4DCA2', '#3E3023')};"
-            "border-radius:7px;"
-            f"color:{self._qss('#2B2118', '#FFF6E4')};"
-            "font-size:12px;font-weight:700;padding:0;"
-            "min-height:38px;max-height:38px;min-width:64px;max-width:64px;}"
-            "QPushButton#qiyuCloseBtn:hover{"
-            f"background:{self._qss('#F4DCA2', '#43392E')};}}"
-            "QPushButton#qiyuCloseBtn:pressed{"
-            f"background:{self._qss('#C8A050', '#2C2218')};}}")
-        xbtn.clicked.connect(self.reject)
+        xbtn = _make_dialog_close_btn(self.reject)
         head.addWidget(xbtn, 0, Qt.AlignTop)
         v.addLayout(head)
 
@@ -8072,29 +8286,8 @@ class _JjcDialogBase(QDialog):
         return cls.KUNGFU_CN.get(code.lower(), code)
 
     def _close_btn(self):
-        # 同奇遇详情：实心高对比 +「关闭」文字，浅色皮肤下也能一眼看到。
-        xbtn = QPushButton("关闭")
-        xbtn.setObjectName("qiyuCloseBtn")
-        xbtn.setCursor(Qt.PointingHandCursor)
-        xbtn.setFixedSize(64, 38)
-        # 布局在窄窗/长标题时会把按钮压到 28px 高，中文字被裁——显式锁死尺寸
-        xbtn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        xbtn.setToolTip("关闭窗口")
-        q = self._qss
-        xbtn.setStyleSheet(
-            "QPushButton#qiyuCloseBtn{"
-            f"background:{q('#D9B96A', '#5A4632')};"
-            f"border:1px solid {q('#F4DCA2', '#3E3023')};"
-            "border-radius:7px;"
-            f"color:{q('#2B2118', '#FFF6E4')};"
-            "font-size:12px;font-weight:700;padding:0;"
-            "min-height:38px;max-height:38px;min-width:64px;max-width:64px;}"
-            "QPushButton#qiyuCloseBtn:hover{"
-            f"background:{q('#F4DCA2', '#43392E')};}}"
-            "QPushButton#qiyuCloseBtn:pressed{"
-            f"background:{q('#C8A050', '#2C2218')};}}")
-        xbtn.clicked.connect(self.reject)
-        return xbtn
+        # 全局统一关闭按钮（同奇遇详情：右上角金色实心 +「关闭」）
+        return _make_dialog_close_btn(self.reject)
 
     @staticmethod
     def _stat_box(title, value, hint, color=None):
@@ -8694,13 +8887,7 @@ class AddRoleDialog(QDialog):
         t.setObjectName("dlgTitle")
         head.addWidget(t)
         head.addStretch(1)
-        x = QToolButton()
-        x.setText("✕")
-        x.setObjectName("charMgrClose")
-        x.setCursor(Qt.PointingHandCursor)
-        x.setFixedSize(26, 26)
-        x.clicked.connect(self.reject)
-        head.addWidget(x)
+        head.addWidget(_make_dialog_close_btn(self.reject), 0, Qt.AlignTop)
         v.addLayout(head)
 
         # ① 从魔盒添加（怎么绑定在顶部那个问号里，这行不再写说明文字）
@@ -8709,7 +8896,7 @@ class AddRoleDialog(QDialog):
 
         # ② 角色名搜索：角色名 → 候选（同名多服会全列出来）
         self.btn_role = self._mk_btn("角色名搜索", tone="role")
-        self.ed_role = self._mk_edit("输入角色名")
+        self.ed_role = self._mk_edit("输入格式：角色名 区服（如：点点回忆 破阵子）")
         self.btn_role.clicked.connect(lambda: self._search("role"))
         self.ed_role.returnPressed.connect(lambda: self._search("role"))
         v.addWidget(self._row(self.btn_role, self.ed_role))
@@ -9045,13 +9232,7 @@ class RoleManageDialog(QDialog):
         t.setObjectName("dlgTitle")
         head.addWidget(t)
         head.addStretch(1)
-        x = QToolButton()
-        x.setText("✕")
-        x.setObjectName("charMgrClose")
-        x.setCursor(Qt.PointingHandCursor)
-        x.setFixedSize(26, 26)
-        x.clicked.connect(self.reject)
-        head.addWidget(x)
+        head.addWidget(_make_dialog_close_btn(self.reject), 0, Qt.AlignTop)
         v.addLayout(head)
 
         tip = QLabel(
@@ -9543,7 +9724,7 @@ def _xinfa_icon_path(mount):
 
     心法图标（如 10698=孤锋诀）和门派徽标 school_icons/ 是两套图：
     配装页属性卡头部写的是心法名，就该配心法图标，不能用门派徽标顶替。
-    资源随程序打包，运行时不依赖 MiCan。
+    资源随程序打包，不依赖外部助手程序。
     """
     try:
         mid = int(mount or 0)
@@ -9927,9 +10108,15 @@ class SolidPillButton(QPushButton):
 
 
 class DotPill(QLabel):
-    """设计稿 .pill > i：状态胶囊左侧那枚 6px 墨点（gap 6px）。"""
+    """设计稿 .pill > i：状态胶囊左侧那枚 6px 墨点（gap 6px）。
+
+    2026-12-15：深色皮肤下 C_TEXT 是近白色，这枚点压在暖墨胶囊里就是一颗
+    扎眼的大白点（用户：「这个框上的点怎么又回来了」）。深色一律不画点，
+    文字左右对称留白；浅墨保留设计稿的墨点。"""
     def paintEvent(self, e):
         super().paintEvent(e)
+        if not is_light_skin(skin_of(CUR_SKIN["key"])):
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setPen(Qt.NoPen)
@@ -10203,8 +10390,8 @@ class CharCard(QFrame):
             self.lb_identity.setObjectName("charIdentityLine")
             self.lb_identity.setAlignment(Qt.AlignCenter)
             self.lb_identity.setFixedHeight(16)
-            self.lb_identity.setStyleSheet(
-                "color: #3E3A34; font-size: 11px; background: transparent; border: none;")
+            # 颜色交给全局 QSS（QLabel#charIdentityLine）：浅色 #3E3A34、
+            # 玄夜 #C4BAA8。原来内联写死 #3E3A34，深色下帮会看不清。
             cv.addWidget(self.lb_identity)
             # 帮会下面一行：本地茗伊角色金钱（金条 / 金元宝 / 银元宝 / 铜钱）。
             # 数字照游戏货币栏排，但不加千位逗号；拿不到数据就整行留空。
@@ -10865,8 +11052,8 @@ class CharCard(QFrame):
         """帮会行下面的本地金钱：数字 + 游戏原生货币图标，不加千位逗号。
 
         record 是 mingyi_money.load_role_money() 的一条记录；缺数据就整行留空。
-        图标取自 jcl_data/currency（原图同 MiCan 的 currency 资源），随 jcl_data
-        一起打包，不需要 MiCan 安装。
+        图标取自 jcl_data/currency（原图同游戏客户端内的 currency 资源），随 jcl_data
+        一起打包，不需要额外安装助手程序。
         """
         lb = getattr(self, "lb_money", None)
         if lb is None:
@@ -11401,7 +11588,7 @@ def ticket_decrypt(text):
 
 # ── 推栏官方（m.pvp.xoyo.com）：带自己的票据查任意角色的公开档 ──
 # 三道门都要过：X-Sk 签名 / body.ts（17 位）/ 票据 token。
-# 2026-11-20 反推自 MiCan，直接调用验证通过（真票据 + 假 deviceId 也能用）。
+# 2026-11-20 实测直接调用验证通过（真票据 + 假 deviceId 也能用）。
 PVP_BASE = "https://m.pvp.xoyo.com"
 PVP_KEY = b"MaYoaMQ3zpWJFWtN9mqJqKpHrkdFwLd9DDlFWk2NnVR1mChVRI6THVe6KsCnhpoR"
 PVP_SALT = b"@#?.#@"
@@ -11658,8 +11845,7 @@ def _pvp_post_body(path, params, ticket, timeout=12):
     req = urllib.request.Request(
         PVP_BASE + path, data=raw, headers=dict(common, Host=PVP_HOST_NAME()),
         method="POST")
-    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with op.open(req, timeout=timeout) as r:
+    with _direct_opener().open(req, timeout=timeout) as r:
         txt = r.read().decode("utf-8", "replace")
     try:
         obj = json.loads(txt)
@@ -11916,8 +12102,7 @@ def pvp_card_direct(game_role_id, server, zone="", ticket="", save_path="",
         req = urllib.request.Request(
             url, headers={"User-Agent": "okhttp/3.12.2"})
         # 裸连：CDN 的 auth_key 已在 URL 里，走系统代理反而会被拒
-        op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with op.open(req, timeout=timeout) as r:
+        with _direct_opener().open(req, timeout=timeout) as r:
             raw2 = r.read()
     except Exception as e:                       # noqa: BLE001
         out["err"] = "下载失败：%s" % str(e)[:50]
@@ -11990,14 +12175,27 @@ _unua_search_break = {"fails": 0, "until": 0.0}
 _unua_search_break_lock = threading.Lock()
 
 
+_UNUA_JAR = None
+_UNUA_OPENER = None
+
+
+def _unua_shared_opener():
+    """unua 搜索共用的 cookie jar + opener（WAF cookie 全进程保持，也只建一次）。"""
+    global _UNUA_JAR, _UNUA_OPENER
+    if _UNUA_OPENER is None:
+        _UNUA_JAR = http.cookiejar.CookieJar()
+        _UNUA_OPENER = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(_UNUA_JAR))
+    return _UNUA_OPENER
+
+
 class _UnuaSearchApi:
     """只做 home-page 搜索的最小 unua 客户端（纯标准库，自带 client-proof）。"""
 
     def __init__(self, timeout=4):
         self.timeout = timeout
-        self.jar = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self.jar))
+        self.jar = None
+        self.opener = _unua_shared_opener()
         self._proof = None
         self._warm = False
 
@@ -12378,11 +12576,11 @@ def pvp_person_role(person_id, nick="", timeout=15):
 
 
 def jx3api_search_role(name, server, token, timeout=15):
-    """JX3API 精确查（角色名 + 区服，1 次额度）：免费渠道没索引时兜底"""
+    """JX3API 精确查（角色名 + 区服，1 次额度；免费查询通道可用时走中转）：免费渠道没索引时兜底"""
     nm = str(name or "").strip()
     srv = str(server or "").strip()
     tok = str(token or "").strip()
-    if not (nm and srv and tok):
+    if not (nm and srv and (tok or BoxApi.jx3_relay_enabled())):
         return []
     try:
         d = BoxApi.jx3api_role_detail(
@@ -12464,13 +12662,14 @@ class RoleSearchWorker(QThread):
             hit = [c for c in unua if not srv or srv in (c.get("server") or "")]
             if hit:
                 return _dedup_cands(hit), ""
-        # ④ JX3API 精确查：唯一花额度的，必须带区服
-        if self.token and srv:
+        # ④ JX3API 精确查：唯一花额度的，必须带区服（免费查询通道免令牌）
+        relay = BoxApi.jx3_relay_enabled()
+        if (self.token or relay) and srv:
             api = jx3api_search_role(nm, srv, self.token)
             if api:
                 return api, ""
             return [], "JX3API 也没收录这个角色"
-        if self.token:
+        if self.token or relay:
             return [], "库里没有。补上区服再搜一次可以走 JX3API：角色名 区服"
         return [], "没搜到。补区服并填 JX3API 令牌可精确查，或改用推栏名搜索"
 
@@ -12618,8 +12817,12 @@ class CharStatusWorker(QThread):
         return ""
 
     def _official_online(self):
-        """批量查真实在线；返回 {(区服, 角色名): dict}，失败返回 None"""
-        if not (self.token and self.ticket):
+        """批量查真实在线；返回 {(区服, 角色名): dict}，失败返回 None
+
+        免费查询通道可用时不需要自带令牌 / ticket 也能走（中转 role_online）。
+        """
+        relay = BoxApi.jx3_relay_enabled()
+        if not ((self.token and self.ticket) or relay):
             return None
         q = []
         for r in self.roles:
@@ -12634,7 +12837,9 @@ class CharStatusWorker(QThread):
         except Exception as e:
             self.note.emit(str(e)[:120])
             return None
-        self.spent.emit(1)
+        # 只有真的走了直连 JX3API 才记 1 次额度；中转不花用户自己的令牌
+        if not BoxApi.relay_used():
+            self.spent.emit(1)
         out = {}
         for it in rows or []:
             if not isinstance(it, dict):
@@ -12829,7 +13034,8 @@ class CharStatusWorker(QThread):
         #    不覆盖已有值」；在线状态只在前面几步都没给时才采用。
         #    2026-12-12 付费闸门：paid=False（进页面/启动/加角色/存票据等
         #    自动路径）时整段跳过，这 1 次额度只在用户手动刷新时才花。
-        if self.paid and self.ticket and self.token:
+        if self.paid and ((self.ticket and self.token)
+                          or BoxApi.jx3_relay_enabled()):
             it = self._official_cached().get((srv, name))
             if it is not None:
                 gl = it.get("gameLogin")
@@ -12910,6 +13116,35 @@ class CharStatusWorker(QThread):
         if out:
             out["ok"] = True
         self.one.emit(jid, out)
+
+
+class RelayTongWorker(QThread):
+    """添加角色后用免费中转补一次帮会（不消耗自有 JX3API 额度）
+
+    逐个角色调中转 role_detail（只走中转、不回落直连），拿到 tongName 等
+    身份字段就回传；失败只回报原因，不重试、不弹错误（中转是第三方服务，
+    可能随时变化或失效）。
+    """
+
+    one = Signal(str, dict)        # jx3id, {"ok": bool, "detail": dict, "err": str}
+
+    def __init__(self, parent, roles):
+        super().__init__(parent)
+        self.roles = [dict(r) for r in (roles or [])]
+
+    def run(self):
+        for r in self.roles:
+            jid = str(r.get("jx3id") or "")
+            name = str(r.get("name") or "").strip()
+            srv = BoxApi.jx3api_server_hint(str(r.get("server") or ""))
+            if not (jid and name and srv):
+                self.one.emit(jid, {"ok": False, "err": "缺少角色名/区服"})
+                continue
+            try:
+                d = BoxApi.jx3api_role_detail_relay(srv, name, history=True)
+                self.one.emit(jid, {"ok": True, "detail": d or {}})
+            except Exception as e:               # noqa: BLE001
+                self.one.emit(jid, {"ok": False, "err": str(e)[:80]})
 
 
 class CharCardWorker(QThread):
@@ -14792,26 +15027,72 @@ class PdRowDelegate(QStyledItemDelegate):
         o.state = o.state & ~QStyle.State_Selected
         super().paint(p, o, idx)
 
-        # 网格线必须放在 super().paint 之后画：放在前面会被 item 自身重绘盖掉，
-        # 表现为「合并块第一格有线、同高度相邻格没线」的断线（截图反馈）。
-        # 只画「右边界 + 上边界」：下边界会和下一行的上边界重叠成双线。
-        p.save()
-        p.setPen(QPen(PD_LINE["c"], 1))
-        # 第 8 列是撑宽度的 1px 空列（没内容），右缘、上缘都不画线——
-        # 否则每行都从内容区右缘往外交出一截横线，截图看着像多余的毛刺。
-        if idx.column() >= 8:
-            p.restore()
+        # 网格线不再由每个格子各自画：Qt 对跨行合并块会把委托的绘制区域裁剪到
+        # 合并矩形，局部重绘（鼠标划过、勾选改底色、滚动）时又按脏区裁剪，
+        # 逐格画线会被裁掉或覆盖，表现为线缺失 / 时有时无。
+        # 统一交给 PdTableWidget.paintEvent 在整表画完后按几何补齐。
+
+
+class PdTableWidget(QTableWidget):
+    """挂件表：画完所有单元格后按实际几何统一补网格线。
+
+    - 横线：每一行底边全宽画满；纵向合并块（版本/秘境/首领）内部的行边界
+      在该列跳过，块与块之间、块与普通行之间照常有线。
+    - 竖线：内容列（0..7）右边界贯通全部可见行，末列 1px 撑宽列不画。
+    在同一帧里一次画完并随脏区裁剪，不会出现「划过去才冒出来」。
+    """
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        n = self.rowCount()
+        if n <= 1:
             return
-        p.drawLine(r.right(), r.top(), r.right(), r.bottom())
-        # 横线上边界每次 paint 都画：纵向合并块 Qt 只在块首行调用一次 paint，
-        # 块内部行不会调用，所以合并块内不会被横穿；单行格则每行各画一条。
-        # 首行(row 0)也画，和表头底线对齐——原来 idx.row()>0 漏掉的就是它。
-        p.drawLine(r.left(), r.top(), r.right() - 1, r.top())
-        p.restore()
+        interior = {}
+        for col, start, count in (getattr(self, "_pd_spans", None) or ()):
+            if count > 1:
+                interior.setdefault(col, set()).update(
+                    range(start, start + count - 1))
+        vp = self.viewport()
+        vh, vw = vp.height(), vp.width()
+        first = self.rowAt(0)
+        if first < 0:
+            first = 0
+        last = self.rowAt(vh - 1)
+        if last < 0:
+            last = n - 1
+        if last < first:
+            return
+        y_top = self.rowViewportPosition(first)
+        y_bot = self.rowViewportPosition(last) + self.rowHeight(last)
+        p = QPainter(vp)
+        p.setPen(QPen(PD_LINE["c"], 1))
+        # 横线：逐行底边，按列分段，合并块内部对应的列跳过
+        for r in range(first, last + 1):
+            y = self.rowViewportPosition(r) + self.rowHeight(r) - 1
+            if not (0 <= y < vh):
+                continue
+            for c in range(8):
+                x0 = self.columnViewportPosition(c)
+                if x0 >= vw:
+                    break
+                skip = interior.get(c)
+                if skip and r in skip:
+                    continue
+                x1 = min(vw, x0 + self.columnWidth(c)) - 1
+                if x1 >= x0:
+                    p.drawLine(x0, y, x1, y)
+        # 竖线：内容列右边界
+        y0 = max(0, y_top)
+        y1 = min(vh - 1, y_bot - 1)
+        for c in range(8):
+            x = self.columnViewportPosition(c) + self.columnWidth(c) - 1
+            if 0 <= x < vw:
+                p.drawLine(x, y0, x, y1)
+        p.end()
 
 
 class PdHeaderView(QHeaderView):
-    """挂件表表头：竖线按列边界自绘，和 PdRowDelegate 的数据行线严格同位。"""
+    """挂件表表头：竖线按列边界自绘，和 PdTableWidget 的数据行线严格同位。"""
 
     def __init__(self, parent=None):
         super().__init__(Qt.Horizontal, parent)
@@ -15293,24 +15574,38 @@ def _pd_icon_pm(name):
         return _PD_ICON_CACHE[key]
     pm = None
     # 原名查不到时用去掉括号备注的名字再试（映射表两种键都可能存在）
+    norm = _pd_norm_name(key)
     ic = (pendant_icons.ICONS.get(key)
-          or pendant_icons.ICONS.get(_pd_norm_name(key)) or 0)
+          or pendant_icons.ICONS.get(norm) or 0)
     path = _pd_icon_file(ic) if ic else None
     if path:
         src = QPixmap(path)
         if not src.isNull():
             s = _PD_ICON_SIZE
             small = src.scaled(s, s, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            pm = QPixmap(small.size())
+            # 2026-12-15：给图标画魔盒那种品质色外框（1白2绿3蓝4紫5橙），
+            # 只描有品质数据的；改款名/去括号备注名都试一遍。
+            q = (pendant_quality.QUALITY.get(key)
+                 or pendant_quality.QUALITY.get(norm) or 0)
+            qcol = BOX_QCOL.get(q)
+            pad = 2 if qcol else 0
+            pm = QPixmap(small.width() + pad * 2, small.height() + pad * 2)
             pm.fill(Qt.transparent)
             p = QPainter(pm)
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            # 外框：整块圆角底色 + 品质色描边，跟魔盒列表的小格子一个做法
+            if qcol:
+                frame = QRectF(0.8, 0.8, pm.width() - 1.6, pm.height() - 1.6)
+                p.setPen(QPen(QColor(qcol), 2.0))
+                p.setBrush(QColor(qcol).lighter(650))
+                p.drawRoundedRect(frame, 4.5, 4.5)
             clip = QPainterPath()
-            clip.addRoundedRect(0.0, 0.0, float(small.width()),
-                                float(small.height()), 4.0, 4.0)
+            clip.addRoundedRect(float(pad), float(pad),
+                                float(small.width()), float(small.height()),
+                                3.5, 3.5)
             p.setClipPath(clip)
-            p.drawPixmap(0, 0, small)
+            p.drawPixmap(pad, pad, small)
             p.end()
     if pm is None:
         pm = _pd_icon_ph()
@@ -15319,19 +15614,56 @@ def _pd_icon_pm(name):
 
 
 # ── 魔盒物品详情弹窗（挂件表里点物品查看） ─────────────────────────────────
-# 2026-12-14 重做（用户：「图标和详情不对」「这个还点不开」「直接原封不动把
-# 魔盒这个搬过来」）。两处根因：
-#   1) 名字带难度备注（「熙熙（仅10人）」）照原样拿去查魔盒，一条都查不到，
-#      点了没反应；现在先 `_pd_norm_name` 剥掉尾部括号再查。
-#   2) 原来只用精确名/IconID 定到 id，再拿 `item_merged/name` 的 Desc——那个
-#      接口的 Desc 是 null，「使用：/星级：」这些行全丢了。改成先定 id，
-#      再用 `/item/<id>` 取**完整字段**（Desc 多行、MaxExistAmount=唯一、
-#      TypeLabel、Requires、MaxStrengthLevel 都在），逐项照魔盒页渲染。
+# 2026-12-14 v1.14 重做（用户：「像这种家具你很多弹不出」「有好几种同名的你也弹
+# 不出」「和网页这个不像」「能不能直接把网页的代码扒过来」）。三个根因：
+#   1) 查详情的候选一律要求 Source == "trinket"，家具（homeland）、坐骑、马具、
+#      宠物全被挡掉——点家具只会闪一句「魔盒没查到」，实际是条件写死了。
+#   2) 只认名字完全相等：「赤珠飞电」在魔盒里是 6 条改款（·疾风/·比翼/…），
+#      「焰」「绝」这种单字名在名字接口里一条都不回（接口只给 10 条近似项）。
+#      现在先用参考站 jx3-lootbook 的合表 ID（box_ids.py）直查，再补名字接口
+#      里的同名/基名·改款一族，弹窗里给一排改款按钮随时切换。
+#   3) 字段和配色都是自己凑的：没有图标/大图，家具的装修评分、摆放上限、宅邸
+#      等级全缺，名字颜色也不是游戏里那套。现在整页照魔盒/游戏物品页排版——
+#      深青底 #2B3D3D、品质色名字、黄色品质等级与描述、绿色属性与箭头、橙色
+#      「获取途径」，外加 item/<id> 的完整字段（ImageUrl、attributes、
+#      furniture_attributes、Requires、GetSource）。
 _BOX_ITEM_API = "https://node.jx3box.com/item_merged/name/{name}"
 _BOX_ITEM_ONE = "https://node.jx3box.com/item/{sid}?client=std"
 _BOX_SEARCH_API = "https://node.jx3box.com/item/search"
 _BOX_POST_API = "https://cms.jx3box.com/api/cms/wiki/post/type/item/source/{sid}"
+_BOX_ICON_API = "https://icon.jx3box.com/icon/{icon}.png"
 _BOX_DETAIL_CACHE = {}
+_BOX_ID_CACHE = {}
+
+# 物品页配色（2026-12-14 从用户给的魔盒物品页截图逐像素取样，不做主观调整）
+BOX_QCOL = {1: "#FFFFFF", 2: "#00C848", 3: "#3BB8FF", 4: "#DB31DE", 5: "#FFA500"}
+BOX_BG, BOX_BD = "#2B3D3D", "#4C6660"      # 深青底 + 稍亮的描边
+BOX_FG = "#FAFBFC"                          # 正文白
+BOX_YEL, BOX_GRN, BOX_ORG = "#FFFF00", "#00C848", "#FFA500"
+BOX_MUT = "#9FB0AC"                         # 攻略补充文字（灰）
+
+
+_DIRECT_OPENER = None
+
+
+def _direct_opener():
+    """全局复用「不走系统代理」的 urllib opener（惰性建一次）。
+
+    urllib.request.build_opener 每次都新建 SSLContext → 枚举一遍 Windows 根证书
+    库（数百张），同时 OpenerDirector ↔ Handler 互相引用形成循环垃圾，只能等
+    自动 GC 来收（crash.log 里主线程就停在 Garbage-collecting / ssl._load_windows
+    _store_certs）。直连请求全部共用这一个实例：证书只枚举一次，也不再每请求造环。
+    """
+    global _DIRECT_OPENER
+    if _DIRECT_OPENER is None:
+        _DIRECT_OPENER = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}))
+    return _DIRECT_OPENER
+
+
+def _box_http_opener():
+    """魔盒 / 推栏 / 名片图等直连请求共用同一个 opener。"""
+    return _direct_opener()
 
 
 def _box_http_json(url, tries=2, timeout=8):
@@ -15341,10 +15673,9 @@ def _box_http_json(url, tries=2, timeout=8):
     「点了没反应」。重试一次能把偶发抖动吃掉。
     """
     import time as _t
-    import urllib.request
     for i in range(tries):
         try:
-            op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            op = _box_http_opener()
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with op.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8", "replace"))
@@ -15361,49 +15692,63 @@ def _box_text(raw):
     parts = re.findall(r'text="((?:[^"\\]|\\.)*)"', s)
     txt = "\n".join(parts) if parts else s
     txt = txt.replace("\\n", "\n").replace("<br>", "\n").replace("<br/>", "\n")
+    # 游戏文本里常残留换行转义的半截反斜线（如「可获得 焚金阙\\」），
+    # 魔盒页不显示这些反斜线，这里一并清掉
+    txt = re.sub(r"\\+", "", txt)
     txt = re.sub(r"<[^>]+>", "", txt)
     # 去掉每行首尾空白，空行压缩掉（魔盒页里也不留空行）
     return "\n".join(x.strip() for x in txt.splitlines() if x.strip())
 
 
-def _box_candidates(key, raw=""):
-    """收集魔盒里所有「名字正好是 key」的挂件条目。
+def _box_same_family(nm, key):
+    """名字是否属于 key 这一族：完全相等，或「基名·改款」。
 
-    先走名字近似接口（一次请求，通常就含同名各品质版本）；那里没有精确项
-    再按「挂件」来源翻页搜——查「悦」时不过滤有 193 条近似项、它本身在很
-    后面，加上 Source=trinket 后只剩 29 条，几页就到。
+    魔盒里「赤珠飞电」这一匹坐骑拆成 ·疾风/·比翼/·逐浪/·燎原/·惊雷/·碎岩 六条，
+    「翻羽抹云驹」「踏炎乌骓」同样是六条改款；只认完全相等就一条都取不到。
+    """
+    nm = str(nm or "").strip()
+    key = str(key or "").strip()
+    if not nm or not key:
+        return False
+    if nm == key:
+        return True
+    for sep in ("·", "・", "•", "‧"):
+        if nm.startswith(key + sep) and len(nm) > len(key) + 1:
+            return True
+    return False
+
+
+def _box_merged_list(key):
+    """名字接口一次请求：同名 + 「基名·改款」一族（只有概要，Desc 是 null）"""
+    import urllib.parse
+    d = _box_http_json(_BOX_ITEM_API.format(name=urllib.parse.quote(key)),
+                       tries=1, timeout=7)
+    return [x for x in ((d or {}).get("list") or []) if isinstance(x, dict)]
+
+
+def _box_search_exact(key):
+    """最后的兜底：翻「挂件/物品」搜索页，只要名字完全相等的。
+
+    2026-12-14 去掉了原来的 Source=trinket 过滤——家具、坐骑也得能查到；
+    「宁可不显示，也不能张冠李戴」这条不变：只收完全同名。
     """
     import urllib.parse
     out = []
-    d = _box_http_json(_BOX_ITEM_API.format(name=urllib.parse.quote(key)),
-                       tries=1, timeout=7)
-    for x in ((d or {}).get("list") or []):
-        if (str(x.get("Name") or "").strip() == key
-                and str(x.get("Source") or "") == "trinket"):
-            out.append(x)
-    if out:
-        return out
-    ic = (pendant_icons.ICONS.get(raw) or pendant_icons.ICONS.get(key) or 0)
-    for pg in range(1, 10):
-        q = urllib.parse.urlencode({"keyword": key, "client": "std",
-                                    "Source": "trinket", "page": pg})
+    for pg in range(1, 5):
+        q = urllib.parse.urlencode({"keyword": key, "client": "std", "page": pg})
         d2 = _box_http_json(_BOX_SEARCH_API + "?" + q, tries=1, timeout=6)
         dd = (d2 or {}).get("data") or {}
         rows = dd.get("data") or []
         for it in rows:
             if str(it.get("Name") or "").strip() == key:
                 out.append(it)
-        # 命中且已经拿到映射里那件，就不用再往后翻了
-        if out and (not ic or any(str(x.get("IconID") or "") == str(ic)
-                                  for x in out)):
-            break
-        if not rows or pg * 10 >= (dd.get("total") or 0):
+        if out or not rows or pg * 10 >= (dd.get("total") or 0):
             break
     return out
 
 
 def _box_pick(cands, raw="", key=""):
-    """同名多条时挑一件：优先映射表里那件的图标，其次品质/品质等级最高的。
+    """一族多条时挑一件：优先映射表里那件的图标，其次同名、品质/等级最高的。
 
     木鱼在魔盒有两条（普通 8_363 品质3、英雄 8_110 品质4），原表两行都掉它；
     详情该显示高的那版，否则「获取途径」会写成低难度，看着就是错的。
@@ -15415,6 +15760,7 @@ def _box_pick(cands, raw="", key=""):
         return None
 
     def _rank(x):
+        exact = 1 if str(x.get("Name") or "").strip() == key else 0
         q = lv = 0
         try:
             q = int(x.get("Quality") or 0)
@@ -15424,57 +15770,84 @@ def _box_pick(cands, raw="", key=""):
             lv = int(x.get("Level") or 0)
         except Exception:
             pass
-        return (q, lv)
+        # 完全同名的优先（改款只在「干完同名的」之后才考虑），再比品质/等级
+        return (exact, q, lv)
 
     return max(pool, key=_rank)
 
 
-def _box_item_detail(name):
-    """挂件名 → 魔盒详情 dict（字段照 item/<id> 完整数据）；查不到返回 None"""
-    import html as _html
-    raw = str(name or "").strip()
-    key = _pd_norm_name(raw)          # 「熙熙（仅10人）」→「熙熙」
-    if not key:
-        return None
-    if key in _BOX_DETAIL_CACHE:
-        return _BOX_DETAIL_CACHE[key]
-    # 只认名字完全一致的那件；模糊/近似一律不要——宁可查不到也不能张冠李戴
-    hit = _box_pick(_box_candidates(key, raw), raw, key)
-    if not hit:
-        _BOX_DETAIL_CACHE[key] = None
-        return None
-    sid = str(hit.get("id") or "")
-    # 关键：item_merged 只给概要（Desc 为 null），完整字段要再取 /item/<id>
-    item = hit
-    if sid:
-        one = _box_http_json(_BOX_ITEM_ONE.format(sid=sid))
-        full = ((one or {}).get("data") or {}).get("item") or {}
-        if full:
-            item = dict(hit, **full)
-    post = None
-    if sid:
-        pd = _box_http_json(_BOX_POST_API.format(sid=sid))
-        post = ((pd or {}).get("data") or {}).get("post")
-    desc = _box_text(item.get("Desc"))
-    tip = _html.unescape(re.sub(r"<[^>]+>", "\n", str((post or {}).get("content") or "")))
-    tip = "\n".join(x.strip() for x in tip.splitlines() if x.strip())
+def _box_attr_html(raw):
+    """属性行自带内联样式：rgb() 转 #hex、<div> 转换行，交给 QTextBrowser 渲染
 
-    # 需求行：Requires 形如 {"5": "需要等级1", "100": ""}，只留非空
+    坐骑/马具的 attributes 里既有「移动速度提高115%」这种纯文字，也有
+    「<span style='color:rgb(0,200,72)'>速度·劲足7级</span><div>饱食度大于86%…」这种
+    带色的行——魔盒页原样显示，这边也原样搬，只做 Qt 不认的写法转换。
+    """
+    s = str(raw or "")
+    s = re.sub(r"color:\s*rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
+               lambda m: "color:#%02X%02X%02X" % (int(m.group(1)),
+                                                  int(m.group(2)),
+                                                  int(m.group(3))), s)
+    s = re.sub(r"<div[^>]*>", "<br>", s).replace("</div>", "")
+    s = re.sub(r"font-size\s*:\s*[^;\"']+;?", "", s)
+    return s.strip()
+
+
+def _box_build_detail(item, sid, key):
+    """/item/<id> 的完整字段 → 弹窗要用的 dict（缺的字段留空，不编造）"""
+    import html as _html
+    desc = _box_text(item.get("Desc"))
+    # 需求行：Requires 形如 {"5": "需要等级1", "101": "需求宅邸等级：1"}；
+    # 空串和「需要等级0」（家具/坐骑都带这一条）不显示
     reqs = []
     rq = item.get("Requires")
     if isinstance(rq, dict):
-        reqs = [str(v).strip() for _k, v in sorted(rq.items())
-                if str(v or "").strip()]
-    if not reqs and item.get("RequireLevel") is not None:
-        reqs = [f"需要等级{item.get('RequireLevel')}"]
+        def _ord(kv):
+            try:
+                return int(str(kv[0]))
+            except Exception:
+                return 999
+        for _k, v in sorted(rq.items(), key=_ord):
+            t = str(v or "").strip()
+            if not t or re.search(r"需要等级\s*0\s*$", t):
+                continue
+            reqs.append(t)
+    if not reqs and item.get("RequireLevel"):
+        reqs = ["需要等级%s" % item.get("RequireLevel")]
 
-    can_trade = item.get("CanTrade")
+    # 绑定：BindType 2/3 或明确 CanTrade=false 才写「不可交易」
     bind = ""
-    if can_trade is False or (can_trade is None
-                              and item.get("BindType") in (2, 3)):
+    try:
+        bt = int(item.get("BindType") or 0)
+    except Exception:
+        bt = 0
+    if bt in (2, 3) or item.get("CanTrade") is False:
         bind = "不可交易"
-    detail = {
+
+    # 获取途径：children 可能是字符串，也可能是 {"id","app","label"}（如声望「百蛊殿」）
+    src = []
+    for g in (item.get("GetSource") or []):
+        if not isinstance(g, dict):
+            continue
+        kids = []
+        for ch in (g.get("children") or []):
+            if isinstance(ch, dict):
+                t = str(ch.get("label") or "").strip()
+            else:
+                t = str(ch or "").strip()
+            if t:
+                kids.append(t)
+        src.append({"label": str(g.get("label") or "").strip(), "children": kids})
+
+    # 说明：魔盒物品页里还有一段「玩家投稿攻略」，但那是社区内容、不是物品属性，
+    # 详情卡只照属性栏排版，这段不再抓也不再显示（少一次请求，也免得让人当成官方数据）
+    tip = ""
+
+    furn = item.get("furniture_attributes")
+    furn = furn if isinstance(furn, dict) else {}
+    return {
         "id": sid,
+        "key": key,
         "name": item.get("Name") or key,
         # Quality：1白 2绿 3蓝 4紫 5橙，决定名字颜色
         "quality": item.get("Quality"),
@@ -15486,40 +15859,221 @@ def _box_item_detail(name):
         "type": item.get("TypeLabel") or "",
         "reqs": reqs,
         "desc": desc,
-        "source": item.get("GetSource") or [],
+        "source": src,
         "tip": tip,
         # 游戏内详情里的「精炼等级：0 / N」，N 就是魔盒的 MaxStrengthLevel
         "refine_max": item.get("MaxStrengthLevel"),
+        # 坐骑/马具的属性行（带内联颜色，已转成 Qt 认的写法）
+        "attrs": [_box_attr_html(a.get("label")) for a in (item.get("attributes") or [])
+                  if isinstance(a, dict) and a.get("label")],
+        # 家具：limit=摆放上限、record=装修评分
+        "furn": furn,
+        "img": str(item.get("ImageUrl") or "").strip(),
+        "icon": item.get("IconID"),
+        "alts": [],
     }
-    _BOX_DETAIL_CACHE[key] = detail
-    return detail
+
+
+def _box_fetch_item(sid):
+    one = _box_http_json(_BOX_ITEM_ONE.format(sid=sid), tries=1, timeout=7)
+    return ((one or {}).get("data") or {}).get("item") or {}
+
+
+def _box_item_detail(name):
+    """物品名 → 详情 dict（名字一族 + 合表 ID 直查）；查不到返回 None"""
+    raw = str(name or "").strip()
+    key = _pd_norm_name(raw)          # 「熙熙（仅10人）」→「熙熙」
+    if not key:
+        return None
+    if key in _BOX_DETAIL_CACHE:
+        return _BOX_DETAIL_CACHE[key]
+    tag = "n:" + key
+    if _box_store_age(tag) < 14 * 86400:
+        d = _box_store_get(tag)
+        if d:
+            _BOX_DETAIL_CACHE[key] = d
+            return d
+
+    # 1) 名字接口：同名的 + 「基名·改款」一族（改款按钮就靠这份清单）
+    cands = [x for x in _box_merged_list(key) if _box_same_family(x.get("Name"), key)]
+    # 2) 合表 ID：参考站权威数据里的 mergedId，单字名（焰/绝）在名字接口里查不到，
+    #    家具（homeland 来源）名字接口能回但只有一条，这里都能兜住
+    have = {str(x.get("id") or "") for x in cands}
+    for sid in (box_ids.IDS.get(key) or []):
+        if sid not in have:
+            cands.append({"id": sid, "Name": key})
+    # 3) 兜底：搜索页里完全同名的那条
+    if not cands:
+        cands = _box_search_exact(key)
+    if not cands:
+        # 名字查不到时退回旧缓存（魔盒改名/接口抖动都还有得看）
+        d = _box_store_get(tag)
+        _BOX_DETAIL_CACHE[key] = d
+        return d
+
+    pick = _box_pick(cands, raw, key) or {}
+    sid = str(pick.get("id") or "")
+    item = _box_fetch_item(sid) if sid else {}
+    if not item:
+        # 完整接口没通时退回概要，至少别让弹窗空着（概要没 Desc/属性）
+        item = pick
+    d = _box_build_detail(item, sid, key)
+
+    # 改款清单：只要同一部位类别的（「踏炎乌骓·祈愿」是别的来源的同名杂项，
+    # 混进坐骑的改款条里只会让人点错），同名重复的留一条。
+    alts, seen = [], set()
+    keep_type = str(d.get("type") or "").strip()
+    for x in cands:
+        xid = str(x.get("id") or "")
+        nm = str(x.get("Name") or "").strip()
+        if not xid or xid == sid or not nm or nm in seen:
+            continue
+        xt = str(x.get("TypeLabel") or "").strip()
+        if keep_type and xt and xt != keep_type:
+            continue
+        seen.add(nm)
+        alts.append({"id": xid, "name": nm, "quality": x.get("Quality")})
+    d["alts"] = alts
+    _BOX_DETAIL_CACHE[key] = d
+    _box_store_put(tag, d)
+    return d
+
+
+def _box_detail_by_id(sid, key=""):
+    """按合表 ID 取详情（弹窗里点改款按钮切换用）"""
+    sid = str(sid or "")
+    if not sid:
+        return None
+    if sid in _BOX_ID_CACHE:
+        return _BOX_ID_CACHE[sid]
+    tag = "i:" + sid
+    if _box_store_age(tag) < 14 * 86400:
+        d = _box_store_get(tag)
+        if d:
+            _BOX_ID_CACHE[sid] = d
+            return d
+    item = _box_fetch_item(sid)
+    if not item:
+        return None
+    d = _box_build_detail(item, sid, key or str(item.get("Name") or ""))
+    _BOX_ID_CACHE[sid] = d
+    _box_store_put(tag, d)
+    return d
+
+
+def _box_detail_store_path():
+    return BoxApi.data_dir() / "box_item_detail.json"
+
+
+_BOX_STORE = None
+
+
+def _box_detail_store():
+    """详情落盘缓存（点同一件不再等网络；断网时还能看上次的内容）
+
+    只缓存成功的详情。魔盒字段随资料片变，超过 14 天就当过期重新拉；
+    拉失败时仍退回旧缓存——有旧数据总比弹不出来强。
+    """
+    global _BOX_STORE
+    if _BOX_STORE is None:
+        try:
+            obj = json.loads(_box_detail_store_path().read_text(encoding="utf-8"))
+            _BOX_STORE = obj if isinstance(obj, dict) else {}
+        except Exception:
+            _BOX_STORE = {}
+    return _BOX_STORE
+
+
+def _box_store_get(tag):
+    ent = _box_detail_store().get(tag)
+    if not isinstance(ent, dict):
+        return None
+    d = ent.get("d")
+    return d if isinstance(d, dict) else None
+
+
+def _box_store_age(tag):
+    ent = _box_detail_store().get(tag)
+    try:
+        return time.time() - float((ent or {}).get("at") or 0)
+    except Exception:
+        return 1e9
+
+
+def _box_store_put(tag, d):
+    store = _box_detail_store()
+    store[tag] = {"at": time.time(), "d": d}
+    try:
+        p = _box_detail_store_path()
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+        os.replace(str(tmp), str(p))
+    except Exception:
+        pass
+
+
+def _box_img_dir():
+    d = BoxApi.data_dir() / "box_img"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def _box_img_file(url):
+    """图标/家具大图落到本地缓存，返回本地路径；失败返回 ""（下次再试）
+
+    缓存住的原因：家具大图 100KB 上下、图标 4KB，翻来覆去点同一件不该每次都等
+    网络；断网时也还能看到上次的图。
+    """
+    url = str(url or "").strip()
+    if not url.lower().startswith("http"):
+        return ""
+    ext = os.path.splitext(url.split("?")[0])[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+        ext = ".png"
+    f = _box_img_dir() / (hashlib.md5(url.encode("utf-8")).hexdigest() + ext)
+    try:
+        if f.is_file() and f.stat().st_size > 0:
+            return str(f)
+    except OSError:
+        pass
+    try:
+        op = _box_http_opener()
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with op.open(req, timeout=6) as r:
+            data = r.read()
+        if data:
+            f.write_bytes(data)
+            return str(f)
+    except Exception:
+        pass
+    return ""
 
 
 class BoxItemDialog(QDialog):
-    """点挂件弹出：内容照魔盒物品页原样搬，外壳跟软件其它弹窗一个观感。
+    """点物品弹出：内容照魔盒物品页排版，外壳跟软件其它弹窗一个做法。
 
-    2026-12-14 重做。原来那版是带系统标题栏的 QDialog + 深绿底褐字，跟软件
-    水墨/暗色界面完全两个东西（用户：「和咱们其他页面弹窗你觉得风格一致么」
-    「弹窗就直接原封不动把魔盒这个搬过来」）。现在：无边框圆角卡片（自绘，
-    可拖动、Esc/✕ 关闭），里面的字段、顺序、配色照魔盒物品页——名称按品质
-    着色、不可交易/唯一/类型/需要等级浅色、使用·描述黄色、获取途径橙标题+
-    绿箭头。字段全部来自魔盒接口，接口没有的一律不显示，不编造。
+    2026-12-14 v1.14 重做。上一版字段是自己拼的，颜色也没对上（用户：「和网页
+    这个不像」）。这一版整页照魔盒/游戏物品页：
+      名称按品质着色 → 不可交易/唯一/类型/需求 → 家具的装修评分 →
+      居中图标或家具大图 → 品质等级 → 描述（黄）→ 属性（绿/内联色）→
+      精炼等级 → 获取途径（橙标题 + 黄分组 + 绿箭头）→ 摆放上限 → 攻略补充。
+    同名多改款（赤珠飞电·疾风…）在标题下给一排按钮，点了原地换内容。
     """
 
-    # 剑三品质色：1白 2绿 3蓝 4紫 5橙
-    _QCOL = {1: "#FFFFFF", 2: "#6BE06B", 3: "#6FB3FF",
-             4: "#C77DFF", 5: "#FFA033"}
-    _BG, _BD = "#1D2023", "#3D444B"
-    _FG, _YEL = "#D7DCE0", "#F0D264"
-    _ORG, _GRN, _LNK, _MUT = "#F0A23C", "#7FD07A", "#61A8F0", "#B9C2C9"
-    _PAD = 9                     # 给自绘阴影留的边
+    _PAD = 7                     # 给自绘阴影留的边（2026-12-15 整体收紧）
+    _W = 400                     # 卡片宽度（照魔盒物品页的紧凑窄条）
 
     def __init__(self, d, parent=None):
         super().__init__(parent)
         self._d = d or {}
         self._drag = None
-        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint
-                            | Qt.WindowStaysOnTopHint)
+        # 2026-12-15：去掉 WindowStaysOnTopHint —— 挂件页弹窗是模态 Dialog，
+        # 带 parent 本来就在主窗口之上；加置顶后软件切到后台/被别的窗口盖住，
+        # 它仍孤零零钉在最顶层（用户截图反馈）。去掉后随主窗口一起退后。
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setModal(True)
         self.setWindowTitle("物品详情")
@@ -15530,188 +16084,277 @@ class BoxItemDialog(QDialog):
         outer.setContentsMargins(pw, pw, pw, pw)
         outer.setSpacing(0)
         wrap = QVBoxLayout()
-        wrap.setContentsMargins(18, 12, 18, 12)
-        wrap.setSpacing(6)
+        wrap.setContentsMargins(10, 7, 10, 7)
+        wrap.setSpacing(4)
         outer.addLayout(wrap)
 
-        # ── 顶行：名称（品质色）+ 精炼等级 + 关闭 ──────────────────────
-        # 2026-12-14：原来关闭用 U+2715「✕」，本机字库缺字 → 画成空白，
-        # 用户根本看不到关闭键（反馈「关不了」）。改用 U+00D7「×」并做成
-        # 有底的圆角小按钮，hover 变红；另外整卡排成一列时，内容一长就会被
-        # Qt 压到屏高、头尾一起被裁，所以头尾改成固定、中间独立滚动。
+        # ── 顶行：名称（品质色）+ 关闭 ────────────────────────────────
+        # 关闭用 U+00D7「×」：本机字库没有 U+2715「✕」，会画成空白（用户
+        # 反馈过「关不了」）。
         head = QHBoxLayout()
-        head.setSpacing(10)
+        head.setSpacing(8)
         head.setContentsMargins(0, 0, 0, 0)
-        q = self._d.get("quality")
-        try:
-            q = int(q)
-        except Exception:
-            q = 0
-        nm = QLabel(html.escape(str(self._d.get("name") or "")))
-        nm.setStyleSheet("color:%s;font-size:16px;font-weight:bold;" %
-                         self._QCOL.get(q, "#FFFFFF"))
-        head.addWidget(nm)
-        head.addStretch(1)
-        rm = self._d.get("refine_max")
-        if rm:
-            rf = QLabel("精炼等级： 0 / %s" % rm)
-            rf.setStyleSheet("color:%s;font-size:13px;" % self._GRN)
-            head.addWidget(rf)
-        head.addSpacing(4)
-        cb = QPushButton("\u00d7")
-        cb.setFixedSize(24, 24)
-        cb.setCursor(Qt.PointingHandCursor)
-        cb.setToolTip("关闭（Esc）")
-        cb.setStyleSheet(
-            "QPushButton{background:#2B3136;border:1px solid #414950;"
-            "border-radius:6px;color:#D5DDE3;font-size:17px;"
-            "font-weight:bold;padding:0 0 2px 0;}"
-            "QPushButton:hover{background:#48262A;border-color:#8C4E4E;"
-            "color:#FF9E9E;}"
-            "QPushButton:pressed{background:#3A1F22;}")
-        cb.clicked.connect(self.reject)
-        head.addWidget(cb)
+        self.lb_name = QLabel()
+        self.lb_name.setTextFormat(Qt.RichText)
+        head.addWidget(self.lb_name, 1)
+        self._btn_close = _make_dialog_close_btn(self.reject, "关闭（Esc）")
+        head.addWidget(self._btn_close, 0, Qt.AlignTop)
         wrap.addLayout(head)
 
-        # ── 中间：内容区。长了在卡片内滚动，不再被压扁裁切 ─────────────
-        body = QScrollArea(self)
-        body.setWidgetResizable(True)
-        body.setFrameShape(QFrame.NoFrame)
-        body.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        body.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        body.setStyleSheet(
-            "QScrollArea{background:transparent;border:0;}"
+        # 改款按钮行已按用户要求整个删除（2026-12-15）；同名一族不再提供
+        # 卡内切换，仍可从详情查询里选中其中一件。
+
+        # ── 正文：一个富文本控件整页排（照网页那套行内样式） ──────────
+        self.body = QTextBrowser(self)
+        self.body.setFrameShape(QFrame.NoFrame)
+        self.body.setOpenExternalLinks(False)
+        self.body.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.body.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.body.setStyleSheet(
+            "QTextBrowser{background:transparent;border:0;"
+            "selection-background-color:#4A6A64;}"
             "QScrollBar:vertical{background:transparent;width:8px;margin:0;}"
-            "QScrollBar::handle:vertical{background:#49525A;border-radius:4px;"
+            "QScrollBar::handle:vertical{background:#4E6B66;border-radius:4px;"
             "min-height:26px;}"
-            "QScrollBar::handle:vertical:hover{background:#5C676F;}"
+            "QScrollBar::handle:vertical:hover{background:#628C85;}"
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;"
             "border:0;background:transparent;}"
             "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{"
             "background:transparent;}")
-        body.viewport().setStyleSheet("background:transparent;")
-        inner = QWidget()
-        inner.setStyleSheet("background:transparent;")
-        v = QVBoxLayout(inner)
-        v.setContentsMargins(0, 2, 4, 2)
-        v.setSpacing(3)
+        self.body.viewport().setStyleSheet("background:transparent;")
+        self.body.viewport().setAutoFillBackground(False)
+        # 行距/字号：Qt 富文本不支持 line-height，行高跟着默认字体走。不钉死这里
+        # 会继承软件主窗体的大字号，每一行都拖出十几像素的缝（第一版截图就是）。
+        _bdoc = self.body.document()
+        _bdoc.setDocumentMargin(0)
+        _bf = QFont("Microsoft YaHei UI")
+        _bf.setPixelSize(12)
+        _bdoc.setDefaultFont(_bf)
+        wrap.addWidget(self.body, 1)
 
-        # 绑定 / 唯一 / 类型 / 需要等级：浅色，一行一条
-        for line in self._fact_lines():
-            lb = QLabel(line)
-            lb.setStyleSheet("color:%s;font-size:13px;" % self._FG)
-            v.addWidget(lb)
-
-        # 「使用：… / 星级：… / 描述」都在 Desc 里，整段黄色（魔盒页就是这么显示）
-        if self._d.get("desc"):
-            dl = QLabel(html.escape(str(self._d["desc"])).replace("\n", "<br/>"))
-            dl.setWordWrap(True)
-            dl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            dl.setStyleSheet("color:%s;font-size:13px;" % self._YEL)
-            v.addWidget(dl)
-
-        if self._d.get("quality_level"):
-            ql = QLabel("品质等级%s" % self._d["quality_level"])
-            ql.setStyleSheet("color:%s;font-size:13px;" % self._YEL)
-            v.addWidget(ql)
-
-        src = self._d.get("source") or []
-        if src:
-            v.addSpacing(8)
-            st = QLabel("获取途径：")
-            st.setStyleSheet("color:%s;font-size:13px;font-weight:bold;" % self._ORG)
-            v.addWidget(st)
-            for g in src:
-                gl = QLabel(html.escape(str(g.get("label") or "")))
-                gl.setStyleSheet("color:%s;font-size:13px;padding-left:14px;"
-                                 % self._YEL)
-                v.addWidget(gl)
-                for ch in (g.get("children") or []):
-                    cl = QLabel("\u2192" + html.escape(str(ch)))
-                    cl.setWordWrap(True)
-                    cl.setStyleSheet("color:%s;font-size:13px;padding-left:14px;"
-                                     % self._GRN)
-                    v.addWidget(cl)
-
-        if self._d.get("tip"):
-            v.addSpacing(6)
-            tl = QLabel(html.escape(str(self._d["tip"])).replace("\n", "<br/>"))
-            tl.setWordWrap(True)
-            tl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            tl.setStyleSheet("color:%s;font-size:12px;" % self._MUT)
-            v.addWidget(tl)
-
-        v.addStretch(1)
-        body.setWidget(inner)
-        wrap.addWidget(body, 1)
-
-        # ── 底行：魔盒按钮 + 关闭按钮（链接改成真按钮，一眼能看出可点）──
+        # ── 底行：查改款/魔盒按钮 + 关闭 ──────────────────────────────
         foot = QHBoxLayout()
         foot.setSpacing(8)
-        sid = str(self._d.get("id") or "")
-        if sid:
-            url = "https://www.jx3box.com/item/view/%s" % sid
-            lb = QPushButton("在魔盒查看")
-            lb.setFixedHeight(28)
-            lb.setCursor(Qt.PointingHandCursor)
-            lb.setToolTip(url + "\n点击用浏览器打开")
-            lb.setStyleSheet(
-                "QPushButton{background:#22282D;border:1px solid #3C4753;"
-                "border-radius:6px;color:%s;font-size:13px;padding:0 14px;}"
-                "QPushButton:hover{background:#25313B;border-color:#50708F;"
-                "color:#8FC4FF;}"
-                "QPushButton:pressed{background:#1D252B;}" % self._LNK)
-            lb.clicked.connect(
-                lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
-            foot.addWidget(lb)
+        self.btn_box = QPushButton("在魔盒查看")
+        self.btn_box.setFixedHeight(23)
+        self.btn_box.setCursor(Qt.PointingHandCursor)
+        self.btn_box.setStyleSheet(
+            "QPushButton{background:rgba(255,255,255,0.07);border:1px solid "
+            "rgba(255,255,255,0.16);border-radius:5px;color:#9FD3FF;"
+            "font-size:12px;padding:0 12px;}"
+            "QPushButton:hover{background:rgba(90,160,220,0.22);"
+            "border-color:#5A90C8;color:#CFE8FF;}")
+        self.btn_box.clicked.connect(self._open_web)
+        foot.addWidget(self.btn_box)
         foot.addStretch(1)
-        ok = QPushButton("关闭")
-        ok.setFixedSize(78, 28)
-        ok.setCursor(Qt.PointingHandCursor)
-        ok.setDefault(True)              # 回车也能关
-        ok.setStyleSheet(
-            "QPushButton{background:#2E3438;border:1px solid #4A5259;"
-            "border-radius:6px;color:#E6EBEF;font-size:13px;}"
-            "QPushButton:hover{background:#3A4248;border-color:#5E6870;}"
-            "QPushButton:pressed{background:#262B2F;}")
-        ok.clicked.connect(self.reject)
-        foot.addWidget(ok)
         wrap.addLayout(foot)
 
-        # 尺寸：按内容算高度，超过屏幕可视区就封顶（多出来的交给滚动区滚）
         scr = (parent.screen() if parent is not None else None) \
             or QGuiApplication.primaryScreen()
-        area = (scr.availableGeometry() if scr is not None
-                else QRect(0, 0, 1920, 1080))
-        self.setFixedWidth(max(520, min(620, self.sizeHint().width())))
-        outer.activate()
-        # 高度按内容真实需求算：QScrollArea 自己的 sizeHint 有上限，内容再长也只
-        # 报到几百像素，卡片会莫名留在半高。这里取内部内容的高度（wordwrap 的
-        # 标签用 heightForWidth 才准），超过屏幕可视区才封顶，其余交给滚动条。
-        avail_w = self.width() - pw * 2 - 18 * 2 - 12
-        try:
-            h_body = (inner.heightForWidth(avail_w)
-                      if inner.hasHeightForWidth() else inner.sizeHint().height())
-        except Exception:
-            h_body = inner.sizeHint().height()
-        h_body = max(h_body, inner.sizeHint().height())
-        need = (pw * 2 + 24 + head.sizeHint().height() + foot.sizeHint().height()
-                + h_body + 12)
-        self.setFixedHeight(max(240, min(need, area.height() - 40)))
+        self._area = (scr.availableGeometry() if scr is not None
+                      else QRect(0, 0, 1920, 1080))
+        self.setFixedWidth(self._W)
+        self._load(self._d)
         self._center_on_parent(parent)
+        # 2026-12-15：点弹窗外空白处自动关闭（用户建议，省得每次精确点「关闭」）
+        self._outside_armed = False
+        _app = QApplication.instance()
+        if _app is not None:
+            _app.installEventFilter(self)
 
-    def _fact_lines(self):
-        """不可交易 / 唯一 / 类型 / 需要等级（没有的跳过）"""
+    def eventFilter(self, obj, ev):
+        """点本弹窗以外的任何地方 → 关闭（挂在 QApplication 上，收全套事件）。"""
+        if ev.type() == QEvent.MouseButtonPress and getattr(self, "_outside_armed", False):
+            if _qt_alive(self):
+                try:
+                    inside = (obj is self or (isinstance(obj, QWidget)
+                                              and self.isAncestorOf(obj)))
+                    if not inside:
+                        self._outside_armed = False
+                        self.reject()
+                except Exception:       # noqa: BLE001
+                    pass
+        return super().eventFilter(obj, ev)
+
+    def _arm_outside(self):
+        if _qt_alive(self):
+            self._outside_armed = True
+
+    def _cleanup_filters(self):
+        """关闭时摘掉两个过滤器—— filaments 野回调是闪退根源。"""
+        self._outside_armed = False
+        btn = getattr(self, "_btn_close", None)
+        if btn is not None and hasattr(btn, "detach"):
+            btn.detach()
+        _app = QApplication.instance()
+        if _app is not None:
+            try:
+                _app.removeEventFilter(self)
+            except Exception:       # noqa: BLE001
+                pass
+
+    # ── 内容渲染 ──────────────────────────────────────────────────────
+    def _load(self, d):
+        """填一张详情卡（尺寸按内容算）"""
+        self._cur = d or {}
+        q = 0
+        try:
+            q = int(self._cur.get("quality") or 0)
+        except Exception:
+            q = 0
+        self.lb_name.setText(
+            '<span style="color:%s;font-size:14px;font-weight:bold;">%s</span>'
+            % (BOX_QCOL.get(q, "#FFFFFF"), html.escape(str(self._cur.get("name") or ""))))
+        sid = str(self._cur.get("id") or "")
+        self.btn_box.setVisible(bool(sid))
+        if sid:
+            url = "https://www.jx3box.com/item/view/%s" % sid
+            self.btn_box.setToolTip(url + "\n点击用浏览器打开")
+        self.body.setHtml(self._html(self._cur))
+        self._fit_height()
+
+    def _html(self, d):
+        """整张卡 → HTML。一段一行，行距靠段落下边距控制（Qt 不认 line-height）"""
         out = []
-        if self._d.get("bind"):
-            out.append(str(self._d["bind"]))
-        if self._d.get("unique"):
-            out.append("唯一")
-        if self._d.get("type"):
-            out.append(str(self._d["type"]))
-        for r in (self._d.get("reqs") or []):
-            out.append(str(r))
-        return out
+
+        def _p(txt, color=BOX_FG, size=12, bold=False, indent=0, mb=2,
+               lh="135%"):
+            # Qt 富文本认 margin-top/bottom 与 line-height（简写不认），行距就靠
+            # 这两个撑——不支持的话每行会挤成 17px，跟魔盒页那种疏排差很远
+            st = ("margin:0 0 %dpx 0;line-height:%s;color:%s;font-size:%dpx;"
+                  % (mb, lh, color, size))
+            if bold:
+                st += "font-weight:bold;"
+            if indent:
+                st += "margin-left:%dpx;" % indent
+            return '<p style="%s">%s</p>' % (st, txt)
+
+        # ① 绑定 / 唯一 / 类型 / 家具装修评分 / 需求
+        if d.get("bind"):
+            out.append(_p(html.escape(str(d["bind"]))))
+        if d.get("unique"):
+            out.append(_p("唯一"))
+        if d.get("type"):
+            out.append(_p(html.escape(str(d["type"]))))
+        furn = d.get("furn") or {}
+        rec = str(furn.get("record") or "").strip()
+        if rec and rec not in ("0", "-1"):
+            out.append(_p("装修评分：&nbsp;%s" % html.escape(rec), BOX_GRN))
+        for r in (d.get("reqs") or []):
+            out.append(_p(html.escape(str(r))))
+
+        # ② 图：只有家具留展示大图，挂件/宠物/坐骑/马具等一律不显示
+        #    （2026-12-15 用户要求；家具判定用魔盒的 furniture_attributes）
+        img = _box_img_file(d.get("img")) if (furn and d.get("img")) else ""
+        if img:
+            out.append('<p align="center" style="margin:3px 0 3px 0;'
+                       'line-height:100%%;"><img src="%s" width="130" height="130"></p>'
+                       % QUrl.fromLocalFile(img).toString())
+
+        # ③ 品质等级 / 描述 / 属性（精炼等级不显示：挂件等物品没必要）
+        if d.get("quality_level"):
+            out.append(_p("品质等级%s" % d["quality_level"], BOX_YEL))
+        if d.get("desc"):
+            _desc = re.sub(r"\\+", "", str(d["desc"]))   # 清旧缓存里的残留反斜线
+            out.append(_p(html.escape(_desc).replace("\n", "<br>"), BOX_YEL))
+        for a in (d.get("attrs") or []):
+            s = str((a or {}).get("html") if isinstance(a, dict) else (a or ""))
+            # 魔盒物品页：普通属性（color=white）是正文白字，只有带内联颜色
+            # 的技能块（速度·劲足 / 精饲 / 骑术）才是绿色
+            green = "color:" in s
+            out.append(_p(s, BOX_GRN if green else BOX_FG))
+
+        # ④ 获取途径：橙标题 + 黄分组 + 绿箭头子项（缩进跟魔盒页一样）
+        src = d.get("source") or []
+        if src:
+            out.append(_p("获取途径：", BOX_ORG, 12, True, mb=1))
+            for g in src:
+                if g.get("label"):
+                    out.append(_p(html.escape(str(g["label"])), BOX_YEL, indent=12,
+                                  mb=0))
+                for ch in (g.get("children") or []):
+                    out.append(_p("\u2192 " + html.escape(str(ch)), BOX_GRN,
+                                  indent=12, mb=0))
+
+        # ⑤ 摆放上限（家具）/ 攻略补充（灰）
+        lim = str(furn.get("limit") or "").strip()
+        if lim and lim not in ("0", "-1"):
+            out.append(_p("摆放上限：&nbsp;%s" % html.escape(lim), mb=2))
+
+        out.append('<p style="margin:0;font-size:4px;">&nbsp;</p>')
+        # 字体已经在 document 上钉死，这里只兜一层正文色
+        return '<div style="color:%s;">%s</div>' % (BOX_FG, "".join(out))
+
+    def _fit_height(self):
+        """高度按内容算：正文高了在卡内滚动，不把卡片撑出屏幕
+
+        不能用 layout().sizeHint()——QTextBrowser 的 sizeHint 是文档自身高度，
+        已经 setFixedHeight 了它照样按内容报，卡片底部会多出一大片空白。
+
+        2026-12-15 闪退修复：show 之后排的 0ms 回调可能在弹窗已被销毁后才
+        执行（连点挂件/快速关闭时）。先逐个查活，任何一个子控件失效就整体
+        放弃，绝不让 RuntimeError 冒到 Qt 的事件循环里。
+        """
+        if not _qt_alive(self):
+            return
+        for w in (getattr(self, "body", None), getattr(self, "_btn_close", None),
+                  getattr(self, "btn_box", None)):
+            if not _qt_alive(w):
+                return
+        doc = self.body.document()
+        # 宽度按卡片内宽直接算：没 show 之前 viewport 还是默认尺寸，用它量出来的
+        # 高度会虚高一截（第一版卡片底部因此空了一大片）
+        inner_w = self._W - self._PAD * 2 - 20 - 2
+        doc.setTextWidth(max(120, inner_w))
+        h_doc = int(math.ceil(doc.size().height())) + 2
+        # 上下自绘边距 + wrap 内边距 + 标题行 + 底栏 + 2 处 4px 间距 + 余量。
+        # 标题行高度取关闭按钮实际高度（自适应尺寸，可能 38 或 26）：以前写死
+        # 20，小窗按钮 38 高时正文被挤下去，最后一行被「在魔盒查看」压住。
+        hd = max(20, int(self._btn_close.height() or 20))
+        foot_h = max(23, int(self.btn_box.height() or 23))
+        chrome = self._PAD * 2 + 14 + hd + foot_h + 8 + 2
+        max_body = max(140, min(980, int(self._area.height() * 0.92)) - chrome)
+        h = min(h_doc, max_body)
+        self.body.setFixedHeight(h)
+        self.body.setVerticalScrollBarPolicy(
+            Qt.ScrollBarAsNeeded if h_doc > max_body else Qt.ScrollBarAlwaysOff)
+        self.setFixedHeight(max(160, min(chrome + h, self._area.height() - 40)))
+
+    def showEvent(self, e):
+        """show 之后 viewport 才是真宽度，按真实宽度再量一次高度（防底部空一截）"""
+        super().showEvent(e)
+        self._fit_height()
+        # 关闭按钮在子控件 showEvent 里才按窗口尺寸缩到紧凑档，再算一遍高度。
+        # 2026-12-15：用带查活的闭包替代裸 bound method——弹窗秒关后这个 0ms
+        # 回调才会执行，直接调 self._fit_height 会打到已删对象导致闪退。
+        self_ref = self
+
+        def _deferred_fit():
+            try:
+                if _qt_alive(self_ref):
+                    self_ref._fit_height()
+                    # 弹窗真的显示出来后才允许「点外面关闭」，避免刚 exec 时
+                    # 残留的鼠标事件把自己关掉。
+                    self_ref._arm_outside()
+            except Exception:       # noqa: BLE001  装饰性重排，出错也不能拖垮进程
+                pass
+
+        QTimer.singleShot(0, _deferred_fit)
+
+    def closeEvent(self, e):
+        """关闭时摘掉两个过滤器（闪退修复）。"""
+        self._cleanup_filters()
+        super().closeEvent(e)
+
+    def reject(self):
+        self._cleanup_filters()
+        super().reject()
+
+    def _open_web(self):
+        sid = str(self._cur.get("id") or "")
+        if sid:
+            QDesktopServices.openUrl(
+                QUrl("https://www.jx3box.com/item/view/%s" % sid))
 
     def keyPressEvent(self, e):
         """Esc 关闭（无边框窗口拿不到系统菜单，键盘用户唯一的退出口）"""
@@ -15722,15 +16365,11 @@ class BoxItemDialog(QDialog):
 
     def _center_on_parent(self, parent):
         """在主窗口正中偏上出现；父窗口不可用时退回屏幕正中"""
-        scr = (parent.screen() if parent is not None else None) \
-            or QGuiApplication.primaryScreen()
-        area = scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
-        # 尺寸已在 __init__ 里按内容/屏高定好（超出交给滚动区），这里只负责定位，
-        # 不再二次 resize——那会把卡片压扁、头尾控件挤出可视区。
+        area = self._area
         if parent is not None and parent.isVisible():
             base = parent.frameGeometry()
             x = base.center().x() - self.width() // 2
-            y = base.top() + max(60, (base.height() - self.height()) // 3)
+            y = base.top() + max(50, (base.height() - self.height()) // 3)
         else:
             x = area.center().x() - self.width() // 2
             y = area.top() + (area.height() - self.height()) // 3
@@ -15738,7 +16377,7 @@ class BoxItemDialog(QDialog):
         y = max(area.top() + 8, min(y, area.bottom() - self.height() - 8))
         self.move(x, y)
 
-    # ── 无边框卡片：自绘圆角底 + 软阴影，按住空白处可拖走 ──
+    # ── 无边框卡片：自绘深青底 + 软阴影，按住空白处可拖走 ──
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -15746,13 +16385,13 @@ class BoxItemDialog(QDialog):
         r = QRectF(self.rect()).adjusted(pw + 0.5, pw + 0.5,
                                          -pw - 0.5, -pw - 0.5)
         path = QPainterPath()
-        path.addRoundedRect(r, 10, 10)
-        for w, a in ((3.0, 18), (2.0, 26), (1.0, 40)):
+        path.addRoundedRect(r, 6, 6)
+        for w, a in ((3.0, 20), (2.0, 30), (1.0, 44)):
             p.setPen(QPen(QColor(0, 0, 0, a), w))
             p.setBrush(Qt.NoBrush)
             p.drawPath(path)
-        p.setPen(QPen(QColor(self._BD), 1))
-        p.setBrush(QColor(self._BG))
+        p.setPen(QPen(QColor(BOX_BD), 1))
+        p.setBrush(QColor(BOX_BG))
         p.drawPath(path)
         p.end()
 
@@ -15773,9 +16412,18 @@ class BoxItemDialog(QDialog):
 
 def _box_open_detail(name, parent=None):
     """点物品 → 拉魔盒详情并弹卡；拉不到就给一句原因（原来静默无反应）"""
+    # 表里有几格是备注不是物品名（如「（马具仅10人普通+ 25人英雄难度掉落）」），
+    # 剥掉括号后什么都不剩，这种格子点了不该弹提示，直接当没点
+    if not re.search(r"[\u4e00-\u9fffA-Za-z0-9]", _pd_norm_name(name)):
+        return
     detail = _box_item_detail(name)
     if detail:
-        BoxItemDialog(detail, parent).exec()
+        # 2026-12-15 闪退修复：原来 BoxItemDialog(...).exec() 是临时对象，
+        # exec 一返回 Python 就把它 GC 掉、连带销毁 C++ 对象；而 showEvent
+        # 排的 0ms 回调 / 关闭按钮的 eventFilter 还指着它 → 快速连点会偶发
+        # 打到已删对象、进程直接 abort。改成局部变量持有到函数返回。
+        dlg = BoxItemDialog(detail, parent)
+        dlg.exec()
         return
     flash = getattr(parent, "_pd_flash", None)
     if callable(flash):
@@ -16965,8 +17613,24 @@ class AchDetailDialog(QDialog):
         ico.setFixedSize(58, 58)
         ico.setAlignment(Qt.AlignCenter)
         if icon_pm is not None and not icon_pm.isNull():
-            ico.setPixmap(icon_pm.scaled(58, 58, Qt.KeepAspectRatio,
-                                         Qt.SmoothTransformation))
+            # 和外面成就卡片同款圆角图标（成就卡 56px 圆角 9px）
+            sp = icon_pm.scaled(58, 58, Qt.KeepAspectRatio,
+                                Qt.SmoothTransformation)
+            rd = QPixmap(58, 58)
+            rd.fill(Qt.transparent)
+            _ip = QPainter(rd)
+            _ip.setRenderHint(QPainter.Antialiasing)
+            _ipath = QPainterPath()
+            _ipath.addRoundedRect(QRectF(0, 0, 58, 58), 9, 9)
+            _ip.setClipPath(_ipath)
+            _ip.drawPixmap((58 - sp.width()) // 2, (58 - sp.height()) // 2, sp)
+            _ip.setClipping(False)
+            _ip.setPen(QPen(QColor(0, 0, 0, 16) if LIGHT_UI["on"]
+                            else QColor(*GOLD_RGB, 60), 1.0))
+            _ip.setBrush(Qt.NoBrush)
+            _ip.drawPath(_ipath)
+            _ip.end()
+            ico.setPixmap(rd)
         else:
             ico.setStyleSheet("border:1px solid rgba(217,185,106,0.35);border-radius:10px;")
         head.addWidget(ico, 0, Qt.AlignTop)
@@ -16995,6 +17659,7 @@ class AchDetailDialog(QDialog):
         meta.setStyleSheet(f"color:{C_GOLD};font-size:12px;")
         col.addWidget(meta)
         head.addLayout(col, 1)
+        head.addWidget(_make_dialog_close_btn(self.accept), 0, Qt.AlignTop)
         v.addLayout(head)
 
         desc = QLabel(str(row.get("desc") or "暂无描述"))
@@ -17108,24 +17773,16 @@ class AchDetailDialog(QDialog):
         row2.setSpacing(8)
         row2.addStretch(1)
         if self.guide_url:
-            self._copy_tip = QPushButton("复制链接")
-            self._copy_tip.setObjectName("ghostBtn")
-            self._copy_tip.setCursor(Qt.PointingHandCursor)
-            self._copy_tip.clicked.connect(self._copy_guide)
-            row2.addWidget(self._copy_tip)
-
-            ob = QPushButton("在浏览器打开")
+            # 2026-12-15：删掉「复制链接」，「在浏览器打开」统一改成
+            # 「在魔盒查看完整攻略」（同奇遇弹窗），点击仍是打开该成就的魔盒攻略页。
+            ob = QPushButton("在魔盒查看完整攻略")
             ob.setObjectName("ghostBtn")
             ob.setCursor(Qt.PointingHandCursor)
             ob.setToolTip(self.guide_url)
             ob.clicked.connect(self._open_guide)
             row2.addWidget(ob)
-        ok = QPushButton("关闭")
-        ok.setObjectName("ghostBtn" if self.guide_url else "priBtn")
-        ok.setCursor(Qt.PointingHandCursor)
-        ok.clicked.connect(self.accept)
-        row2.addWidget(ok)
-        v.addLayout(row2)
+        if row2.count():
+            v.addLayout(row2)
 
         self.setFixedWidth(542)
 
@@ -17183,7 +17840,7 @@ class AchDetailDialog(QDialog):
         self._post_view.setHtml(self._wrap_html(
             f'<div style="color:{ui_c("#7E8899", "#6B7280").name()};">'
             "这条成就还没有玩家写过攻略，"
-            "可以点「在浏览器打开」去魔盒看看。</div>"))
+            "可以点「在魔盒查看完整攻略」去魔盒看看。</div>"))
         QTimer.singleShot(30, self._fit_post)
 
     def _fit_post(self):
@@ -17204,9 +17861,16 @@ class AchDetailDialog(QDialog):
         w = WikiPostWorker(self._aid, self._token)
         _WIKI_JOBS.add(w)
         w.ok.connect(self._on_post)
-        w.finished.connect(lambda: _WIKI_JOBS.discard(w))
+        w.finished.connect(self._wiki_job_done)
         w.start()
         self._worker = w
+
+    def _wiki_job_done(self):
+        """攻略查询结束：从模块保活表摘掉，并清掉自己的槽位（用 sender 认自己）"""
+        w = self.sender()
+        if w is not None:
+            _WIKI_JOBS.discard(w)
+        _retire_slot(self, "_worker", w)
 
     def _on_post(self, aid, rec):
         if self._closed:
@@ -17688,6 +18352,9 @@ class MainWindow(QMainWindow):
         self._src_btns = []           # 各页「魔盒原站」入口，换肤时统一刷图标
         self._drag = None
         self.cfg = self._load_cfg()
+        # 免费查询通道常开（免 JX3API 令牌；设置页已取消开关）
+        self.cfg["relay_free"] = True
+        BoxApi.set_jx3_relay(True)
         # 识别通道 + 密钥同步到模块级：OCR 都跑在工作线程里，拿不到 self.cfg
         set_baidu_keys(self.cfg.get("baidu_ocr_ak"), self.cfg.get("baidu_ocr_sk"))
         set_ocr_channel(self.cfg.get("ocr_channel") or "baidu")
@@ -17980,6 +18647,14 @@ class MainWindow(QMainWindow):
                 "snap_sort_desc": bool(self.cfg.get("snap_sort_desc", True)),
                 "snap_checked": self.cfg.get("snap_checked") or {},
                 "snap_all_checked": bool(self.cfg.get("snap_all_checked", True)),
+                # 秘境统计页：用户勾选的显示列/基础列、列顺序、排序列与方向。
+                # 这几个键原先只在内存 self.cfg 里更新，_save_cfg 白名单漏了，
+                # 勾选后写不进 config.json → 重启又走「首次默认」恢复默认列。
+                "dg_visible": list(self.cfg.get("dg_visible") or []),
+                "dg_base_vis": list(self.cfg.get("dg_base_vis") or []),
+                "dg_order": list(self.cfg.get("dg_order") or []),
+                "dg_sort_key": str(self.cfg.get("dg_sort_key") or "snap_ago"),
+                "dg_sort_desc": bool(self.cfg.get("dg_sort_desc", False)),
                 # 侧栏两个分组内用户拖动的导航顺序
                 "nav_order": self.cfg.get("nav_order") or {},
                 "nav_collapsed": self.cfg.get("nav_collapsed") or [],
@@ -17990,6 +18665,8 @@ class MainWindow(QMainWindow):
                 "pd_hint_off": bool(self.cfg.get("pd_hint_off")),
                 "jx3api_token": str(self.cfg.get("jx3api_token") or ""),
                 "jx3api_ticket": str(self.cfg.get("jx3api_ticket") or ""),
+                # 免费查询通道：默认常开（免 JX3API 令牌）
+                "relay_free": True,
                 # 科举识别：百度 OCR 的 API Key / Secret Key（本地存，不传别处）
                 "baidu_ocr_ak": str(self.cfg.get("baidu_ocr_ak") or ""),
                 "baidu_ocr_sk": str(self.cfg.get("baidu_ocr_sk") or ""),
@@ -18999,6 +19676,12 @@ class MainWindow(QMainWindow):
         if tb is None:
             return
         tb.setStyleSheet(pd_table_qss(self.skin).replace("__TICK__", _pick_tick_png()))
+        # 三个工具条按钮统一钉死 30px：换肤/样式重刷后 QSS 会把非 checkable 的
+        # 「重置」按 sizeHint(36) 撑高，和左右两个胶囊不齐（用户截图反馈）。
+        for n in ("btn_pd_star", "btn_pd_undone", "btn_pd_reset"):
+            b = getattr(self, n, None)
+            if b is not None:
+                b.setFixedHeight(30)
         try:
             self._pd_fill()
         except Exception:
@@ -19524,7 +20207,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._mig_fav_sync_height)
 
     def _build_pick(self):
-        """复制内容（2026-11-28 参照咪罐助手）：按游戏里的功能勾选，一整行放全。"""
+        """复制内容：按游戏里的功能勾选，一整行放全。"""
         card = GlassCard(self, 16)
         self.pick_card = card
         card.setFixedHeight(32)
@@ -21512,7 +22195,7 @@ class MainWindow(QMainWindow):
 
     # ── 成就：连接与加载 ────────────────────────────
     def box_connect(self, silent=False):
-        if self._box_worker is not None and self._box_worker.isRunning():
+        if self._box_worker is not None:
             return
         self.box_role_done.clear()      # 重新连就重新读各角色的资历
         self.btn_box_refresh.setEnabled(False)
@@ -21528,12 +22211,14 @@ class MainWindow(QMainWindow):
         self._box_worker = w
         w.start()
 
-    def _box_worker_done(self):
+    def _box_worker_done(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_box_worker", None)
+        _retire_slot(self, "_box_worker", w)
         if self.box_roles:
             self.btn_box_refresh.setEnabled(True)
-        if self._box_worker is not None:
-            self._box_worker.deleteLater()
-            self._box_worker = None
         # 读的过程中点过别的角色：这一轮结束立刻接着读（不丢点击）
         pend = getattr(self, "_box_pending", None)
         self._box_pending = None
@@ -21596,8 +22281,8 @@ class MainWindow(QMainWindow):
         # 换号时先把上一号的资历/进度清空，别让新卡顶着旧数字
         self.box_tiers = {}
         self.role_wall.set_tiers(None)
-        if self._box_worker is not None and self._box_worker.isRunning():
-            # 上一号还在读：记下来，这一轮一结束立刻接着读，别让点击白点
+        if self._box_worker is not None:
+            # 上一号还在读（或刚读完、回调还没跑）：记下来，这一轮一结束立刻接着读
             self._box_pending = i
             self._box_set_state(f"正在切换到「{nm}」…（等上一个角色读完）", C_WARN)
             return
@@ -21715,7 +22400,7 @@ class MainWindow(QMainWindow):
         tok = self.box_token or ""
         if not tok or not self.box_roles:
             return
-        if self._role_stat_worker is not None and self._role_stat_worker.isRunning():
+        if self._role_stat_worker is not None:
             return
         cur = str((self.box_role or {}).get("jx3id") or "")
         ids = [str(r.get("jx3id") or "") for r in self.box_roles]
@@ -21731,6 +22416,14 @@ class MainWindow(QMainWindow):
     def _box_stats_one(self, jid):
         tok = self.box_token or ""
         if not tok or not jid:
+            return
+        if self._role_stat_worker is not None:
+            # 上一轮还没结束：记下来，等它结束（finished 回调）再补这一个
+            pend = getattr(self, "_role_stat_pending", None)
+            if pend is None:
+                pend = self._role_stat_pending = []
+            if jid not in pend:
+                pend.append(jid)
             return
         w = RoleStatWorker(self, tok, [jid])
         w.got.connect(self._box_stat_got)
@@ -21749,15 +22442,22 @@ class MainWindow(QMainWindow):
         self.box_role_done[str(jid)] = s
         self._box_stats_apply()
 
-    def _box_stat_finished(self):
-        if self._role_stat_worker is not None:
-            self._role_stat_worker.deleteLater()
-            self._role_stat_worker = None
+    def _box_stat_finished(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_role_stat_worker", None)
+        _retire_slot(self, "_role_stat_worker", w)
+        # 排队中的单角色补拉：上一个结束了接着做
+        pend = getattr(self, "_role_stat_pending", None)
+        if pend:
+            nxt = pend.pop(0)
+            QTimer.singleShot(0, lambda j=nxt: self._box_stats_one(j))
 
     def _box_load(self, i):
         if i < 0 or i >= len(self.box_roles):
             return
-        if self._box_worker is not None and self._box_worker.isRunning():
+        if self._box_worker is not None:
             # 不丢点击：排队，等这一轮读完由 _box_worker_done 接着读
             self._box_pending = i
             return
@@ -21777,7 +22477,7 @@ class MainWindow(QMainWindow):
         w.progress.connect(lambda a, b: self._box_set_state(
             f"正在加载成就百科 {a}/{b}", C_WARN) if b else None)
         w.data_ok.connect(self._box_on_data)
-        w.failed.connect(lambda m: (self._box_failed(m), self._box_worker_done()))
+        w.failed.connect(self._box_failed)
         w.finished.connect(self._box_worker_done)
         self._box_worker = w
         w.start()
@@ -22286,7 +22986,7 @@ class MainWindow(QMainWindow):
 
     def _tier_detail_warm(self, tier):
         """补隐藏 / 绝版成就的名字（成就百科列表里没有，单条接口有）"""
-        if self._tier_job is not None and self._tier_job.isRunning():
+        if self._tier_job is not None:
             return
         if str(self.box_token or "") == "demo":
             return              # 演示数据里的假 ID 不用去网上查
@@ -22326,15 +23026,10 @@ class MainWindow(QMainWindow):
         if self.box_tier:
             self._box_apply_tier_filter(self.box_tier)
 
-    def _tier_detail_done(self):
-        job = self._tier_job
-        self._tier_job = None
-        self._tier_job_key = ""
-        if job is not None:
-            try:
-                job.deleteLater()
-            except Exception:
-                pass
+    def _tier_detail_done(self, w=None):
+        job = w if w is not None else (self.sender() or getattr(self, "_tier_job", None))
+        if _retire_slot(self, "_tier_job", job):
+            self._tier_job_key = ""
         if self.box_tier_detail:
             self._tier_detail_save()
         if self.box_tier:
@@ -22838,7 +23533,7 @@ class MainWindow(QMainWindow):
         """后台把全库攻略补齐：先补分组，再按成就 ID 补分组接口漏掉的那批"""
         if not getattr(self, "box_items", None):
             return
-        if self._wiki_job is not None and self._wiki_job.isRunning():
+        if self._wiki_job is not None:
             return
         combos = []
         for it in self.box_items:
@@ -22873,8 +23568,12 @@ class MainWindow(QMainWindow):
             cur[k] = d
         self._wiki_save()
 
-    def _wiki_on_warm_done(self):
-        self._wiki_job = None
+    def _wiki_on_warm_done(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_wiki_job", None)
+        _retire_slot(self, "_wiki_job", w)
         self._wiki_warm_ids()
 
     def _wiki_warm_ids(self):
@@ -22883,7 +23582,7 @@ class MainWindow(QMainWindow):
         Detail 为空的成就（客户端菜单里的「其它」）在分组接口里查不到，
         但魔盒网页 /cj/view/{ID} 是有攻略的，走 wiki/post 接口。
         """
-        if self._wiki_id_job is not None and self._wiki_id_job.isRunning():
+        if self._wiki_id_job is not None:
             return
         fresh = (time.time() - float(self.wiki_cache.get("at") or 0)) < BOX_CACHE_TTL
         if not fresh:
@@ -22906,9 +23605,9 @@ class MainWindow(QMainWindow):
             p[str(a)] = v
         self._wiki_save()
 
-    def _wiki_on_ids_done(self):
-        job = self._wiki_id_job
-        self._wiki_id_job = None
+    def _wiki_on_ids_done(self, w=None):
+        job = w if w is not None else (self.sender() or getattr(self, "_wiki_id_job", None))
+        _retire_slot(self, "_wiki_id_job", job)
         if not job:
             return
         p = self.wiki_cache.get("p") or {}
@@ -23116,11 +23815,20 @@ class MainWindow(QMainWindow):
         self.ed_pd_search.setMinimumWidth(120)
         self.ed_pd_search.textChanged.connect(lambda _=None: self._pd_fill())
 
+        self.btn_pd_reset = QPushButton("重置")
+        self.btn_pd_reset.setObjectName("examToggle")
+        self.btn_pd_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_pd_reset.setFixedSize(64, 30)
+        self.btn_pd_reset.setProperty("lockH", 30)
+        self.btn_pd_reset.setToolTip("重置全部勾选（清空所有已收集标记）")
+        self.btn_pd_reset.clicked.connect(self._pd_reset_got)
+
         tb.addWidget(self.btn_pd_ver)
         tb.addWidget(self.btn_pd_dun)
         tb.addWidget(self.btn_pd_slot)
         tb.addWidget(self.btn_pd_star)
         tb.addWidget(self.btn_pd_undone)
+        tb.addWidget(self.btn_pd_reset)
         tb.addWidget(self.ed_pd_search, 1)
         cv.addLayout(tb)
 
@@ -23131,7 +23839,7 @@ class MainWindow(QMainWindow):
             "点掉落后面的方格标记，改款（·鸿）单独一个勾。")
         cv.addWidget(self.lb_pd_stat)
 
-        self.pd_table = QTableWidget(0, 9)
+        self.pd_table = PdTableWidget(0, 9)
         self.pd_table.setObjectName("pdTable")
         self.pd_table.setHorizontalHeaderLabels(
             ["版本", "秘境", "首领", "部位", "特殊掉落", "", "改款", "", ""])
@@ -23370,12 +24078,14 @@ class MainWindow(QMainWindow):
                 tb.setCellWidget(r, col, holder)
 
         # 版本 / 秘境 / 首领 三列纵向合并，跟着原表的合并单元格走
+        spans = []
         for col, lvl, color in ((0, "ver", ui_c("#8C97AB", "#6B7684").name()),
                                 (1, "dun", C_TEXT),
                                 (2, "boss", ui_c("#A9B4C6", "#4B5563").name())):
             for b in info["grp"][lvl]:
                 if b["count"] > 1:
                     tb.setSpan(b["start"], col, b["count"], 1)
+                    spans.append((col, b["start"], b["count"]))
                 it = QTableWidgetItem(b["label"])
                 it.setData(Qt.UserRole + 1, color)
                 it.setForeground(QColor(color))
@@ -23385,6 +24095,7 @@ class MainWindow(QMainWindow):
                 it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
                 tb.setItem(b["start"], col, it)
 
+        tb._pd_spans = spans
         for r in range(len(rows)):
             self._pd_paint_row(r)
         for lvl in ("boss", "dun"):
@@ -23457,6 +24168,23 @@ class MainWindow(QMainWindow):
         f.setBold(full)
         it.setFont(f)
         # 2026-12-14：合并块悬停详情也去掉（用户要求本页弹窗全删）
+
+    def _pd_reset_got(self):
+        """重置全部勾选：确认后清空所有挂件的已收集标记（不可撤销）"""
+        if not self.pd_got:
+            self._pd_flash("还没有勾选任何挂件，无需重置")
+            return
+        dlg = ConfirmDialog(
+            self, "重置全部勾选",
+            ["将清空全部挂件的已收集勾选（当前已勾 %d 项），表格颜色与统计会一起归零。" % len(self.pd_got),
+             "确认后会重置全部勾选。"],
+            ok_text="确认重置", cancel_text="取消", note="此操作不可撤销")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.pd_got.clear()
+        _pd_got_save(self.pd_got)
+        self._pd_fill()
+        self._pd_flash("已重置全部勾选")
 
     def _pd_mark(self, key, on):
         """打勾 / 取消：写本地记录 + 该行变色 + 组头跟着变 + 更新统计"""
@@ -25890,6 +26618,24 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             return 0
 
+    @staticmethod
+    def _snap_coin_owner(r):
+        """通宝是账号共用的：coin.owner（如 saekimao#双线区）就是账号标识。"""
+        c = (r or {}).get("coin")
+        if isinstance(c, dict) and c.get("owner"):
+            return str(c.get("owner"))
+        return ""
+
+    @staticmethod
+    def _snap_coin_value(r):
+        c = (r or {}).get("coin")
+        if isinstance(c, dict):
+            return int(c.get("value") or 0)
+        try:
+            return int(c or 0)
+        except (TypeError, ValueError):
+            return 0
+
     def _snap_stamina(self, v):
         if not isinstance(v, dict):
             return "—"
@@ -25956,8 +26702,11 @@ class MainWindow(QMainWindow):
         fid = jcl_calc.force_norm(raw) if jcl_calc else raw
         return (jcl_calc.FORCE_CN.get(fid, "") if jcl_calc else "") or "—"
 
-    def _snap_cell(self, r, key):
-        """(格子文本, 是否金色强调)。取不到的字段统一「—」，不编造。"""
+    def _snap_cell(self, r, key, coin_dup=False):
+        """(格子文本, 是否金色强调)。取不到的字段统一「—」，不编造。
+
+        coin_dup=True 时通宝列显示「同账号」（同一账号已在别行显示过通宝）。
+        """
         if key == "name":
             return str(r.get("name") or "—"), False
         if key == "force":
@@ -25974,9 +26723,9 @@ class MainWindow(QMainWindow):
         if key == "justice_max":
             return str(self._snap_num(r.get("justice_remain"))), False
         if key == "coin":
-            c = r.get("coin")
-            v = c.get("value") if isinstance(c, dict) else c
-            return str(self._snap_num(v)), False
+            if coin_dup:
+                return "同账号", False
+            return str(self._snap_coin_value(r)), False
         if key == "region":
             return str(r.get("region") or "—"), False
         if key == "server":
@@ -26016,6 +26765,54 @@ class MainWindow(QMainWindow):
         # 本地 role_stat 里没有这几项，留空占位（不编造数据）
         return "—", False
 
+    # 可求和的数值列 → 原始字段（与 _snap_cell 的取值一一对应）。
+    # 文字/时间/状态列不在表内，不累加。
+    SNAP_SUM_KEYS = {
+        "level": "level", "achievement": "achievement_score",
+        "pet_score": "pet_score", "justice": "justice",
+        "justice_max": "justice_remain", "coin": "coin",
+        "equip_score": "equip_score",
+        "account_stamina": "account_stamina", "role_stamina": "role_stamina",
+        "role_stamina_remain": "role_stamina_remain",
+        "contribution": "contribution_remain", "contribution_max": "contribution",
+        "langke": "langke", "langke_max": "langke_max",
+        "architecture": "architecture", "architecture_max": "architecture_max",
+        "baizhan": "baizhan", "prestige": "prestige_remain",
+        "prestige_max": "prestige", "camp_point": "camp_point",
+        "camp_level": "camp_level", "mentor": "mentor_score",
+    }
+
+    def _snap_sum_num(self, rows, key):
+        """某数值列在当前显示行上的合计；不可求和返回 None。"""
+        if key == "money":
+            if not mingyi_money:
+                return None
+            return sum(mingyi_money.total_copper(r.get("money")) for r in rows)
+        field = self.SNAP_SUM_KEYS.get(key)
+        if field is None:
+            return None
+        total = 0
+        seen_coin = set()
+        for r in rows:
+            if field == "coin":
+                # 通宝账号共用：同一 owner 只算一次（含无 owner 的旧数据各自算）
+                owner = self._snap_coin_owner(r)
+                if owner and owner in seen_coin:
+                    continue
+                if owner:
+                    seen_coin.add(owner)
+                total += self._snap_coin_value(r)
+            elif field in ("account_stamina", "role_stamina"):
+                st = r.get(field)
+                if isinstance(st, dict):
+                    total += self._snap_num(st.get("current"))
+            elif field == "camp_level":
+                cl = r.get("camp_level")
+                total += self._snap_num(cl.get("level") if isinstance(cl, dict) else 0)
+            else:
+                total += self._snap_num(r.get(field))
+        return total
+
     def _snap_detail(self, r):
         """悬停一整行：该角色的全部信息，走项目自绘气泡（HTML 富文本）。"""
         ac = getattr(self, "_snap_accent", "#1B6E63")
@@ -26046,7 +26843,7 @@ class MainWindow(QMainWindow):
             ("战阶积分", str(self._snap_num(r.get("camp_point")))),
             ("战阶等级", str(self._snap_num((r.get("camp_level") or {}).get("level") or 0) or "—")),
             ("江湖资历", str(self._snap_num(r.get("achievement_score")))),
-            ("通宝", str(self._snap_num((r.get("coin") or {}).get("value") or 0))),
+            ("通宝", str(self._snap_coin_value(r))),
             ("师徒", str(self._snap_num(r.get("mentor_score")))),
             ("快照时间", self._snap_stamp(r.get("time"))),
             ("快照计时", self._snap_ago(r.get("time"))),
@@ -26082,9 +26879,12 @@ class MainWindow(QMainWindow):
         v.addLayout(th)
 
         # ② 角色统计页
-        role_page = QWidget()
+        # 2026-12-15：整块表格区套 setCard 大框，和其它界面（名剑大会等）一致——
+        # 原先是裸 QWidget 直接贴在页面上，没有框和底色，换皮肤时这块更是「浮」在底图上。
+        role_page = QFrame()
+        role_page.setObjectName('setCard')
         rv = QVBoxLayout(role_page)
-        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setContentsMargins(10, 8, 10, 8)
         rv.setSpacing(6)
 
         bh = QHBoxLayout(); bh.setSpacing(8)
@@ -26121,6 +26921,28 @@ class MainWindow(QMainWindow):
         hh.sectionClicked.connect(self._snap_sort_by_col)
         self.snap_table.verticalHeader().setDefaultSectionSize(30)
         rv.addWidget(self.snap_table, 1)
+
+        # 2026-12-15：合计条独立成表，固定贴在表格下方、不随垂直滚动消失。
+        # 原先合计是表格最后一行，角色多时藏在滚动区底部看不到（用户反馈「底下的合计呢」）。
+        # 列宽/横向滚动都与 snap_table 同步，视觉上就像表格的固定末行。
+        self.snap_total = QTableWidget(1, 0)
+        self.snap_total.setObjectName('snapTable')
+        self.snap_total.verticalHeader().setVisible(False)
+        self.snap_total.horizontalHeader().setVisible(False)
+        self.snap_total.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.snap_total.setSelectionMode(QAbstractItemView.NoSelection)
+        self.snap_total.setShowGrid(False)
+        self.snap_total.setFocusPolicy(Qt.NoFocus)
+        self.snap_total.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.snap_total.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.snap_total.verticalHeader().setDefaultSectionSize(30)
+        self.snap_total.setFixedHeight(30)
+        rv.addWidget(self.snap_total, 0)
+        # 横向滚动双向同步：任一表格左右滚，合计条跟着对齐
+        self.snap_table.horizontalScrollBar().valueChanged.connect(
+            lambda v: self.snap_total.horizontalScrollBar().setValue(v))
+        self.snap_total.horizontalScrollBar().valueChanged.connect(
+            lambda v: self.snap_table.horizontalScrollBar().setValue(v))
 
         # ③ 底栏：左下角色筛选 + 状态 + 来源说明
         fh = QHBoxLayout(); fh.setSpacing(8)
@@ -26205,7 +27027,7 @@ class MainWindow(QMainWindow):
         fg, sub, line, sel = (self._snap_fg, self._snap_sub,
                               self._snap_line, self._snap_sel)
         accent = self._snap_accent
-        self.snap_table.setStyleSheet(
+        _table_qss = (
             "QTableWidget#snapTable{background:transparent;border:none;outline:none;"
             "font-size:12.5px;color:%s;}"
             "QTableWidget#snapTable::item{padding:2px 4px;color:%s;"
@@ -26219,16 +27041,28 @@ class MainWindow(QMainWindow):
             "border-radius:3px;min-height:30px;}"
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
             % (fg, fg, line, sel, fg, line, sub))
+        self.snap_table.setStyleSheet(_table_qss)
+        # 合计条：同款表格样式，顶部补一道分隔线把它和数据区拉开
+        _st = getattr(self, "snap_total", None)
+        if _st is not None:
+            _st.setStyleSheet(
+                _table_qss + "QTableWidget#snapTable{border-top:1px solid %s;}" % line)
         # 分段页签：软件原生风格——圆角底槽 + 选中态渐变高亮（同「正式服/测试服」）
+        # 2026-12-15：原先未选中态用半透明 rgba，切到宣纸/格纹等浅色皮肤时会直接
+        # 透成透明、看不见按钮边界。改用当前皮肤的不透明实底（与其它界面的
+        # 输入框/卡片同源：frame 作底、card_hi 作 hover），换任何皮肤都有底色。
+        _sk = skin_of(CUR_SKIN.get("key"))
+        seg_bg = _sk.get("frame") or _sk.get("card") or "#F0E7DE"
+        seg_hover = _sk.get("card_hi") or _sk.get("panel") or "#FCFBF8"
+        drop_bg = _sk.get("card") or seg_bg
         if CUR_SKIN.get("key") == "ink":
-            seg_bg = 'rgba(22,19,15,0.05)'
-            seg_hover = 'rgba(22,19,15,0.10)'
             seg_sel = 'qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #1B6E63,stop:1 #2E8B7E)'
         else:
-            seg_bg = 'rgba(255,255,255,0.055)'
-            seg_hover = 'rgba(255,255,255,0.10)'
             seg_sel = 'qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0A84FF,stop:1 #6E5BFF)'
         seg_sel_fg = '#FFFFFF'
+        # 表格整块用 QFrame#setCard，框的底色/圆角/半透明全部继承全局 QSS 的
+        # setCard 定义（build_qss 会按门派皮肤算好 alpha，跟名剑大会等界面同源）。
+        # 这里不要再写死 setCard 实色——会盖掉全局的半透明规则，做成不透明。
         tab_qss = (
             "QPushButton#snapSeg{background:%s;border:1px solid %s;border-radius:8px;"
             "color:%s;font-size:12.5px;font-weight:600;padding:0 14px;min-width:58px;}"
@@ -26238,7 +27072,7 @@ class MainWindow(QMainWindow):
             "border-radius:8px;color:%s;font-size:12px;padding:4px 10px;}"
             "QPushButton#snapDrop:hover{border-color:%s;}"
             % (seg_bg, line, sub, fg, seg_hover, seg_sel, seg_sel_fg,
-               seg_bg, line, fg, accent))
+               drop_bg, line, fg, accent))
         pg = getattr(self, "snap_page", None)
         if pg is not None:
             pg.setStyleSheet(tab_qss)
@@ -26256,9 +27090,11 @@ class MainWindow(QMainWindow):
     # ── 秘境统计页（读茗伊 dungeon_stat.v3.db）─────────────────────────────
     def _build_page_dungeon(self):
         """游戏内「秘境统计」页：信息列 + 动态秘境进度列（每格 done/total）。"""
-        pg = QWidget()
+        # 同角色统计页：整块套 setCard 大框，与其它界面一致，换皮肤有底色。
+        pg = QFrame()
+        pg.setObjectName('setCard')
         v = QVBoxLayout(pg)
-        v.setContentsMargins(0, 0, 0, 0)
+        v.setContentsMargins(10, 8, 10, 8)
         v.setSpacing(6)
 
         bh = QHBoxLayout(); bh.setSpacing(8)
@@ -26906,6 +27742,11 @@ class MainWindow(QMainWindow):
 
     def _snap_tab(self, name):
         """顶部页签切换：角色统计 + 秘境统计有内容，其余空壳。"""
+        # 2026-12-15：用户要求「装备统计」页签点击后直接跳到配装属性页（stack 索引 14）。
+        # 装备统计本来就是空壳，配装属性页才是真正的装备数据（本地茗伊快照 + JCL 算法）。
+        if name == "装备统计":
+            self._switch_page(14)
+            return
         try:
             idx = self.SNAP_TABS.index(name)
         except ValueError:
@@ -27138,12 +27979,21 @@ class MainWindow(QMainWindow):
         t.setRowCount(0)   # 冲掉上一批 cellWidget（金钱图标）
         self._snap_shown_rows = list(rows)
         self._snap_filling = True
+        # 合计移到表格下方的固定合计条（snap_total），不占滚动区行——
+        # 角色多时合计行藏在表格底部看不到，用户反馈过。
         t.setRowCount(len(rows))
         base = getattr(self, "_snap_fg", "#EAF0FA")
         gold = getattr(self, "_snap_gold", "#D3B25C")
         col_w = {k: 0 for k in fixed_keys}
+        # 通宝按账号去重：coin.owner 相同视为同一账号，只在首行显示数值，
+        # 其余行显示「同账号」。行已经过排序，首行即当前排序下最靠前的角色。
+        seen_coin_owners = set()
         for i, r in enumerate(rows):
             detail = self._snap_detail(r)
+            owner = self._snap_coin_owner(r)
+            coin_dup = bool(owner) and owner in seen_coin_owners
+            if owner:
+                seen_coin_owners.add(owner)
             for c0, key in enumerate(vis):
                 c = c0
                 if key == "money":
@@ -27163,7 +28013,7 @@ class MainWindow(QMainWindow):
                             w += fm.horizontalAdvance(num) + self.SNAP_MONEY_ICON_SIZE.get(k, (13, 12))[0]
                         col_w["money"] = max(col_w["money"], w + 8)   # 内边距 + 余量
                     continue
-                txt, is_gold = self._snap_cell(r, key)
+                txt, is_gold = self._snap_cell(r, key, coin_dup=coin_dup)
                 if key in col_w:
                     # QSS 里 item 左右各 8px padding，余量要够 16px+，否则长数字出省略号
                     col_w[key] = max(col_w[key], t.fontMetrics().horizontalAdvance(txt) + 22)
@@ -27175,9 +28025,54 @@ class MainWindow(QMainWindow):
                 it.setToolTip(detail)     # 悬停整行 → 自绘气泡显示该角色全部信息
                 t.setItem(i, c, it)
 
+        # ── 合计：数值列累加当前显示的角色，填到表格下方固定合计条 ──────
+        tt = getattr(self, "snap_total", None)
+        if tt is not None:
+            tt.setColumnCount(len(vis))
+            tt.setRowCount(1 if rows else 0)
+        if rows and tt is not None:
+            for c0, key in enumerate(vis):
+                c = c0
+                if key == "name":
+                    txt = "合计（%d人）" % len(rows)
+                elif key == "money":
+                    txt = None       # 金钱走图标 QLabel，下面单独填
+                else:
+                    sm = self._snap_sum_num(rows, key)
+                    txt = ("%d" % sm) if sm is not None else ""
+                if key == "money":
+                    total_cu = self._snap_sum_num(rows, "money")
+                    money_obj = (mingyi_money.copper_to_money(total_cu)
+                                 if mingyi_money and hasattr(mingyi_money, "copper_to_money")
+                                 else None)
+                    if money_obj is None and mingyi_money:
+                        # 没有反向转换函数就手工拆金/银/铜
+                        g, rem = divmod(int(total_cu or 0), 10000)
+                        s, cp = divmod(rem, 100)
+                        money_obj = {"nGold": g, "nSilver": s, "nCopper": cp}
+                    lb = QLabel(self._snap_money_html(money_obj))
+                    lb.setTextFormat(Qt.RichText)
+                    lb.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
+                    lb.setStyleSheet("QLabel{background:transparent;border:none;color:%s;"
+                                     "font-size:11.5px;font-weight:bold;}" % gold)
+                    tt.setCellWidget(0, c, lb)
+                else:
+                    it = QTableWidgetItem(txt)
+                    it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter
+                                        if key not in text_keys
+                                        else Qt.AlignLeft | Qt.AlignVCenter)
+                    it.setForeground(QBrush(QColor(gold)))
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                    tt.setItem(0, c, it)
+                if key in col_w and txt:
+                    col_w[key] = max(col_w[key], t.fontMetrics().horizontalAdvance(txt) + 22)
+
         for key, w in col_w.items():
             if w and key in vis:
-                t.setColumnWidth(vis.index(key), w)
+                c = vis.index(key)
+                t.setColumnWidth(c, w)
+                if self.snap_total is not None:
+                    self.snap_total.setColumnWidth(c, w)
 
         # 当前排序列表头标 ↓/↑（给表头文字加标识，需多留 ~14px 免被截）
         if vis and sk in vis:
@@ -29157,7 +30052,28 @@ class MainWindow(QMainWindow):
         if pm is None or pm.isNull():
             pm = self._pz_ench_pixmap(tag, 18)
         if pm is not None and not pm.isNull():
-            icon_lb.setPixmap(pm)
+            # 2026-12-15：内置/在线图标源普遍 48×48，而附魔格是 18×18。
+            # QLabel setPixmap 不缩放，大图只露左上角一块 → 图标底部被「挡住」。
+            # 第二次修（用户：「图标底下被截断了 刚才也没改成」）：18×18 的
+            # label 自己带 1px QSS 边框，真正画 pixmap 的内容区只有 16×16
+            # （contentsRect=(1,1,16,16)），按 18 缩放照样右下被裁 2px。
+            # 这里一律按 **内容区** 尺寸 × DPR 缩放，整枚图标才落在框内。
+            icon_lb.ensurePolished()
+            _cr = icon_lb.contentsRect()
+            _sz = int(icon_lb.width() or 18)
+            _cw = _cr.width() if 0 < _cr.width() < _sz else max(1, _sz - 2)
+            _ch = _cr.height() if 0 < _cr.height() < (icon_lb.height() or 18) \
+                else max(1, int(icon_lb.height() or 18) - 2)
+            _dpr = 1.0
+            _scr = QGuiApplication.primaryScreen()
+            if _scr:
+                _dpr = _scr.devicePixelRatio() or 1.0
+            _scaled = pm.scaled(max(1, int(round(_cw * _dpr))),
+                                max(1, int(round(_ch * _dpr))),
+                                Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            _scaled.setDevicePixelRatio(_dpr)
+            icon_lb.setAlignment(Qt.AlignCenter)
+            icon_lb.setPixmap(_scaled)
             icon_lb.setVisible(True)
         else:
             icon_lb.clear()
@@ -29447,7 +30363,7 @@ class MainWindow(QMainWindow):
         if not tok:
             self._pz_api_fail("还没有填 JX3API 令牌")
             return
-        if self.pz_api_worker is not None and self.pz_api_worker.isRunning():
+        if self.pz_api_worker is not None:
             return
         self.pz_lb_state.setText("在线查询中…")
         # 套装/心法位立刻换成在线语义，别再挂着本机角色的「第1套 / 某心法」；
@@ -29458,8 +30374,14 @@ class MainWindow(QMainWindow):
         self.pz_api_worker = w
         key = (name, server)
         w.done.connect(lambda r, k=key: self._pz_api_done(r, k))
-        w.finished.connect(lambda: setattr(self, "pz_api_worker", None))
+        w.finished.connect(self._pz_api_worker_done)
         w.start()
+
+    def _pz_api_worker_done(self):
+        _retire_slot(self, "pz_api_worker", self.sender())
+
+    def _pz_api_box_worker_done(self):
+        _retire_slot(self, "pz_api_box_worker", self.sender())
 
     def _pz_api_done(self, r, key):
         # 对称守卫：在线查询在途时用户切回本机，结果回来不能盖掉本机右侧。
@@ -29502,30 +30424,37 @@ class MainWindow(QMainWindow):
                 tabs.append((tab, nm))
         if not tabs:
             return
-        if self.pz_api_box_worker is not None and self.pz_api_box_worker.isRunning():
+        if self.pz_api_box_worker is not None:
             return
         w = PzBoxEquipWorker(tabs, set_groups, self)
-
-        def _got(out):
-            if getattr(self, "pz_src", "local") != "api":
-                return   # 魔盒详情在途期间已切回本机：丢弃，别重画在线数据
-            self.pz_api_box_eq.update(out or {})
-            if getattr(w, "set_defs", None):
-                self.pz_api_set_defs.update(w.set_defs)
-            MainWindow._PZ_PM_CACHE.clear()
-            self._pz_render_api(data, cached=True)
-            # 12-11 用户截图发现：魔盒详情还没回来时点装备，浮层只显示 API
-            # 那半截（无特效/品质/装分），之后 box 数据到了也不会自动补。
-            # 这里把当前开着的浮层重开一次，用刚到的 box_eq 补齐完整详情。
-            key = getattr(self, "_pz_pop_key", None)
-            pop = getattr(self, "_pz_pop", None)
-            if key and pop is not None and pop.isVisible():
-                self._pz_detail_open(key)
-
-        w.done.connect(_got)
-        w.finished.connect(lambda: setattr(self, "pz_api_box_worker", None))
+        # 渲染要用的在线装备数据挂在 worker 上：回调里用 sender() 认回自己，
+        # 不用闭包捕获 w（闭包挂在 w 自己的信号上会形成 w→回调→w 的循环垃圾）
+        w._render_data = data
+        w.done.connect(self._pz_api_box_eq_done)
+        w.finished.connect(self._pz_api_box_worker_done)
         self.pz_api_box_worker = w
         w.start()
+
+    def _pz_api_box_eq_done(self, out):
+        """魔盒装备详情回来了：合并并重画在线那套（sender() 即发出信号的 worker）"""
+        w = self.sender()
+        if w is None or getattr(self, "pz_src", "local") != "api":
+            return   # 魔盒详情在途期间已切回本机：丢弃，别重画在线数据
+        self.pz_api_box_eq.update(out or {})
+        if getattr(w, "set_defs", None):
+            self.pz_api_set_defs.update(w.set_defs)
+        MainWindow._PZ_PM_CACHE.clear()
+        data = getattr(w, "_render_data", None)
+        if data is None:
+            return
+        self._pz_render_api(data, cached=True)
+        # 12-11 用户截图发现：魔盒详情还没回来时点装备，浮层只显示 API
+        # 那半截（无特效/品质/装分），之后 box 数据到了也不会自动补。
+        # 这里把当前开着的浮层重开一次，用刚到的 box_eq 补齐完整详情。
+        key = getattr(self, "_pz_pop_key", None)
+        pop = getattr(self, "_pz_pop", None)
+        if key and pop is not None and pop.isVisible():
+            self._pz_detail_open(key)
 
     def _pz_api_fail(self, msg):
         """在线查不到：清空页面 + 一行原因；从首页跳过来的再补一个说明。"""
@@ -31328,11 +32257,14 @@ class MainWindow(QMainWindow):
         社区结果标注来源、只补空缺，绝不覆盖 JX3API 的权威值。
         """
         tok = str(self.cfg.get("jx3api_token") or "").strip()
+        relay = BoxApi.jx3_relay_enabled()
         role = self._qiyu_role() or {}
-        if tok:
-            # 付费路：只查 event 分区（原来 force=True 根本不查 event）
+        if tok or relay:
+            # 付费路 / 免费查询通道：只查 event 分区（原来 force=True 根本不查 event）
             self._char_card_refresh(only=self._qiyu_role_index(), parts=("event",))
-            self.qiyu_hint.setFullText("正在从 JX3API 查询触发时间（消耗 1 次付费调用）…")
+            self.qiyu_hint.setFullText(
+                "正在从 JX3API 查询触发时间（消耗 1 次付费调用）…" if tok
+                else "正在通过免费查询通道查询触发时间…")
             return
         self._qiyu_community_sync(role)
 
@@ -31511,7 +32443,11 @@ class MainWindow(QMainWindow):
         self.char_chip_box = DotPill("未连接") if INK_UI["on"] else QLabel("未连接")
         self.char_chip_box.setObjectName("charChip")
         if INK_UI["on"]:
-            self.char_chip_box.setContentsMargins(12, 0, 0, 0)
+            # 浅墨：左侧给那枚 6px 墨点让位；深色不再画点，左右留白对称
+            if is_light_skin(skin_of(CUR_SKIN["key"])):
+                self.char_chip_box.setContentsMargins(12, 0, 0, 0)
+            else:
+                self.char_chip_box.setContentsMargins(0, 0, 0, 0)
         self.char_chip_box.setFixedHeight(24 if INK_UI["on"] else 20)
         self.char_chip_box.setProperty("pill", "1")   # 第一行那枚状态胶囊（区别于后缀）
         r1.addWidget(self.char_chip_box)
@@ -32500,6 +33436,16 @@ class MainWindow(QMainWindow):
             return
         if len(slots) == n:
             return
+        # 2026-12-15 闪退修复：销毁旧卡片前先收起悬停气泡、把队列里指向
+        # 旧卡片的 ToolTip 事件处理掉，避免 deleteLater 后过滤器打到已失效对象。
+        _app = QApplication.instance()
+        _ctrl = getattr(_app, "_tip_ctrl", None) if _app is not None else None
+        if _ctrl is not None and _qt_alive(getattr(_ctrl, "card", None)):
+            try:
+                _ctrl.card.hide()
+            except Exception:
+                pass
+        _app.processEvents() if _app is not None else None
         # 清空整行（含两端 stretch）
         while row.count():
             it = row.takeAt(0)
@@ -32559,6 +33505,90 @@ class MainWindow(QMainWindow):
             f"已保存 · 名片按新顺序显示（{len(roles)} 张）")
         self._char_sync_title()
 
+    def _char_fill_relay_tong(self):
+        """用免费中转给缺帮会的角色补一次（添加角色后自动触发）
+
+        所有添加方式（角色搜索 / 推栏 / 本机 / 魔盒 / 茗伊快照 / 恢复）最终都会
+        走 _char_fill_roles，这里统一兜底：中转免令牌、不扣 JX3API 额度，只查
+        「帮会还空着且 24 小时内没试过」的角色；查完（含无帮会）写时间戳防反复。
+        """
+        if getattr(self, "_char_demo", False) or getattr(self, "no_save", False):
+            return
+        if not BoxApi.jx3_relay_enabled():
+            return
+        inflight = getattr(self, "_char_tong_inflight", None)
+        if inflight is None:
+            inflight = self._char_tong_inflight = set()
+        w = getattr(self, "_char_tong_worker", None)
+        if w is not None:
+            # 上一轮还在跑（或 finished 回调还没跑）：等它结束再扫一次，新加的不会漏
+            self._char_tong_again = True
+            return
+        now = time.time()
+        targets = []
+        for r in self._char_visible_roles():
+            jid = str(r.get("jx3id") or "")
+            if not jid or jid in inflight:
+                continue
+            ent = self.char_card_cache.get(jid) or {}
+            ident = ent.get("identity") or {}
+            if str(ident.get("tongName") or "").strip():
+                continue
+            try:
+                last = float(ent.get("relay_tong_at") or 0)
+            except (TypeError, ValueError):
+                last = 0.0
+            if last and now - last < 86400:
+                continue
+            targets.append(r)
+        if not targets:
+            return
+        inflight.update(str(r.get("jx3id") or "") for r in targets)
+        w = RelayTongWorker(self, targets)
+        w.one.connect(self._char_relay_tong_done)
+        w.finished.connect(self._char_tong_finished)
+        self._char_tong_worker = w
+        w.start()
+
+    def _char_relay_tong_done(self, jid, res):
+        jid = str(jid or "")
+        inflight = getattr(self, "_char_tong_inflight", None)
+        if inflight is not None:
+            inflight.discard(jid)
+        res = res or {}
+        ent = dict(self.char_card_cache.get(jid) or {})
+        ent["relay_tong_at"] = time.time()
+        ok = bool(res.get("ok"))
+        d = res.get("detail") or {}
+        if ok and isinstance(d, dict) and d:
+            ident = dict(ent.get("identity") or {})
+            for k in ("roleName", "serverName", "zoneName", "roleId", "globalId",
+                      "forceName", "bodyName", "campName", "tongName", "tongId"):
+                v = d.get(k)
+                if v not in (None, "") and not str(ident.get(k) or "").strip():
+                    ident[k] = v
+            if ident:
+                ent["identity"] = ident
+            hist = _role_history(d)
+            if hist:
+                ent["history"] = hist
+        self.char_card_cache[jid] = ent
+        self._char_cache_save()
+        if ok:
+            c = self._char_card_for(jid)
+            if c is not None:
+                c.set_tong((ent.get("identity") or {}).get("tongName") or "", "ok")
+
+    def _char_tong_finished(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_char_tong_worker", None)
+        _retire_slot(self, "_char_tong_worker", w)
+        if getattr(self, "_char_tong_again", False):
+            self._char_tong_again = False
+            QTimer.singleShot(0, self._char_fill_relay_tong)
+
     def _char_fill_roles(self):
         """把魔盒角色依次铺到横向卡片墙；至少 5 张，末尾永远留一个加号空位。
 
@@ -32596,6 +33626,8 @@ class MainWindow(QMainWindow):
         # 同步启动 CharStatusWorker/成就线程会和 UI 抢 CPU，实测窗口晚出来
         # 一秒多；延后到下一轮事件，界面先显示在用户面前。
         QTimer.singleShot(0, self._char_load_cards)
+        # 缺帮会的角色（不限添加方式）用免费中转补一次，免令牌不扣额度
+        QTimer.singleShot(0, self._char_fill_relay_tong)
 
     def _char_refresh_one(self, i):
         """名片右上角 ↻：只刷这一张卡（免费渠道 + 有令牌时补身份/名片）
@@ -32609,6 +33641,7 @@ class MainWindow(QMainWindow):
         r = roles[int(i)]
         name = str(r.get("name") or r.get("jx3id") or "这个角色")
         tok = str(self.cfg.get("jx3api_token") or "").strip()
+        ready = bool(tok or BoxApi.jx3_relay_enabled())
         # 免费数据（在线 / 装分 / 名片图 / 获赞）只刷这一个；
         # 单卡 ↻ 是手动入口，允许那 1 次 JX3API 批量在线补真实在线 / 帮会
         n, st = self._char_status_refresh(force=True, only=int(i), paid=True)
@@ -32616,8 +33649,8 @@ class MainWindow(QMainWindow):
             self._char_live(f"「{name}」正在刷新中…结束后会自动补一次", hold=8)
         elif st == "demo":
             pass
-        elif tok:
-            # 有令牌：接着补身份细节与奇遇，反馈由下面那轮写
+        elif ready:
+            # 有令牌 / 免费通道：接着补身份细节与奇遇，反馈由下面那轮写
             self._char_live(f"正在刷新「{name}」（含 JX3API 补查）…", hold=30)
         elif n:
             self._char_live(f"正在刷新「{name}」的在线 / 装分 / 名片…", hold=20)
@@ -32626,7 +33659,7 @@ class MainWindow(QMainWindow):
         # 魔盒成就（资历 / 绝世·普通奇遇）也跟着这张卡刷；按角色各自的
         # 账号 token 查，切过号的旧角色同样能补。
         self._char_stat_refresh(only=int(i))
-        if tok:
+        if ready:
             self._char_card_refresh(only=int(i), force=True)
 
     def _char_slot_clicked(self, i):
@@ -33217,7 +34250,9 @@ class MainWindow(QMainWindow):
         if not roles or (not tok and not role_tokens):
             return
         w = getattr(self, "_char_stat_worker", None)
-        if w is not None and w.isRunning():
+        if w is not None:
+            # 上一轮还没走完（含 finished 回调排队中）：等它结束再补一轮
+            self._char_stat_again = True
             return
         done_map = getattr(self, "box_role_done", None) or {}
         stats = getattr(self, "box_role_stats", None) or {}
@@ -33288,10 +34323,15 @@ class MainWindow(QMainWindow):
         self._save_cfg()
         self._char_stat_apply(jid, st)
 
-    def _char_stat_finished(self):
-        if self._char_stat_worker is not None:
-            self._char_stat_worker.deleteLater()
-            self._char_stat_worker = None
+    def _char_stat_finished(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_char_stat_worker", None)
+        _retire_slot(self, "_char_stat_worker", w)
+        if getattr(self, "_char_stat_again", False):
+            self._char_stat_again = False
+            QTimer.singleShot(60, lambda: self._char_stat_refresh())
 
     def _char_event_counts(self, jid, ev=None):
         """名片底部那行用的 (绝世, 普通) 已触发数
@@ -33433,7 +34473,7 @@ class MainWindow(QMainWindow):
         if not plan:
             return 0, "fresh"
         w = getattr(self, "_char_status_worker", None)
-        if w is not None and w.isRunning():
+        if w is not None:
             if force:
                 # 正在刷的时候又点了「全部刷新」/ 保存了票据：这一轮结束后补跑一次，
                 # 否则这次点击会被静默丢掉（保存票据后一直不刷新就是这么来的）
@@ -33567,11 +34607,12 @@ class MainWindow(QMainWindow):
             if data.get("like") is not None:
                 c.set_like(data.get("like"))
 
-    def _char_status_batch_done(self):
-        w = getattr(self, "_char_status_worker", None)
-        self._char_status_worker = None
-        if w is not None:
-            w.deleteLater()
+    def _char_status_batch_done(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_char_status_worker", None)
+        _retire_slot(self, "_char_status_worker", w)
         n = int(getattr(self, "_char_status_count", 0) or 0)
         self._char_status_count = 0
         if getattr(self, "_char_status_again", False):
@@ -33757,9 +34798,11 @@ class MainWindow(QMainWindow):
         if isinstance(only, bool):        # 旧信号会把 checked 一起传进来
             only = None
         token = str(self.cfg.get("jx3api_token") or "").strip()
-        if not token:
+        relay = BoxApi.jx3_relay_enabled()
+        if not (token or relay):
             self._char_sync_title(
-                "身份细节与奇遇需 JX3API 令牌；名片/在线/装分已走免费渠道")
+                "身份细节与奇遇需 JX3API 令牌（免费查询通道暂不可用）；"
+                "名片/在线/装分已走免费渠道")
             return
         roles = self._char_visible_roles()
         if only is not None:
@@ -33774,6 +34817,10 @@ class MainWindow(QMainWindow):
                 item_parts = ["identity", "card"]
             else:
                 item_parts = self._char_due_parts(jid)
+            if not token and "card" in item_parts:
+                # 中转的名片接口要 VIP（免令牌用不了），没自带令牌时
+                # 别去撞这个必然 403 的请求，只查中转能给的 identity / event
+                item_parts = [p for p in item_parts if p != "card"]
             if item_parts:
                 plan.append({"role": r, "parts": item_parts, "prev": prev})
         if not plan:
@@ -33786,8 +34833,8 @@ class MainWindow(QMainWindow):
             self._char_sync_title()
             return
         running = getattr(self, "_char_card_worker", None)
-        if running is not None and running.isRunning():
-            # 上一轮还没跑完：把这次点击记下来，跑完立刻补做。
+        if running is not None:
+            # 上一轮还没跑完（含 finished 回调排队中）：把这次点击记下来，跑完立刻补做。
             # 以前这里直接 return，点「全部刷新」会整下被吃掉，
             # 表面看就是「只刷新了第一个」（那一轮只含 1 个角色）。
             self._char_card_again = (only, force)
@@ -33831,7 +34878,12 @@ class MainWindow(QMainWindow):
         if c is not None:
             self._char_apply_card(c, out)
 
-    def _char_card_batch_done(self):
+    def _char_card_batch_done(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_char_card_worker", None)
+        _retire_slot(self, "_char_card_worker", w)
         self.btn_char_card_refresh.setEnabled(True)
         last = int(self.cfg.get("char_api_calls_last") or 0)
         total = int(self.cfg.get("char_api_calls") or 0)
@@ -33944,7 +34996,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_char_demo", False):
             return
         w = getattr(self, "_char_worker", None)
-        if w is not None and w.isRunning():
+        if w is not None:
             # 以前这里直接 return，点了完全没动静 —— 用户会以为「卡住了，
             # 只能关掉重进」。现在说清楚还在等什么、关掉浏览器也会自动重开。
             self._char_live(
@@ -33964,13 +35016,15 @@ class MainWindow(QMainWindow):
         self._char_worker = w
         w.start()
 
-    def _char_worker_done(self):
+    def _char_worker_done(self, w=None):
+        if w is None:
+            w = self.sender()
+        if w is None:
+            w = getattr(self, "_char_worker", None)
+        _retire_slot(self, "_char_worker", w)
         self.btn_char_box.setEnabled(True)
         # 一个角色都没读出来：按钮改成「重试连接」，给一条明确的补救路径
         self.btn_char_box.setText("连接魔盒" if (self.char_roles or []) else "重试连接")
-        if self._char_worker is not None:
-            self._char_worker.deleteLater()
-            self._char_worker = None
 
     def _char_on_token(self, tok):
         # 复用成就页的 token 变量：这边登录完，成就页切过去就能直接用
@@ -34122,7 +35176,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_char_demo", False) or getattr(self, "no_save", False):
             return
         w = getattr(self, "_quota_worker", None)
-        if w is not None and w.isRunning():
+        if w is not None:
             return
         at = float(self._api_quota().get("at") or 0)
         if not force and at and (time.time() - at) < self.QUOTA_TTL:
@@ -34130,9 +35184,12 @@ class MainWindow(QMainWindow):
         w = TokenStatsWorker(tok, self)
         w.got.connect(self._api_quota_apply)
         w.bad.connect(self._api_quota_fail)
-        w.finished.connect(lambda: setattr(self, "_quota_worker", None))
+        w.finished.connect(self._quota_worker_done)
         self._quota_worker = w
         w.start()
+
+    def _quota_worker_done(self):
+        _retire_slot(self, "_quota_worker", self.sender())
 
     def _api_quota_apply(self, d):
         q = dict(d or {})
@@ -34181,9 +35238,13 @@ class MainWindow(QMainWindow):
             self._api_quota_refresh(force=True)
         # 2026-12-08：保存令牌只查额度（不计次），不再自动补查身份 / 名片。
         # 那几项花的是用户自己的 JX3API 额度，明确交给手动刷新。
-        hint = ("令牌已保存；身份 / 名片不会自动补查，"
-                "点「全部刷新」或卡片 ↻ 才调用 API（消耗额度）") if tok else \
-               "令牌已清空；身份 / 名片不再查询，在线 / 装分仍走免费渠道"
+        if tok:
+            hint = ("令牌已保存；身份 / 名片不会自动补查，"
+                    "点「全部刷新」或卡片 ↻ 才调用 API（消耗额度）")
+        elif BoxApi.jx3_relay_enabled():
+            hint = ("令牌已清空；免费查询通道仍开着，身份 / 奇遇 / 搜索继续走中转")
+        else:
+            hint = "令牌已清空；身份 / 名片不再查询，在线 / 装分仍走免费渠道"
         self.char_api_state.setText(hint)
         self._char_live(hint, hold=15)   # 提示栏留久一点，别一闪而过
 
@@ -34263,15 +35324,18 @@ class MainWindow(QMainWindow):
                     "ticket 已保存（还没读到角色，连上魔盒后会自动验证）")
             return False
         w = getattr(self, "_ticket_probe", None)
-        if w is not None and w.isRunning():
+        if w is not None:
             return False
         w = TicketProbe(self, tk, pairs[:3])    # 最多试 3 个，够判断票死没死
         w.ok.connect(self._char_ticket_ok)
         w.bad.connect(self._char_ticket_bad)
-        w.finished.connect(lambda: setattr(self, "_ticket_probe", None))
+        w.finished.connect(self._ticket_probe_done)
         self._ticket_probe = w
         w.start()
         return True
+
+    def _ticket_probe_done(self):
+        _retire_slot(self, "_ticket_probe", self.sender())
 
     def _char_ticket_ok(self, txt):
         self._char_dot_set("ticket", True)
@@ -34523,6 +35587,10 @@ class MainWindow(QMainWindow):
             target = "noir"
         else:
             target = "ink"
+        # 必须同时写 self.theme_mode：_save_cfg 落盘用的是 self.theme_mode，
+        # 只改 self.cfg 会在 apply_skin 里把旧模式（system）写回 config.json，
+        # 深色下退出再开就变回「跟随系统」（2026-12-15 用户反馈的 bug）。
+        self.theme_mode = key
         self.cfg["theme_mode"] = key
         if target != self.skin:
             self.apply_skin(target)
@@ -34669,7 +35737,8 @@ class MainWindow(QMainWindow):
         if getattr(self, "lb_datasrc", None) is not None:
             self.lb_datasrc.setText(
                 "魔盒成就库 + 本地客户端"
-                + ("+ JX3API" if str(self.cfg.get("jx3api_token") or "").strip() else ""))
+                + ("+ JX3API" if str(self.cfg.get("jx3api_token") or "").strip() else "")
+                + ("+ 免费查询通道" if BoxApi.jx3_relay_enabled() else ""))
 
     def _clear_all_cache_confirm(self):
         """恢复初始状态：确认 → 删除本软件全部本地数据 → 自动重启。
@@ -34844,7 +35913,6 @@ class MainWindow(QMainWindow):
             ("魔盒 JX3Box", "https://www.jx3box.com"),
             ("侠迹", "https://gei5.com"),
             ("剑网三万能工作台", "https://www.wanglaoshi.cc/"),
-            ("MiCan 咪罐助手", "https://www.jx3box.com/pvp/108467"),
         ):
             dv.addWidget(LinkLabel(f"{label}　{url}", url))
 
@@ -35972,6 +37040,11 @@ QLabel#charChip {{
     border-radius: 11px;
     padding: 0 10px;
 }}
+/* 墨白版式角色卡的帮会行（原来在构造里内联写死浅墨色，深色看不清） */
+QLabel#charIdentityLine {{
+    font-size: 11px; color: #3E3A34;
+    background: transparent; border: none;
+}}
 QLabel#charRole {{ font-size: 13px; color: {C_TEXT}; }}
 /* 令牌 / 票据标签后的状态点（v1.77）：绿=有效，红=失效，灰=没验证过 */
 QLabel#charDot {{
@@ -36960,6 +38033,58 @@ def _qss_pal(skin=None):
     return pal
 
 
+def _solidify_dark_frames(qss, sk):
+    """深色皮肤：把「有边框的半透明框」按纸底预混成不透明色。
+
+    背景格纹（92° 细斜纹，4px 周期）画在 PaperRoot 最底层；只要框还带
+    rgba 背景/半透明，格纹就会从框内和 1px 描边上透出来，在圆角弧线上
+    形成一圈亮点（用户反复反馈「框上有点」）。过去逐控件追加不透明覆盖，
+    每加一个新控件/新样式就又漏——这里统一预混：把带真边框规则里的
+    background/border 的 rgba 按当前纸底合成 rgb，视觉上等价于叠在纸上，
+    但格纹再也透不出来。`border: none` 的分隔线/底纹、`color` 等不动。
+    """
+    bg = sk.get("bg") or ("#1C1A17",)
+    base = QColor(bg[0] if isinstance(bg, (list, tuple)) else bg)
+    br, bgc, bb = base.red(), base.green(), base.blue()
+    rgba_re = re.compile(
+        r"rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([0-9.]+)\s*\)")
+
+    def _mix(m):
+        r, g, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        a = max(0.0, min(1.0, float(m.group(4))))
+        return "rgb(%d,%d,%d)" % (int(round(br + (r - br) * a)),
+                                  int(round(bgc + (g - bgc) * a)),
+                                  int(round(bb + (b - bb) * a)))
+
+    def _has_frame(body):
+        for bm in re.finditer(r"border(?:-[a-z]+)?\s*:\s*([^;]+)", body):
+            v = bm.group(1).strip().lower()
+            if v and not v.startswith("none") and not v.startswith("0"):
+                return True
+        return False
+
+    def _fix_decl(dm):
+        prop, val = dm.group(1), dm.group(2)
+        nv = rgba_re.sub(_mix, val)
+        if (prop.lower().startswith("background")
+                and re.search(r"\btransparent\b", nv)):
+            # 透明底的框也会透格纹：按纸底给个不透明底色
+            nv = re.sub(r"\btransparent\b",
+                        "rgb(%d,%d,%d)" % (br, bgc, bb), nv)
+        return prop + nv
+
+    def _rule(m):
+        sel, body = m.group(1), m.group(2)
+        if not _has_frame(body):
+            return m.group(0)
+        nb = re.sub(
+            r"((?:background(?:-color)?|border(?:-[a-z]+)?)\s*:\s*)([^;]*)",
+            _fix_decl, body)
+        return sel + "{" + nb + "}"
+
+    return re.sub(r"([^{}]+)\{([^{}]*)\}", _rule, qss)
+
+
 def build_qss(skin=None):
     """按皮肤生成样式表（强调色不变，只把玻璃面/描边染上这点偏色）
 
@@ -37023,6 +38148,11 @@ def build_qss(skin=None):
     # 同一优先级下写在后面就盖住前面，不用去动上面这份大模板）
     if sk.get("qss"):
         s = s + "\n" + str(sk["qss"])
+    # 深色皮肤（无门派底图时）：把带边框的半透明框按纸底预混成不透明，
+    # 背景格纹不会从框里/框边透出来形成一圈亮点。门派底图铺在背景上会盖住
+    # 格纹，此时保留半透明以便底图透出。
+    if not is_light_skin(sk) and not SCHOOL_BG.get("key"):
+        s = _solidify_dark_frames(s, sk)
     # 选了门派底图（只在深色主题铺图）：左栏从实心暖墨改成半透明，
     # 底图才能从导航栏下面透出来；留一点压暗保证白字仍读得清。
     if SCHOOL_BG.get("key") and not is_light_skin(sk):
@@ -37141,6 +38271,29 @@ QFrame#roleCard[active="true"]:hover, QFrame#tierCard[on="true"]:hover {{
           "    background-color: %s !important;\n"
           "    border-color: %s !important;\n"
           "    padding-top: 1px; padding-left: 1px; }\n" % (_press_bg, _press_bd))
+    # 2026-12-15：深色 + 门派底图（noir + 七秀/唐门…）没走 `_solidify_dark_frames`，
+    # 边框还是 rgba 半透明；Qt 画圆角描边时在弧线接缝处重复采样、alpha 叠加，
+    # 弧线上就会冒出一串亮点、圆环（问号按钮）看着像一串珠子（用户：「这不全是点」）。
+    # 与浅色墨白那段的处理一致：只把 border 系列的 rgba 按深色卡面预混成不透明 rgb。
+    # 背景保持半透明 (setCard/sideBar/connField 不改)，门派底图照样透得出来。
+    if SCHOOL_BG.get("key") and not is_light_skin(sk):
+        _bgv = sk.get("bg") or ("#1C1A17",)
+        _bbase = sk.get("frame") or (_bgv[0] if isinstance(_bgv, (list, tuple)) else _bgv)
+        _bcol = QColor(_bbase)
+        _br0, _bg0, _bb0 = _bcol.red(), _bcol.green(), _bcol.blue()
+
+        def _opaque_dark_border(m):
+            a = max(0.0, min(1.0, float(m.group(5))))
+            return "%srgb(%d,%d,%d)" % (
+                m.group(1),
+                int(round(_br0 * (1.0 - a) + int(m.group(2)) * a)),
+                int(round(_bg0 * (1.0 - a) + int(m.group(3)) * a)),
+                int(round(_bb0 * (1.0 - a) + int(m.group(4)) * a)))
+
+        s = re.sub(
+            r"(border(?:-[a-z]+)*\s*:[^;{}]*?)rgba\(\s*(\d{1,3})\s*,\s*"
+            r"(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*([0-9.]+)\s*\)",
+            _opaque_dark_border, s)
     return s
 
 
@@ -39418,6 +40571,24 @@ def _shot_dlg(prefix):
     app.exec()
 
 
+def _shot_item(name, path):
+    """离屏渲染一张物品详情卡（1.14 起：验证打包后的魔盒详情页长相）
+
+    用法: 开心大侠v1.14.exe --shot-item 灵虫石像 D:/x.png
+    """
+    app = QApplication(sys.argv)
+    d = _box_item_detail(name)
+    if not d:
+        print("MISS", name)
+        return
+    dlg = BoxItemDialog(d)
+    dlg.show()
+    for _ in range(6):
+        app.processEvents()
+    ok = dlg.grab().save(path)
+    print("saved", path, ok, dlg.width(), dlg.height())
+    dlg.close()
+
 def _shot_pzcode(path):
     """渲染「导出配装码」弹窗，自检用（不带主窗，直接 grab 对话框）"""
     app = QApplication(sys.argv)
@@ -39467,6 +40638,44 @@ def _ocr_selftest():
     print(msg)
 
 
+def _wait_live_threads(budget=5.0):
+    """进程退出前等注册表里的 QThread 全部真正结束；全结束返回 True。
+
+    解释器析构时如果还有 QThread 在跑，shiboken 回收包装 / 注销模块全局会连带
+    析构仍在运行的 C++ QThread → Qt qFatal（退出码 0xC0000409）。窗口刚关时
+    后台的网络刷新、启动预热常常还差一点没跑完，必须在这里统一等干净。
+    """
+    try:
+        deadline = time.time() + max(0.1, float(budget))
+        for th in list(_LIVE_QTHREADS.values()):
+            try:
+                th.requestInterruption()
+            except Exception:       # noqa: BLE001
+                pass
+        while True:
+            alive = []
+            for th in list(_LIVE_QTHREADS.values()):
+                try:
+                    if not th.isFinished():
+                        alive.append(th)
+                except RuntimeError:
+                    pass
+            if not alive:
+                break
+            left = deadline - time.time()
+            if left <= 0:
+                return False
+            try:
+                alive[0].wait(max(10, int(min(left, 0.2) * 1000)))
+            except Exception:       # noqa: BLE001
+                pass
+        # 线程都已结束：清空注册表让包装对象在主线程安全释放（析构已结束的 QThread）
+        _LIVE_QTHREADS.clear()
+        return True
+    except Exception:               # noqa: BLE001
+        return False
+
+
 def _settle_threads(budget=15.0):
     """CLI 模式（--shot / --selftest）退出前把线程收干净
 
@@ -39489,6 +40698,7 @@ def _settle_threads(budget=15.0):
                 break
     except Exception:
         pass
+    _wait_live_threads(2.0)
     try:
         import threading
         _dead = time.time() + 8.0
@@ -40481,7 +41691,77 @@ def _splash_frames(n=36):
     return frames, w, h
 
 
+def _install_crash_log():
+    """闪退兜底：把未捕获异常和 C++ 致命信号写进 crash.log。
+
+    windowed 打包没有 stdout/stderr，PySide6 在 Qt 回调里抛异常时默认只会
+    让进程静默 abort（用户看到的「闪退」，没有任何提示）。这里挂 sys.excepthook
+    落盘 traceback，并用 faulthandler 抓段错误/非法访问，方便下次直接定位。
+    文件放在用户数据目录旁边，保留最近一次，写失败也绝不影响启动。
+    """
+    try:
+        p = BoxApi.data_dir() / "crash.log"
+        fh = open(str(p), "a", encoding="utf-8", buffering=1)
+        fh.write("\n===== 启动 %s =====\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+        fh.flush()
+        # 2026-12-15：windowed 包没有 stderr，Qt / C++ 的 qFatal 原文（例如
+        # 「QThread: Destroyed while thread is still running」）全丢了，只剩
+        # faulthandler 的栈。这里把 Python stderr 和 CRT fd 2 都接到 crash.log，
+        # 下次 abort 就能直接看到原因。
+        try:
+            sys.stderr = fh
+            os.dup2(fh.fileno(), 2)
+        except Exception:       # noqa: BLE001
+            pass
+        try:
+            faulthandler.enable(file=fh, all_threads=True)
+        except Exception:       # noqa: BLE001
+            pass
+
+        def _hook(t, v, tb):
+            try:
+                fh.write("\n----- 未捕获异常 -----\n")
+                traceback.print_exception(t, v, tb, file=fh)
+                fh.flush()
+            except Exception:       # noqa: BLE001
+                pass
+            sys.__excepthook__(t, v, tb)
+
+        sys.excepthook = _hook
+        # 2026-12-15：Qt 的 qFatal 原文（例如「QThread: Destroyed while thread
+        # is still running」）走 Qt 自己的消息通道，不经过 fd 2 —— 自定义消息
+        # 处理器把 Qt 日志一并写进 crash.log，下次 abort 能看到具体原因。
+        try:
+            from PySide6.QtCore import qInstallMessageHandler
+
+            def _qt_msg(mode, ctx, msg):
+                try:
+                    if msg:
+                        fh.write("[Qt] %s\n" % msg)
+                        fh.flush()
+                except Exception:   # noqa: BLE001
+                    pass
+
+            _install_crash_log._qt_msg = _qt_msg   # 保持强引用，防被 GC
+            qInstallMessageHandler(_qt_msg)
+        except Exception:       # noqa: BLE001
+            pass
+    except Exception:           # noqa: BLE001  日志是装饰性功能，绝不能拖垮启动
+        pass
+
+
 def main():
+    # 2026-12-15 闪退根治（20:13 现场：Fatal Python error: Aborted + Garbage-collecting）：
+    # 所有已抓到的崩溃（v1.13 两份 WER dump 的 shiboken 析构 Qt 包装栈、v1.14 的
+    # crash.log 栈与 QThreadStorage 警告）都发生在 Python 循环 GC 回收 PySide/Qt
+    # 对象图时——GC 在任意分配点（本次是 datetime.fromtimestamp 里 import time）
+    # 触发，去析构 Qt 包装对象，C++ 侧对象状态不对就直接 abort。
+    # 因此从进程入口关掉自动循环 GC：Qt 对象一律走引用计数在明确时机析构，绝不在
+    # 半途的分配点被循环 GC 连带回收。会话内少收集的纯 Python 环只有几十 KB。
+    try:
+        gc.disable()
+    except Exception:           # noqa: BLE001
+        pass
     if "--install-ring0" in sys.argv:
         _install_ring0_cli()
         return
@@ -40511,6 +41791,10 @@ def main():
     if "--shot-addrole" in sys.argv:
         _shot_addrole(sys.argv[sys.argv.index("--shot-addrole") + 1])
         return
+    if "--shot-item" in sys.argv:
+        _i = sys.argv.index("--shot-item")
+        _shot_item(sys.argv[_i + 1], sys.argv[_i + 2])
+        return
     if "--shot-dlg" in sys.argv:
         _shot_dlg(sys.argv[sys.argv.index("--shot-dlg") + 1])
         return
@@ -40524,6 +41808,13 @@ def main():
     # 必须在 QApplication 之前：QT_SCALE_FACTOR 只在平台插件初始化时读一次
     _apply_ui_fit()
 
+    _install_crash_log()             # 闪退兜底：任何未捕获异常/C++ 致命信号落盘
+    try:
+        if os.environ.get("JX3_DIAGCAP"):
+            import _diagcap as _DIAG
+            _DIAG.install()
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     _install_qt_zh_translator(app)   # Qt 原生右键菜单/对话框改中文（Undo→撤消 等）
     app.setApplicationName(APP_NAME)
@@ -40589,7 +41880,32 @@ def main():
     else:
         _boot_wait(140)          # 收尾再流一小段，趁动着的这一刻揭开
         splash.finish()
-    sys.exit(app.exec())
+    try:
+        if os.environ.get("JX3_DIAGCAP_AUTO"):
+            from PySide6.QtCore import QTimer as _DQT
+            import _diagcap as _DIAG
+            _DQT.singleShot(200, lambda: _DIAG.run_auto(w))
+    except Exception:
+        pass
+    _rc = app.exec()
+    # 正常退出也必须把后台 QThread 等干净：否则解释器析构时可能去销毁仍在
+    # 运行的 QThread（Qt qFatal → 0xC0000409）。预算内等不完（接口卡住）时
+    # 直接结束进程——配置/缓存已在 closeEvent 落盘，比崩在析构里可靠。
+    if not _wait_live_threads(5.0):
+        try:
+            os._exit(int(_rc or 0))
+        except Exception:       # noqa: BLE001
+            pass
+    # 2026-12-15：不走 Py_Finalize。解释器收尾时会强制跑一次循环 GC 并清理模块
+    # 全局，同样会在 shiboken 析构 Qt 包装时 abort（v1.13 的 WER dump 栈）。
+    # 配置/缓存已在 closeEvent 保存、日志逐行 flush，这里把缓冲刷掉后直接结束进程。
+    try:
+        for _s in (sys.stdout, sys.stderr):
+            if _s is not None:
+                _s.flush()
+    except Exception:           # noqa: BLE001
+        pass
+    os._exit(int(_rc or 0))
 
 
 if __name__ == "__main__":

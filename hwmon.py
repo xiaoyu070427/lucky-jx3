@@ -713,6 +713,23 @@ class _NVML_MEM(ctypes.Structure):
 NVML_CLOCK_GRAPHICS = 0
 NVML_TEMPERATURE_GPU = 0
 
+# nvml.dll 只加载一次并全进程复用：ctypes.WinDLL 每次实例化都会新造一套
+# _FuncPtr 类型对象（CDLL.__init__.<locals>._FuncPtr），面板反复开关会不断
+# 制造只能等 GC 回收的 ctypes 类型垃圾。
+_NVML_DLL = None
+_NVML_TRIED = False
+
+
+def _nvml_dll():
+    global _NVML_DLL, _NVML_TRIED
+    if not _NVML_TRIED:
+        _NVML_TRIED = True
+        try:
+            _NVML_DLL = ctypes.WinDLL("nvml.dll")
+        except Exception:                       # noqa: BLE001 没装 N 卡 / 老驱动
+            _NVML_DLL = None
+    return _NVML_DLL
+
 
 class Gpu:
     """NVIDIA 显卡：核心频率 / 温度 / 占用 / 显存"""
@@ -728,7 +745,9 @@ class Gpu:
 
     def _open_nvml(self):
         try:
-            d = ctypes.WinDLL("nvml.dll")
+            d = _nvml_dll()
+            if d is None:
+                return
             if d.nvmlInit_v2() != 0:
                 return
             n = ctypes.c_uint()

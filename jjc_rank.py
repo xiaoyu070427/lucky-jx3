@@ -16,8 +16,18 @@ import tuilan_rank as T
 # zoneName → {pvp_type: url prefix}，抓包时 /conf/server-mapping 的 mine 表
 _PREFIX_CACHE = {}
 
-
 # 名剑大会接口：统一走标准 HTTPS 直连（无任何 SNI 伪造/绕过分支）。
+_DIRECT_OPENER = None
+
+
+def _direct_opener():
+    """复用直连 opener：build_opener 每次新建 SSLContext+枚举根证书，还造环垃圾。"""
+    global _DIRECT_OPENER
+    if _DIRECT_OPENER is None:
+        import urllib.request
+        _DIRECT_OPENER = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}))
+    return _DIRECT_OPENER
 
 
 def _post_json(url, params, timeout=12):
@@ -37,8 +47,7 @@ def _post_json(url, params, timeout=12):
             return gzip.decompress(data)
         return data
     req = urllib.request.Request(url, data=raw, headers=hdrs, method='POST')
-    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with op.open(req, timeout=timeout) as resp:
+    with _direct_opener().open(req, timeout=timeout) as resp:
         txt = unzip(resp.read()).decode('utf-8', 'replace')
     return json.loads(txt)
 
@@ -49,9 +58,8 @@ def fetch_bytes(url, timeout=8):
     import urllib.request
     def _unzip(data):
         return gzip.decompress(data) if data[:2] == b'\x1f\x8b' else data
-    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    with op.open(req, timeout=timeout) as resp:
+    with _direct_opener().open(req, timeout=timeout) as resp:
         return _unzip(resp.read())
 
 

@@ -72,14 +72,23 @@ def is_newer(remote, local):
 
 
 # ── 网络 ────────────────────────────────────────────
+_UPD_OPENERS = None
+
+
 def _openers():
     """先按系统代理走，失败再试直连。
 
     有些机器上 HTTPS_PROXY 指着一个已经关掉的代理，urllib 会一直报错，
     但浏览器直连是好的 —— 所以直连要留一路兜底。
+    两个 opener 只建一次并复用（build_opener 每次新建 SSLContext 还会造环垃圾）。
     """
-    yield urllib.request.build_opener()
-    yield urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    global _UPD_OPENERS
+    if _UPD_OPENERS is None:
+        _UPD_OPENERS = (
+            urllib.request.build_opener(),
+            urllib.request.build_opener(urllib.request.ProxyHandler({})),
+        )
+    return _UPD_OPENERS
 
 
 def _get(url, timeout=20):
