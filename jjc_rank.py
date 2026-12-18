@@ -11,30 +11,122 @@ prefix 由 zone + pvpType 经 /conf/server-mapping 查表得到：
 global_role_id（SK01-…）从 indicator 的 role_info 里拿。
 """
 
+import gzip
+import http.client
+import json
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
 import tuilan_rank as T
 
-# zoneName → {pvp_type: url prefix}，抓包时 /conf/server-mapping 的 mine 表
-_PREFIX_CACHE = {}
+# 保护 /conf/server-mapping 首次拉取：避免并发线程读到未填完的空表
+_PREFIX_LOCK = threading.Lock()
 
 # 名剑大会接口：统一走标准 HTTPS 直连（无任何 SNI 伪造/绕过分支）。
 _DIRECT_OPENER = None
+_SSL_CTX = None
+_SSL_LOCK = threading.Lock()
+_TLS_CONNS = threading.local()
+
+
+def _ssl_ctx():
+    """模块级复用唯一 SSLContext，避免每次请求重复枚举 Windows 根证书库。"""
+    global _SSL_CTX
+    if _SSL_CTX is None:
+        with _SSL_LOCK:
+            if _SSL_CTX is None:
+                _SSL_CTX = ssl.create_default_context()
+    return _SSL_CTX
 
 
 def _direct_opener():
     """复用直连 opener：build_opener 每次新建 SSLContext+枚举根证书，还造环垃圾。"""
     global _DIRECT_OPENER
     if _DIRECT_OPENER is None:
-        import urllib.request
         _DIRECT_OPENER = urllib.request.build_opener(
             urllib.request.ProxyHandler({}))
     return _DIRECT_OPENER
 
 
+def _keepalive_post(url, raw, hdrs, timeout=12):
+    """线程本地 HTTPS Keep-Alive 复用：连续翻几十页只做一次 TCP+TLS 握手。"""
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != 'https' or not u.hostname:
+        return None
+    host = u.hostname
+    port = u.port or 443
+    req_path = u.path + (('?' + u.query) if u.query else '')
+    conns = getattr(_TLS_CONNS, 'map', None)
+    if conns is None:
+        conns = {}
+        _TLS_CONNS.map = conns
+    key = (host, port)
+    post_hdrs = dict(hdrs)
+    post_hdrs['Connection'] = 'keep-alive'
+    post_hdrs['Content-Length'] = str(len(raw))
+
+    for attempt in range(2):
+        conn = conns.get(key)
+        if conn is None:
+            conn = http.client.HTTPSConnection(
+                host, port, timeout=timeout, context=_ssl_ctx())
+            conns[key] = conn
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                try:
+                    conn.sock.settimeout(timeout)
+                except OSError:
+                    pass
+        try:
+            conn.request('POST', req_path, body=raw, headers=post_hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            if 300 <= resp.status < 400:
+                # 重定向交回 urllib 处理
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conns.pop(key, None)
+                return None
+            if resp.status >= 400:
+                raise urllib.error.HTTPError(
+                    url, resp.status, resp.reason, resp.headers, None)
+            if (resp.getheader('Connection') or '').lower() == 'close':
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conns.pop(key, None)
+            return data
+        except (http.client.HTTPException, ConnectionResetError,
+                BrokenPipeError, ConnectionAbortedError):
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conns.pop(key, None)
+            if attempt == 0:
+                continue
+            raise
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conns.pop(key, None)
+            raise
+    return None
+
+
 def _post_json(url, params, timeout=12):
-    """推栏 JSON POST：标准直连（显式绕过系统代理，和 pvp_badge 一致）。"""
-    import gzip
-    import json
-    import urllib.request
+    """推栏 JSON POST：标准直连 + 线程内 Keep-Alive 复用（显式绕过系统代理）。"""
     payload = dict(params or {})
     payload.setdefault('ts', T.make_ts())
     body = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
@@ -42,20 +134,23 @@ def _post_json(url, params, timeout=12):
     hdrs = T.load_headers()
     hdrs.pop('Content-Length', None)
     hdrs['X-Sk'] = T.sign_body(body)
+
     def unzip(data):
         if data[:2] == b'\x1f\x8b':
             return gzip.decompress(data)
         return data
-    req = urllib.request.Request(url, data=raw, headers=hdrs, method='POST')
-    with _direct_opener().open(req, timeout=timeout) as resp:
-        txt = unzip(resp.read()).decode('utf-8', 'replace')
+
+    data = _keepalive_post(url, raw, hdrs, timeout=timeout)
+    if data is None:
+        req = urllib.request.Request(url, data=raw, headers=hdrs, method='POST')
+        with _direct_opener().open(req, timeout=timeout) as resp:
+            data = resp.read()
+    txt = unzip(data).decode('utf-8', 'replace')
     return json.loads(txt)
 
 
 def fetch_bytes(url, timeout=8):
     """抓名剑大会静态资源（技能图标）：标准直连。"""
-    import gzip
-    import urllib.request
     def _unzip(data):
         return gzip.decompress(data) if data[:2] == b'\x1f\x8b' else data
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
@@ -64,10 +159,13 @@ def fetch_bytes(url, timeout=8):
 
 
 def _prefix_cache_data():
-    if not hasattr(T, '_jjc_prefix_cache'):
-        T._jjc_prefix_cache = [None]
-    if T._jjc_prefix_cache[0] is None:
-        T._jjc_prefix_cache[0] = {}
+    cached = getattr(T, '_jjc_prefix_cache', None)
+    if cached and cached[0]:
+        return cached[0]
+    with _PREFIX_LOCK:
+        cached = getattr(T, '_jjc_prefix_cache', None)
+        if cached and cached[0]:
+            return cached[0]
         m = {}
         try:
             j = _post_json(T.BASE + '/conf/server-mapping', {}, timeout=15)
@@ -79,8 +177,10 @@ def _prefix_cache_data():
                 m[(str(x.get('Name') or ''), pt)] = str(x.get('Value') or '').rstrip('/')
         except Exception:
             pass
-        T._jjc_prefix_cache[0] = m
-    return T._jjc_prefix_cache[0]
+        # 仅当拉到非空映射时才缓存；首次偶发网络失败不锁死成空表，下次调用可自动重试
+        if m:
+            T._jjc_prefix_cache = [m]
+        return m
 
 
 def prefix_for(zone, pvp_type=3):
@@ -130,6 +230,159 @@ def match_history(global_role_id, zone, pvp_type=3, size=10, cursor=0):
     return d or {}
 
 
+def iter_pages(path, base_params, page_size=20, max_pages=100, stop_check=None):
+    """按 cursor 逐页流式产出比赛批次（每页去重后立刻 yield），支持外部随时中断。
+
+    实测 /mine/match/history 与 /mine/match/person-history 都是 cursor 语义：
+    cursor=0/20/40… 每次给 page_size 条；末尾不足 page_size 或 more=False 即到底。
+    若首页即返回错误码（如 token 失效），不再静默吞掉而是抛 RuntimeError。
+    """
+    seen = set()
+    got_any = False
+    ps = max(1, int(page_size))
+    cursor = int(base_params.get('cursor') or 0)
+    misses = 0
+    last_err = ''
+    for _ in range(max(1, int(max_pages))):
+        if stop_check is not None and stop_check():
+            return
+        p = dict(base_params)
+        p['size'] = ps
+        p['cursor'] = int(cursor)
+        j = _post_json(path, p, timeout=20)
+        if stop_check is not None and stop_check():
+            return
+        if j.get('code') != 0:
+            last_err = '%s: %s' % (j.get('code'), j.get('msg'))
+            misses += 1
+            if not got_any:
+                if misses >= 2:
+                    raise RuntimeError(last_err)
+                time.sleep(0.2)
+                continue
+            cursor += ps
+            if misses >= 3:
+                break
+            time.sleep(0.15)
+            continue
+        d = j.get('data')
+        rows = d if isinstance(d, list) else ((d or {}).get('data') or [])
+        if not isinstance(rows, list) or not rows:
+            if not got_any:
+                break
+            if isinstance(d, dict) and d.get('more') is False:
+                break
+            misses += 1
+            cursor += ps
+            if misses >= 2:
+                break
+            time.sleep(0.1)
+            continue
+        misses = 0
+        batch = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            mid = r.get('match_id') or r.get('id')
+            key = str(mid) if mid else ('%s-%s' % (cursor, len(seen)))
+            if key in seen:
+                continue
+            seen.add(key)
+            batch.append(r)
+        if batch:
+            got_any = True
+            yield batch
+        if isinstance(d, dict) and d.get('more') is False:
+            break
+        if len(rows) < ps and not (isinstance(d, dict) and d.get('more') is True):
+            break
+        nxt = (d or {}).get('cursor') if isinstance(d, dict) else None
+        try:
+            next_cur = int(nxt) if nxt is not None else cursor + len(rows)
+        except (TypeError, ValueError):
+            next_cur = cursor + len(rows)
+        if next_cur <= cursor:
+            if not batch:
+                break
+            next_cur = cursor + len(rows)
+        cursor = next_cur
+
+
+def _all_pages(path, base_params, page_size=20, max_pages=100, stop_check=None):
+    """按 cursor 翻页取全量比赛列表（复用 iter_pages）。"""
+    out = []
+    for batch in iter_pages(path, base_params, page_size=page_size,
+                            max_pages=max_pages, stop_check=stop_check):
+        out.extend(batch)
+    return out
+
+
+def match_history_all(global_role_id, zone='双线区', pvp_type=3, page_size=20):
+    """自己的全部最近比赛（推栏 App 就是按 cursor 一页页拉完后展示）。"""
+    gid = str(global_role_id or '').strip()
+    if not gid:
+        return []
+    return _all_pages(prefix_for(zone, pvp_type) + '/mine/match/history',
+                      {'global_role_id': gid}, page_size=page_size)
+
+
+def person_home(person_id):
+    """他人主页：拿 role_id / zone / server，才能再取全量战绩指标。"""
+    j = T._post('/mine/performance/home-page',
+                {'person_id': str(person_id or '')}, timeout=15)
+    if j.get('code') != 0:
+        return {}
+    return j.get('data') or {}
+
+
+def role_indicator(role_id, zone, server):
+    """他人全量战绩指标：{indicator:[{metrics:[{win_count,total_count,...}],
+    performance:{mmr,win_count,total_count,...}}]}。推栏「他的战绩」统计卡就是它。"""
+    j = T._post('/role/indicator',
+                {'role_id': str(role_id or ''), 'zone': zone, 'server': server},
+                timeout=15)
+    if j.get('code') != 0:
+        return {}
+    return j.get('data') or {}
+
+
+def person_summary(person_id, pvp_type=3):
+    """他人完整场次/胜场/胜率/MMR：优先 /role/indicator，按模式匹配。"""
+    home = person_home(person_id)
+    ri = home.get('role_info') or {}
+    data = role_indicator(ri.get('role_id'), ri.get('zone') or '',
+                          ri.get('server') or '') if ri else {}
+    want = int(pvp_type or 3)
+    picked = None
+    for blk in (data.get('indicator') or []):
+        for mt in (blk.get('metrics') or []):
+            pt = mt.get('pvp_type')
+            try:
+                pt = int(pt)
+            except (TypeError, ValueError):
+                pt = 0
+            if pt == want:
+                picked = mt
+                break
+        if picked is not None:
+            break
+    if picked is None:
+        # 没精确匹配就取总场次最多的那项，至少不会把 20 场当全部
+        cands = [m for b in (data.get('indicator') or [])
+                 for m in (b.get('metrics') or [])]
+        if cands:
+            picked = max(cands, key=lambda m: int(m.get('total_count') or 0))
+    perf = (picked or {}).get('performance') or {}
+    total = int(perf.get('total_count') or (picked or {}).get('total_count') or 0)
+    wins = int(perf.get('win_count') or (picked or {}).get('win_count') or 0)
+    rate = int(round(wins * 100.0 / total)) if total else 0
+    return {'home': home, 'role_info': ri, 'indicator': picked,
+            'total': total, 'wins': wins, 'rate': rate,
+            'mmr': int(perf.get('mmr') or 0),
+            'grade': perf.get('grade') or 0,
+            'ranking': perf.get('ranking') or ''}
+
+
 def match_detail(match_id, zone='双线区', pvp_type=3):
     """单场详情（推栏「综合统计」页数据源）。
 
@@ -165,20 +418,44 @@ def match_replay(match_id, zone='双线区', pvp_type=3):
     return j.get('data') or {}
 
 
-def person_history(person_id, zone='双线区', pvp_type=3, size=10):
+def person_history(person_id, zone='双线区', pvp_type=3, size=10, cursor=0):
     """查看其他玩家的比赛记录（推栏「点进对手 → 他的战绩」）。
 
     参数 person_id（比赛详情 players_info 里拿到的 32 位 hex）。
-    返回结构同 match_history（{data:[...],total,cursor,more}），size 控制条数。
+    cursor 必须显式传：服务端靠它翻页，不传永远只有第一页 20 场。
     """
     j = _post(prefix_for(zone, pvp_type), '/mine/match/person-history',
-              dict(person_id=str(person_id), size=int(size)), timeout=15)
+              dict(person_id=str(person_id), size=int(size), cursor=int(cursor)),
+              timeout=15)
     if j.get('code') != 0:
         raise RuntimeError('%s: %s' % (j.get('code'), j.get('msg')))
     d = j.get('data')
     if isinstance(d, list):
         return dict(data=d, total=len(d), cursor=0, more=False)
     return d or {}
+
+
+def person_history_iter(person_id, zone='双线区', pvp_type=3, page_size=20,
+                        stop_check=None):
+    """流式逐页产出他人比赛（首屏 0.3s 出前 20 场，后续后台增量补全，支持关窗即停）。"""
+    pid = str(person_id or '').strip()
+    if not pid:
+        return
+    for batch in iter_pages(prefix_for(zone, pvp_type) + '/mine/match/person-history',
+                            {'person_id': pid}, page_size=page_size,
+                            stop_check=stop_check):
+        yield batch
+
+
+def person_history_all(person_id, zone='双线区', pvp_type=3, page_size=20,
+                       stop_check=None):
+    """他人全部比赛（推栏能翻到几百场，旧版只取首页 20 场）。"""
+    pid = str(person_id or '').strip()
+    if not pid:
+        return []
+    return _all_pages(prefix_for(zone, pvp_type) + '/mine/match/person-history',
+                      {'person_id': pid}, page_size=page_size,
+                      stop_check=stop_check)
 
 
 def badge_rank(global_role_id, role_id, zone, server):
@@ -200,11 +477,82 @@ def fetch_all(role_id, zone, server, pvp_type=3, matches=10):
     ind = indicator(role_id, zone, server, pvp_type)
     info = ind.get('role_info') or {}
     gid = info.get('global_role_id') or ''
-    skills = kungfu(gid, zone, pvp_type) if gid else []
-    hist = match_history(gid, zone, pvp_type, size=matches) if gid else {}
-    rank_name = badge_rank(gid, role_id, zone, server) if gid else ''
+    if gid:
+        # 拿到 global_role_id 后，技能 / 全部最近比赛 / 徽章段位互不依赖，并发拉取缩短等待
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_skills = pool.submit(kungfu, gid, zone, pvp_type)
+            f_hist = pool.submit(match_history_all, gid, zone, pvp_type, 20)
+            f_rank = pool.submit(badge_rank, gid, role_id, zone, server)
+            skills = f_skills.result()
+            hist_rows = f_hist.result()
+            rank_name = f_rank.result()
+    else:
+        skills, hist_rows, rank_name = [], [], ''
+    hist = {'data': hist_rows, 'total': len(hist_rows), 'cursor': len(hist_rows),
+            'more': False}
     return dict(role_info=info, indicator=ind, skills=skills,
                 history=hist, rank_name=rank_name)
+
+
+# ── 名剑大会排行榜（2026-12-16 从推栏 RN bundle 逆向）──────────────────
+# bundle 模块 4301（接口封装）/ 4300（上分榜）/ 4310（个人榜）/ 4311（战队榜）：
+#   /mine/arena/time-tag            {type:'role'|'corp'}  → {week,month,defaultWeek}
+#   /mine/arena/top200              {typeName,tag,heiMaBang} → 个人榜 / 上分榜
+#   /mine/arena/top200corp          {typeName,tag}        → 战队榜
+#   /mine/arena/find-role-gid       {...,globalId}        → 我的个人名次
+#   /mine/arena/find-self-corp-info {typeName,tag,globalId} → 我的战队名次
+# 全部复用 tuilan_rank 的 X-Sk 签名 + 标准 HTTPS 直连，不花 JX3API 额度。
+
+
+def arena_time_tag(zone, pvp_type=3, kind='role'):
+    """周/月可选标签：{week:[50,51], month:[11,12], defaultWeek:51}。"""
+    j = _post(prefix_for(zone, pvp_type), '/mine/arena/time-tag',
+              {'type': 'corp' if kind == 'corp' else 'role'}, timeout=15)
+    if j.get('code') != 0:
+        raise RuntimeError('%s: %s' % (j.get('code'), j.get('msg')))
+    return j.get('data') or {}
+
+
+def arena_top(zone, pvp_type=3, tab='person', type_name='week', tag=51, limit=1000):
+    """榜单列表。tab: heima(上分) / person(个人) / team(战队)。
+
+    每项字段：个人榜 rankNum/score/winRate/upNum/personInfo{force,forceIcon,
+    server,zone,roleName,person{avatarUrl,medalUrl,nickName}}；
+    战队榜 corpsId/corpName/zone/server/score/rankNum/upNum/winRate/
+    win_count/total_count。
+    """
+    team = (tab == 'team')
+    path = '/mine/arena/top200corp' if team else '/mine/arena/top200'
+    p = {'typeName': 'month' if type_name == 'month' else 'week', 'tag': int(tag)}
+    if not team:
+        p['heiMaBang'] = (tab == 'heima')
+    j = _post(prefix_for(zone, pvp_type), path, p, timeout=20)
+    if j.get('code') != 0:
+        raise RuntimeError('%s: %s' % (j.get('code'), j.get('msg')))
+    data = j.get('data') or []
+    # 抓包实测：这个接口一次就给 1000 名（个人榜 / 上分榜 / 战队榜都一样，
+    # 额外传 size/page/cursor 也不改变结果），不是 endpoint 名字里的 200。
+    return list(data)[:max(1, int(limit))] if isinstance(data, list) else []
+
+
+def arena_my_rank(zone, pvp_type=3, tab='person', type_name='week', tag=51,
+                  global_id=''):
+    """我的名次；没打过/未上榜时服务端返回空 data（或 code 非 0）→ None。"""
+    gid = str(global_id or '').strip()
+    if not gid:
+        return None
+    team = (tab == 'team')
+    path = ('/mine/arena/find-self-corp-info' if team
+            else '/mine/arena/find-role-gid')
+    p = {'typeName': 'month' if type_name == 'month' else 'week',
+         'tag': int(tag), 'globalId': gid}
+    if not team:
+        p['heiMaBang'] = (tab == 'heima')
+    j = _post(prefix_for(zone, pvp_type), path, p, timeout=15)
+    if j.get('code') != 0:
+        return None
+    d = j.get('data')
+    return d if isinstance(d, dict) and d else None
 
 
 if __name__ == '__main__':

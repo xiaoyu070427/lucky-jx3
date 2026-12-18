@@ -662,8 +662,9 @@ def find_client_root(override=""):
                 break
             p = nxt
     cands.extend(_GAME_HINTS)
-    if not cands:
-        cands.extend(live_client_roots())
+    for r in live_client_roots():
+        if r and r not in cands:
+            cands.append(r)
     for c in cands:
         if c and os.path.isdir(os.path.join(c, "interface", "my#data")):
             return c

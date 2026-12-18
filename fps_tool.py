@@ -69,19 +69,18 @@ _DIR_HINT = re.compile(r"^(bin|game|jx3|seasungame|kingsoft|zhcn|zhcn_hd|enus)",
 # ── 字节定位 / 校验 ────────────────────────────────────────────────
 def find_sites(data: bytes) -> dict:
     """返回 {key: [命中偏移...]}；Post 必须紧跟在 Pre + Wild 之后"""
-    hay = data.decode(LATIN1)
     out = {}
     for s in SITES:
-        needle = s["pre"].decode(LATIN1)
+        needle = s["pre"]
         post = s["post"]
-        step = len(s["pre"]) + s["wild"]
+        step = len(needle) + s["wild"]
         hits = []
-        idx = hay.find(needle)
+        idx = data.find(needle)
         while idx >= 0:
             p = idx + step
             if p + len(post) <= len(data) and data[p:p + len(post)] == post:
                 hits.append(idx)
-            idx = hay.find(needle, idx + 1)
+            idx = data.find(needle, idx + 1)
         out[s["key"]] = hits
     return out
 
@@ -114,7 +113,7 @@ def scan_file(path) -> dict:
         else:
             states[s["key"]] = None
             bad += 1
-    return {"data": data, "size": len(data), "md5": md5_file(path),
+    return {"data": data, "size": len(data), "md5": hashlib.md5(data).hexdigest(),
             "hits": hits, "states": states, "bad": bad}
 
 

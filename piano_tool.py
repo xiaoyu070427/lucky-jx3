@@ -37,8 +37,8 @@ SHARP_BASE = {
     73: 72, 75: 74, 78: 77, 80: 79, 82: 81,
     84: 83,   # 音域框上边界外扩一个半音时可达
 }
-# 降号音同理：靠「-」把键盘降半音后按右侧白键（音高+1 的白键）
-FLAT_BASE = {p + 1: p for p in KEY_MAP if p + 1 <= 84}
+# 降号音同理：靠「-」把键盘降半音后按右侧白键（音高+1 的白键，即按下 p 得到 p-1）
+FLAT_BASE = {p - 1: p for p in KEY_MAP if p - 1 >= 36}
 
 LOW_PITCH, HIGH_PITCH = 36, 84
 _KEY_NAME_LIST = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]

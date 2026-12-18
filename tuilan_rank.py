@@ -55,6 +55,29 @@ _TICKET_ITER = 200000
 _UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
        '(KHTML, like Gecko) Chrome/120.0 Safari/537.36')
 _token_cache = {'v': None}          # None=未取；''=取过但没有
+_DIRECT_OPENER = None
+_TICKET_OPENERS = None
+_HEADERS_CACHE = {}                 # path -> (mtime_ns, size, extra_dict)
+
+
+def _direct_opener():
+    """m.pvp.xoyo.com 统一走标准 HTTPS 直连（绕过系统代理，与 jjc_rank / 主程序一致）。"""
+    global _DIRECT_OPENER
+    if _DIRECT_OPENER is None:
+        _DIRECT_OPENER = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}))
+    return _DIRECT_OPENER
+
+
+def _ticket_openers():
+    """拉 GitHub / jsDelivr 默认票：系统代理优先，失败回退直连，模块级复用。"""
+    global _TICKET_OPENERS
+    if _TICKET_OPENERS is None:
+        _TICKET_OPENERS = (
+            urllib.request.build_opener(),
+            _direct_opener(),
+        )
+    return _TICKET_OPENERS
 
 
 def _ticket_decrypt(text):
@@ -83,16 +106,17 @@ def _ticket_decrypt(text):
 def _default_ticket():
     """从作者 GitHub 拉默认 ticket（密文解密），失败返回 ''。"""
     for url in DEFAULT_TICKET_URLS:
-        try:
-            req = urllib.request.Request(
-                url, headers={'User-Agent': _UA, 'Cache-Control': 'no-cache'})
-            with urllib.request.urlopen(req, timeout=12) as r:
-                txt = r.read().decode('utf-8', 'replace').strip()
-            tk = _ticket_decrypt(txt).splitlines()[0].strip() if txt else ''
-            if len(tk) >= 20:
-                return tk
-        except Exception:
-            continue
+        for op in _ticket_openers():
+            try:
+                req = urllib.request.Request(
+                    url, headers={'User-Agent': _UA, 'Cache-Control': 'no-cache'})
+                with op.open(req, timeout=12) as r:
+                    txt = r.read().decode('utf-8', 'replace').strip()
+                tk = _ticket_decrypt(txt).splitlines()[0].strip() if txt else ''
+                if len(tk) >= 20:
+                    return tk
+            except Exception:
+                continue
     return ''
 
 
@@ -137,9 +161,18 @@ def load_headers(path=None):
         'User-Agent': 'okhttp/3.12.2',
     }
     p = path or _HEADERS_FILE
-    try:                              # 抓包文件里的非凭据字段（deviceid 等）可选带上
-        with open(p, encoding='utf-8') as f:
-            extra = json.load(f) or {}
+    try:                              # 抓包文件里的非凭据字段（deviceid 等）按 mtime 缓存
+        st = os.stat(p)
+        sig = (st.st_mtime_ns, st.st_size)
+        cached = _HEADERS_CACHE.get(p)
+        if cached and cached[0] == sig:
+            extra = cached[1]
+        else:
+            with open(p, encoding='utf-8') as f:
+                extra = json.load(f) or {}
+            if not isinstance(extra, dict):
+                extra = {}
+            _HEADERS_CACHE[p] = (sig, extra)
         for k in ('deviceid',):
             if extra.get(k):
                 h[k] = extra[k]
@@ -150,7 +183,7 @@ def load_headers(path=None):
 
 
 def _post(path, params, headers=None, timeout=20):
-    """推栏 JSON POST：标准直连。"""
+    """推栏 JSON POST：标准直连（模块级直连 opener，与 jjc_rank 策略一致）。"""
     payload = dict(params or {})
     payload.setdefault('ts', make_ts())
     body = json.dumps(payload, ensure_ascii=False,
@@ -160,7 +193,7 @@ def _post(path, params, headers=None, timeout=20):
     hdrs['X-Sk'] = sign_body(body.decode('utf-8'))
     req = urllib.request.Request(BASE + path, data=body, headers=hdrs,
                                  method='POST')
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _direct_opener().open(req, timeout=timeout) as resp:
         raw = resp.read()
     if raw[:2] == b'\x1f\x8b':
         raw = gzip.decompress(raw)

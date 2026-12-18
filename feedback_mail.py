@@ -22,19 +22,29 @@ _DEFAULTS = {
     "enabled": False,
     "endpoint": "",
     "token": "",
+    "insecure": False,
 }
 
-# 服务端可能是自签证书的反代地址；关闭主机名/链校验，避免用户环境报错。
+# 默认启用标准 TLS 证书校验（*.20070427.com 已配正规通配证书）；
+# 若用户自建了自签证书的反代，可在 %APPDATA% 覆盖配置里显式设 "insecure": true。
 _SSL_CTX = ssl.create_default_context()
-_SSL_CTX.check_hostname = False
-_SSL_CTX.verify_mode = ssl.CERT_NONE
+_SSL_CTX_INSECURE = None
 _TIMEOUT = 15
 _FEEDBACK_OPENER = None
+_FEEDBACK_OPENER_INSECURE = None
 
 
-def _feedback_opener():
+def _feedback_opener(insecure=False):
     """反馈发送复用同一个 opener（避免每发一次就新建 SSLContext/Handler 环垃圾）。"""
-    global _FEEDBACK_OPENER
+    global _FEEDBACK_OPENER, _FEEDBACK_OPENER_INSECURE, _SSL_CTX_INSECURE
+    if insecure:
+        if _FEEDBACK_OPENER_INSECURE is None:
+            _SSL_CTX_INSECURE = ssl.create_default_context()
+            _SSL_CTX_INSECURE.check_hostname = False
+            _SSL_CTX_INSECURE.verify_mode = ssl.CERT_NONE
+            _FEEDBACK_OPENER_INSECURE = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=_SSL_CTX_INSECURE))
+        return _FEEDBACK_OPENER_INSECURE
     if _FEEDBACK_OPENER is None:
         _FEEDBACK_OPENER = urllib.request.build_opener(
             urllib.request.HTTPSHandler(context=_SSL_CTX))
@@ -106,7 +116,7 @@ def send_feedback(text, contact="", meta=None, cfg=None):
     # 有人可能配置了不走代理的内网地址；让 urllib 按实际情况处理，
     # 这里不做强制 no_proxy，交给系统环境变量（用户目录配置可自行调整）。
     # opener 模块级复用一次：每次 build_opener 都会建 SSLContext/Handler 环垃圾。
-    opener = _feedback_opener()
+    opener = _feedback_opener(insecure=bool(cfg.get("insecure")))
     req = urllib.request.Request(
         endpoint,
         data=payload,

@@ -43,6 +43,7 @@ from pathlib import Path
 
 # ── 接口地址 ────────────────────────────────────────
 BOX_HOME = "https://www.jx3box.com/"
+BOX_LOGIN = "https://www.jx3box.com/account/login"
 # 成就百科（游戏里点成就的「攻略」就跳这里）
 # 常规：/cj/{一级分类 Sub}/{分组 Detail}
 # 五甲：/cj/top_five/{Sub}/{Detail}
@@ -100,8 +101,37 @@ def token_file() -> Path:
     return data_dir() / "box_token.json"
 
 
+def _profile_name_file() -> Path:
+    return data_dir() / "box_profile_name.txt"
+
+
+def _cleanup_old_profiles(keep_name: str):
+    """顺手清理之前被锁住而轮换留下的旧 box_profile_* 目录（删不掉就跳过）。"""
+    root = data_dir()
+    try:
+        for p in root.iterdir():
+            if p.is_dir() and p.name != keep_name and (
+                p.name == "box_profile" or p.name.startswith("box_profile_")
+            ):
+                try:
+                    shutil.rmtree(p)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def profile_dir() -> Path:
-    d = data_dir() / "box_profile"
+    name = "box_profile"
+    try:
+        nf = _profile_name_file()
+        if nf.is_file():
+            s = nf.read_text(encoding="utf-8").strip()
+            if s and "/" not in s and "\\" not in s and ".." not in s:
+                name = s
+    except OSError:
+        pass
+    d = data_dir() / name
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError:
@@ -319,12 +349,13 @@ def ensure_browser(url: str = BOX_HOME):
 
 
 def reset_for_switch():
-    """切换账号：彻底清掉旧登录态，避免浏览器缓存把旧账号带回来。
+    """切换账号：彻底清掉旧登录态，避免浏览器已登录魔盒或文件锁把旧账号带回来。
 
-    1) 让当前调试浏览器优雅退出（Browser.close）；
-    2) 删掉整个独立 profile（Cookie / localStorage / Service Worker 全清）；
-    3) 删掉 token 与 session 文件。下次 ensure_browser 会开一个全新、
-       没有任何登录态的浏览器，用户扫码/登录的就是新账号。
+    1) 若当前调试浏览器仍在运行，先通过 CDP 主动清空全部 Cookie 与 jx3box.com
+       的本地存储（localStorage / IndexedDB / Cache），再发送 Browser.close 退出；
+    2) 删除整个独立 profile 目录；若 Windows 上仍有残留浏览器进程锁住目录导致删不掉，
+       自动轮换到一个全新的 box_profile_<ts> 目录，100% 保证不会复用旧登录态；
+    3) 删掉 token 与 session 文件（不动 box_role_tokens.json，旧角色各自令牌保留）。
     """
     port = _load_session()
     if port:
@@ -332,6 +363,17 @@ def reset_for_switch():
             info = _local_json(port, "/json/version", timeout=3.0)
             ws = _ws_connect(info["webSocketDebuggerUrl"], timeout=5.0)
             try:
+                # 1) 主动清 Cookie 和魔盒站点存储，防止浏览器没退干净时旧登录态残留
+                for method, params in (
+                    ("Storage.clearCookies", {}),
+                    ("Network.clearBrowserCookies", {}),
+                    ("Storage.clearDataForOrigin",
+                     {"origin": "https://www.jx3box.com", "storageTypes": "all"}),
+                ):
+                    try:
+                        ws.call(method, params, timeout=3.0)
+                    except Exception:
+                        pass
                 ws.call("Browser.close", {}, timeout=5.0)
             except Exception:
                 pass
@@ -342,15 +384,28 @@ def reset_for_switch():
         except Exception:
             pass
         # 等浏览器进程退出，Windows 上要放开 profile 里的文件锁
-        time.sleep(1.5)
-    # 浏览器没退干净时 profile 可能删不掉，重试几次
+        time.sleep(1.2)
+    # 尝试删掉旧 profile；若仍被进程锁住，直接轮换到全新空目录，绝不复用脏目录
     d = profile_dir()
-    for _ in range(4):
+    removed = False
+    for _ in range(3):
         try:
-            shutil.rmtree(d)
-            break
+            if d.exists():
+                shutil.rmtree(d)
+            removed = not d.exists()
+            if removed:
+                break
         except OSError:
-            time.sleep(0.6)
+            time.sleep(0.5)
+    if not removed:
+        fresh_name = f"box_profile_{int(time.time() * 1000)}"
+        try:
+            _profile_name_file().write_text(fresh_name, encoding="utf-8")
+        except OSError:
+            pass
+        _cleanup_old_profiles(fresh_name)
+    else:
+        _cleanup_old_profiles(d.name)
     try:
         token_file().unlink(missing_ok=True)
     except OSError:
@@ -1306,7 +1361,7 @@ def _relay_get(path: str, params, timeout: float):
 
 
 def jx3api_get(path: str, token: str = "", ticket: str = "", params=None,
-               timeout: float = 15.0):
+               timeout: float = 15.0, skip_relay: bool = False):
     """调一次 JX3API，成功返回 detail 字段，失败抛 BoxError
 
     新版（2026-11 Go 重写）响应信封是 {"status": 200, "detail": ...}，
@@ -1317,7 +1372,7 @@ def jx3api_get(path: str, token: str = "", ticket: str = "", params=None,
     中转失败静默回退到直连 JX3API（需要自带令牌）。
     """
     _TLS.relay_used = False
-    if jx3_relay_enabled() and path in _RELAY_OPS:
+    if not skip_relay and jx3_relay_enabled() and path in _RELAY_OPS:
         try:
             d = _relay_get(path, params, timeout)
             _TLS.relay_used = True
@@ -1361,7 +1416,7 @@ def jx3api_get(path: str, token: str = "", ticket: str = "", params=None,
 
 
 def jx3api_role_detail(server: str, name: str, token: str = "", ticket: str = "",
-                       history: bool = False) -> dict:
+                       history: bool = False, skip_relay: bool = False) -> dict:
     """角色信息：区服 / 门派 / 阵营 / 帮会 / 角色 ID
 
     history=True 时多带一个 history=1：服务端会附上曾用名与帮会履历。
@@ -1370,7 +1425,7 @@ def jx3api_role_detail(server: str, name: str, token: str = "", ticket: str = ""
     params = {"server": server, "name": name}
     if history:
         params["history"] = 1
-    return jx3api_get("/role/detail", token, ticket, params) or {}
+    return jx3api_get("/role/detail", token, ticket, params, skip_relay=skip_relay) or {}
 
 
 def jx3api_role_detail_relay(server: str, name: str, history: bool = False,
