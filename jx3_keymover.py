@@ -38,11 +38,14 @@ import hmac
 import socket
 import difflib
 import math
+import calendar
 import random
 import time
 import gc
 import asyncio
 import base64
+import io
+import tempfile
 import string
 import ctypes
 import ctypes.wintypes as wintypes
@@ -55,7 +58,7 @@ import functools
 import http.cookiejar
 from collections import OrderedDict, deque
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode
 import urllib.request
 import urllib.error
@@ -73,7 +76,7 @@ from PySide6.QtGui import (
     QColor, QFont, QLinearGradient, QRadialGradient, QConicalGradient, QGradient, QBrush, QPainter,
     QPainterPath, QPen, QIcon, QPixmap, QCursor, QFontMetrics, QImage,
     QGuiApplication, QRegion, QDesktopServices, QPolygonF, QFontDatabase,
-    QActionGroup,
+    QActionGroup, QIntValidator,
 )
 from PySide6.QtWidgets import (
     QApplication, QWidget, QMainWindow, QFrame, QLabel, QLineEdit,
@@ -230,6 +233,14 @@ try:
     import feedback_mail  # 问题反馈：SMTP 邮件发送（配置在 jcl_data/feedback_config.json）
 except Exception:
     feedback_mail = None
+try:
+    import ledger_book  # 记账小本：本地账本读写（纯标准库）
+except Exception:
+    ledger_book = None
+try:
+    import cloud_sync as CloudSync  # 云端同步：个人设置/手动标记 加密上传到自建服务
+except Exception:
+    CloudSync = None
 
 # ── Windows 本地 OCR（识别科举题目，全部在本地完成，不上传截图） ──
 # 记下导入失败的真实原因：打包版（Nuitka onefile）里 winrt/_winrt.pyd 可能因
@@ -249,7 +260,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.15"
+APP_VER = "1.16"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -2110,6 +2121,17 @@ def jx3dat_merge(src_p: Path, dst_p: Path, groups) -> bool:
     return True
 
 
+def mig_want(rel, groups) -> bool:
+    """迁移页的分组过滤（文件级）；groups=None 表示全选。
+    userpreferences.jx3dat 只要勾了任一字段级分组就参与（字段级合并由调用方处理）。"""
+    if groups is None:
+        return True
+    g = mig_group(rel)
+    if g == "jx3dat":
+        return bool(set(groups) & set(JX3DAT_GROUPS))
+    return g in groups
+
+
 def dir_stats_groups(p: Path):
     """{分组key: [项数, 字节]}；jx3dat 按顶层键算项数，其余按文件算。"""
     out = {k: [0, 0] for k, _t, _d in MIG_GROUPS}
@@ -3326,6 +3348,278 @@ class FeedbackSendWorker(QThread):
             self.done.emit(False, "发送失败，请稍后重试。")
 
 
+class CloudSyncWorker(QThread):
+    """云端同步：拉取 / 解密 / 合并 / 上传都在后台线程，主线程只负责落盘和刷 UI。"""
+    done = Signal(bool, str, object, object, object)  # ok, msg, applied, baseline, new_rev
+
+    def __init__(self, mode, code, state, appdata, parent=None):
+        super().__init__(parent)
+        self.mode = str(mode or "merge")          # merge / pull / push
+        self.code = str(code or "")
+        self.state = dict(state or {})
+        self.appdata = str(appdata or "")
+        self.device = str(self.state.get("device") or "")
+
+    def _decode_entries(self, blob):
+        obj = CloudSync.decrypt_obj(self.code, blob) if blob else {}
+        if isinstance(obj, dict) and isinstance(obj.get("entries"), dict):
+            return obj["entries"]
+        return {}
+
+    def _newer_remote(self, local, remote, merged):
+        """合并结果里「云端更新」的那些 key（这些才需要写回本地）。"""
+        out = {}
+        for k, e in merged.items():
+            r = remote.get(k)
+            if r is None:
+                continue
+            l = local.get(k)
+            if l is None or float(r.get("t") or 0) > float(l.get("t") or 0):
+                out[k] = e
+        return out
+
+    def run(self):
+        try:
+            if CloudSync is None:
+                self.done.emit(False, "同步模块未就绪", {}, None, 0)
+                return
+            code = self.code
+            uid = CloudSync.uid_of(code)
+            baseline = self.state.get("entries") or {}
+            deleted = self.state.get("deleted") or {}
+            local = CloudSync.build_local_entries(self.appdata, baseline, deleted=deleted)
+            remote_raw = CloudSync.fetch(uid)
+            remote = {}
+            if remote_raw["exists"] and remote_raw["blob"]:
+                try:
+                    remote = self._decode_entries(remote_raw["blob"])
+                except CloudSync.SyncError:
+                    if self.mode != "push":
+                        raise
+                    remote = {}      # 覆盖上传：云端旧数据解不开也照样盖掉
+            applied = {}
+            if self.mode == "push":
+                final = local
+            elif self.mode == "pull":
+                final = remote
+                applied = dict(remote)
+            elif not baseline and remote:
+                # 本机第一次接入这个同步码（没有基线）：云端已有的 key 一律以云端为准，
+                # 否则新机刚生成的默认配置（t=现在）会把云端真实设置盖掉；本地独有的 key 保留。
+                final = dict(local)
+                for k, e in remote.items():
+                    final[k] = e
+                applied = dict(remote)
+            else:
+                final = CloudSync.merge_entries(local, remote)
+                applied = self._newer_remote(local, remote, final)
+            new_rev = remote_raw["rev"]
+            need_push = (self.mode == "push"
+                         or (self.mode == "merge" and (final != remote or not remote_raw["exists"])))
+            if need_push:
+                blob = CloudSync.encrypt_obj(code, {"v": 1, "device": self.device, "entries": final})
+                try:
+                    new_rev = CloudSync.push(uid, remote_raw["rev"], blob, self.device)
+                except CloudSync.SyncConflict as cf:
+                    # 云端刚被别的设备推过：拿最新版本再合并一次，成功就重试一次
+                    if self.mode == "push":
+                        new_rev = CloudSync.push(uid, cf.rev, blob, self.device)
+                    else:
+                        r2 = self._decode_entries(cf.blob)
+                        final2 = CloudSync.merge_entries(local, r2)
+                        applied = self._newer_remote(local, r2, final2)
+                        blob2 = CloudSync.encrypt_obj(code, {"v": 1, "device": self.device, "entries": final2})
+                        new_rev = CloudSync.push(uid, cf.rev, blob2, self.device)
+                        final = final2
+            self.done.emit(True, "", applied, CloudSync.baseline_of(final), new_rev)
+        except CloudSync.SyncError as e:
+            self.done.emit(False, str(e), {}, None, 0)
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(False, "同步失败：%s" % type(e).__name__, {}, None, 0)
+
+
+class CloudManageWorker(QThread):
+    """管理云端数据：读取云端全部记录（软件设置同步 + 角色设置备份），或删除选中记录。"""
+    done = Signal(bool, str, object)   # ok, msg, data
+
+    def __init__(self, mode, code, appdata="", sync_keys=None, mig=False,
+                 mig_slots=None, state=None, parent=None):
+        super().__init__(parent)
+        self.mode = str(mode or "load")        # load / delete
+        self.code = str(code or "")
+        self.appdata = str(appdata or "")
+        self.sync_keys = list(sync_keys or [])
+        self.mig = bool(mig)
+        self.mig_slots = [str(x) for x in (mig_slots or []) if str(x)]
+        self.state = dict(state or {})
+
+    def _load_sync(self):
+        uid = CloudSync.uid_of(self.code)
+        raw = CloudSync.fetch(uid)
+        if not raw["exists"] or not raw["blob"]:
+            return {"entries": {}, "blob_len": 0}
+        obj = CloudSync.decrypt_obj(self.code, raw["blob"])
+        entries = obj.get("entries") if isinstance(obj, dict) else {}
+        if not isinstance(entries, dict):
+            entries = {}
+        return {"entries": entries, "blob_len": len(raw["blob"] or "")}
+
+    @staticmethod
+    def _meta_of(obj, slot=""):
+        acc = str(obj.get("account") or "").strip()
+        if not acc:
+            s = str(obj.get("role") or "").strip()
+            if s.startswith("[") and "]" in s:
+                s = s.split("]", 1)[1].strip()
+            acc = s.split("/", 1)[0].strip() if "/" in s else ""
+        return {
+            "slot": str(slot or obj.get("slot") or ""),
+            "role": str(obj.get("role") or ""),
+            "account": acc,
+            "saved_at": float(obj.get("saved_at") or 0),
+            "groups": list(obj.get("groups") or []),
+            "files": int(obj.get("files") or 0),
+            "raw_size": int(obj.get("raw_size") or 0),
+            "zip_size": int(obj.get("zip_size") or 0),
+        }
+
+    def _load_mig(self):
+        uid = CloudSync.mig_uid(self.code)
+        raw = CloudSync.fetch(uid)
+        if not raw["exists"] or not raw["blob"]:
+            return {"metas": [], "blob_len": 0}
+        obj = CloudSync.decrypt_obj(self.code, raw["blob"])
+        if not isinstance(obj, dict):
+            raise CloudSync.SyncError("角色设置备份格式不对")
+        kind = obj.get("kind")
+        metas = []
+        if kind == "role-settings-index":
+            backups = obj.get("backups") if isinstance(obj.get("backups"), dict) else {}
+            for slot, m in backups.items():
+                if not isinstance(m, dict):
+                    continue
+                mm = self._meta_of(m, str(m.get("slot") or slot))
+                metas.append(mm)
+        elif kind == "role-settings":
+            mm = self._meta_of(obj, CloudSync.mig_role_key(str(obj.get("role") or "")))
+            mm["legacy"] = True
+            metas.append(mm)
+        else:
+            raise CloudSync.SyncError("角色设置备份格式不对")
+        metas.sort(key=lambda x: -float(x.get("saved_at") or 0))
+        return {"metas": metas, "blob_len": len(raw["blob"] or "")}
+
+    def _delete_sync(self, keys):
+        """从云端同步条目里删掉指定 key：拉最新 → 解密 → 删 key → 重新加密上传。"""
+        uid = CloudSync.uid_of(self.code)
+        for attempt in range(2):
+            raw = CloudSync.fetch(uid)
+            if not raw["exists"] or not raw["blob"]:
+                return []
+            obj = CloudSync.decrypt_obj(self.code, raw["blob"])
+            entries = obj.get("entries") if isinstance(obj, dict) else {}
+            if not isinstance(entries, dict):
+                entries = {}
+            removed = [k for k in keys if k in entries]
+            if not removed:
+                return []
+            for k in removed:
+                entries.pop(k, None)
+            new_obj = dict(obj) if isinstance(obj, dict) else {"v": 1}
+            new_obj["entries"] = entries
+            blob = CloudSync.encrypt_obj(self.code, new_obj)
+            try:
+                CloudSync.push(uid, raw["rev"], blob, str(self.state.get("device") or ""))
+                return removed
+            except CloudSync.SyncConflict:
+                if attempt == 1:
+                    raise CloudSync.SyncError("云端数据刚被其他设备更新，请重试")
+        return []
+
+    def _delete_mig(self, slots):
+        """删掉指定角色备份槽位，并把它们从索引里摘掉；索引空了顺手删索引。"""
+        want = set(str(x) for x in (slots or []) if str(x))
+        if not want:
+            return 0
+        base_uid = CloudSync.mig_uid(self.code)
+        device = str(self.state.get("device") or "")
+        removed = 0
+        raw = CloudSync.fetch(base_uid)
+        entries = set()
+        legacy_slot = ""
+        if raw["exists"] and raw["blob"]:
+            o = CloudSync.decrypt_obj(self.code, raw["blob"])
+            if isinstance(o, dict) and o.get("kind") == "role-settings-index":
+                b = o.get("backups") if isinstance(o.get("backups"), dict) else {}
+                entries = set(str(k) for k in b.keys())
+            elif isinstance(o, dict) and o.get("kind") == "role-settings":
+                legacy_slot = CloudSync.mig_role_key(str(o.get("role") or ""))
+        for slot in want:
+            if legacy_slot and slot == legacy_slot:
+                if CloudSync.delete(base_uid):
+                    removed += 1
+                continue
+            existed = slot in entries
+            if CloudSync.delete(CloudSync.mig_slot_uid(self.code, slot)):
+                existed = True
+            if existed:
+                removed += 1
+        if legacy_slot and legacy_slot in want:
+            return removed
+        for attempt in range(4):
+            raw = CloudSync.fetch(base_uid)
+            if not raw["exists"] or not raw["blob"]:
+                break
+            o = CloudSync.decrypt_obj(self.code, raw["blob"])
+            if not isinstance(o, dict) or o.get("kind") != "role-settings-index":
+                break
+            b = o.get("backups") if isinstance(o.get("backups"), dict) else {}
+            cur = {k: v for k, v in b.items() if str(k) not in want}
+            if len(cur) == len(b):
+                break
+            if not cur:
+                CloudSync.delete(base_uid)
+                break
+            new_obj = dict(o)
+            new_obj["backups"] = cur
+            new_obj["updated_at"] = time.time()
+            blob = CloudSync.encrypt_obj(self.code, new_obj)
+            try:
+                CloudSync.push(base_uid, raw["rev"], blob, device)
+                break
+            except CloudSync.SyncConflict:
+                if attempt == 3:
+                    raise CloudSync.SyncError("云端数据刚被其他设备更新，请重试")
+        return removed
+
+    def run(self):
+        try:
+            if CloudSync is None:
+                self.done.emit(False, "同步模块未就绪", {})
+                return
+            if self.mode == "delete":
+                removed = []
+                if self.sync_keys:
+                    removed = self._delete_sync(self.sync_keys)
+                mig_deleted = 0
+                if self.mig_slots:
+                    mig_deleted = self._delete_mig(self.mig_slots)
+                elif self.mig:
+                    mig_deleted = 1 if CloudSync.delete(CloudSync.mig_uid(self.code)) else 0
+                self.done.emit(True, "", {"removed": removed, "mig_deleted": mig_deleted})
+                return
+            s = self._load_sync()
+            m = self._load_mig()
+            self.done.emit(True, "", {
+                "entries": s["entries"], "sync_blob_len": s["blob_len"],
+                "mig_list": m["metas"], "mig_blob_len": m["blob_len"],
+            })
+        except CloudSync.SyncError as e:
+            self.done.emit(False, str(e), {})
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(False, "操作失败：%s" % type(e).__name__, {})
+
+
 class OcrWorker(QThread):
     """在后台线程跑 OCR，避免卡住界面"""
     done = Signal(str, str)
@@ -4057,6 +4351,259 @@ class UndoWorker(QThread):
 
         self.log.emit("已清理 %d 个当前文件，还原 %d 个备份文件" % (removed, restored))
         self.done.emit(True, "已撤销：%d 个文件还原自 %s" % (restored, zp.name), str(zp))
+
+
+class RoleCloudWorker(QThread):
+    """设置迁移页「云端」：多角色备份（索引 + 每角色独立槽位）。
+
+    mode: "info" 读索引列出所有角色备份；"upload" 打包当前角色上传（只更新
+    这个角色自己的槽位，不顶掉其他角色）；"pull" 下载指定槽位并解到临时目录。
+    索引存在 CloudSync.mig_uid(code)，角色包存在 CloudSync.mig_slot_uid(code, slot)；
+    旧版单包（kind=role-settings 直接存在 mig_uid）读取时兼容，上传时自动迁成多备份。
+    """
+    done = Signal(bool, str, str, object)   # ok, msg, tmpdir, meta
+
+    def __init__(self, mode, code, src=None, groups=None, role="", device="",
+                 slot="", account="", parent=None):
+        super().__init__(parent)
+        self.mode = str(mode or "info")
+        self.code = str(code or "")
+        self.src = str(src or "")
+        self.groups = None if groups is None else set(groups)
+        self.role = str(role or "")
+        self.device = str(device or "")
+        self.slot = str(slot or "")
+        self.account = str(account or "")
+
+    @staticmethod
+    def _account_from_role(role):
+        """从「[正式服] 账号 / 大区 / 区服 / 角色」里解析账号目录名（旧备份兜底）。"""
+        s = str(role or "").strip()
+        if s.startswith("[") and "]" in s:
+            s = s.split("]", 1)[1].strip()
+        if "/" in s:
+            return s.split("/", 1)[0].strip()
+        return ""
+
+    def _meta(self, obj, slot=""):
+        acc = str(obj.get("account") or "").strip()
+        if not acc:
+            acc = self._account_from_role(obj.get("role") or "")
+        m = {
+            "role": str(obj.get("role") or ""),
+            "account": acc,
+            "saved_at": float(obj.get("saved_at") or 0),
+            "groups": list(obj.get("groups") or []),
+            "files": int(obj.get("files") or 0),
+            "raw_size": int(obj.get("raw_size") or 0),
+            "zip_size": int(obj.get("zip_size") or 0),
+        }
+        if slot:
+            m["slot"] = str(slot)
+        return m
+
+    def _push_retry(self, uid, blob):
+        """乐观锁重试：拿到最新 rev 再推，最多 4 次。"""
+        rev = int(CloudSync.fetch(uid)["rev"] or 0)
+        for attempt in range(4):
+            try:
+                CloudSync.push(uid, rev, blob, self.device)
+                return
+            except CloudSync.SyncConflict as cf:
+                rev = int(cf.rev if cf.rev is not None else rev + 1)
+                if attempt == 3:
+                    raise CloudSync.SyncError("云端刚被其他设备更新，请重试")
+
+    def _read_index(self):
+        """读取云端索引：返回 (backups, base_rev, legacy_obj, legacy_blob)。"""
+        uid = CloudSync.mig_uid(self.code)
+        raw = CloudSync.fetch(uid)
+        if not raw["exists"] or not raw["blob"]:
+            return {}, 0, None, ""
+        obj = CloudSync.decrypt_obj(self.code, raw["blob"])
+        if not isinstance(obj, dict):
+            raise CloudSync.SyncError("云端存档格式不对")
+        kind = obj.get("kind")
+        if kind == "role-settings-index":
+            backups = obj.get("backups")
+            if not isinstance(backups, dict):
+                backups = {}
+            return backups, int(raw["rev"] or 0), None, ""
+        if kind == "role-settings":
+            return {}, int(raw["rev"] or 0), obj, str(raw["blob"] or "")
+        raise CloudSync.SyncError("云端存档格式不对")
+
+    def _pack(self):
+        src = Path(self.src)
+        buf = io.BytesIO()
+        nfiles = 0
+        raw_size = 0
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for cur, dirs, files in os.walk(src):
+                for f in files:
+                    fp = Path(cur) / f
+                    if is_backup_file(fp):
+                        continue
+                    rel = fp.relative_to(src)
+                    if not mig_want(rel, self.groups):
+                        continue
+                    try:
+                        zf.write(fp, rel.as_posix())
+                        nfiles += 1
+                        raw_size += fp.stat().st_size
+                    except OSError:
+                        continue
+        return buf.getvalue(), nfiles, raw_size
+
+    def _run_upload(self):
+        if not Path(self.src).is_dir():
+            return False, "来源角色目录不存在", "", None
+        zbytes, nfiles, raw_size = self._pack()
+        if nfiles == 0:
+            return False, "勾选的内容在来源角色里没有文件可上传", "", None
+        slot = CloudSync.mig_role_key(self.role)
+        acc = self.account or self._account_from_role(self.role)
+        obj = {
+            "v": 1, "kind": "role-settings", "saved_at": time.time(),
+            "role": self.role, "account": acc, "slot": slot,
+            "groups": sorted(self.groups or ()),
+            "files": nfiles, "raw_size": raw_size, "zip_size": len(zbytes),
+            "device": self.device,
+            "zip_b64": base64.b64encode(zbytes).decode("ascii"),
+        }
+        blob = CloudSync.encrypt_obj(self.code, obj)
+        if len(blob) > 7 * 1024 * 1024:
+            return False, ("角色设置包太大（压缩后 %.1f MB），云端单包上限约 5 MB，"
+                           "请少勾几类内容再试" % (len(blob) / 1048576.0)), "", None
+        # 1) 角色包写入自己的槽位（同角色再备份只覆盖自己，不动别的角色）
+        self._push_retry(CloudSync.mig_slot_uid(self.code, slot), blob)
+        meta = self._meta(obj, slot)
+        # 2) 更新索引；碰到旧版单包先把它迁进它自己的槽位，别丢旧存档
+        base_uid = CloudSync.mig_uid(self.code)
+        for attempt in range(4):
+            raw = CloudSync.fetch(base_uid)
+            cur = {}
+            if raw["exists"] and raw["blob"]:
+                o = CloudSync.decrypt_obj(self.code, raw["blob"])
+                if not isinstance(o, dict):
+                    raise CloudSync.SyncError("云端存档格式不对")
+                kind = o.get("kind")
+                if kind == "role-settings-index":
+                    b = o.get("backups")
+                    cur = dict(b) if isinstance(b, dict) else {}
+                elif kind == "role-settings":
+                    lslot = CloudSync.mig_role_key(str(o.get("role") or ""))
+                    if lslot != slot:
+                        self._push_retry(CloudSync.mig_slot_uid(self.code, lslot),
+                                         str(raw["blob"]))
+                        cur[lslot] = self._meta(o, lslot)
+                else:
+                    raise CloudSync.SyncError("云端存档格式不对")
+            cur[slot] = meta
+            idx_blob = CloudSync.encrypt_obj(self.code, {
+                "v": 2, "kind": "role-settings-index", "updated_at": time.time(),
+                "backups": cur,
+            })
+            try:
+                CloudSync.push(base_uid, raw["rev"], idx_blob, self.device)
+                break
+            except CloudSync.SyncConflict:
+                if attempt == 3:
+                    raise CloudSync.SyncError("云端刚被其他设备更新，请重试")
+        return True, "", "", meta
+
+    def _run_info(self):
+        backups, _rev, legacy_obj, _blob = self._read_index()
+        items = []
+        seen = set()
+        if legacy_obj is not None:
+            ls = CloudSync.mig_role_key(str(legacy_obj.get("role") or ""))
+            items.append(self._meta(legacy_obj, ls))
+            seen.add(ls)
+        for slot, m in backups.items():
+            if not isinstance(m, dict):
+                continue
+            s = str(m.get("slot") or slot)
+            if s in seen:
+                continue
+            mm = dict(m)
+            mm["slot"] = s
+            items.append(mm)
+            seen.add(s)
+        items.sort(key=lambda x: -float(x.get("saved_at") or 0))
+        return True, "", "", items
+
+    def _load_pack(self, slot):
+        if slot:
+            raw = CloudSync.fetch(CloudSync.mig_slot_uid(self.code, slot))
+            if raw["exists"] and raw["blob"]:
+                obj = CloudSync.decrypt_obj(self.code, raw["blob"])
+                if isinstance(obj, dict) and obj.get("kind") == "role-settings":
+                    return obj, int(raw["rev"] or 0)
+        # 兼容旧版单包（还没迁成索引），或没指定槽位时兜底
+        raw = CloudSync.fetch(CloudSync.mig_uid(self.code))
+        if raw["exists"] and raw["blob"]:
+            obj = CloudSync.decrypt_obj(self.code, raw["blob"])
+            if isinstance(obj, dict) and obj.get("kind") == "role-settings":
+                rs = CloudSync.mig_role_key(str(obj.get("role") or ""))
+                if not slot or rs == slot:
+                    return obj, int(raw["rev"] or 0)
+        return None, 0
+
+    def _run_pull(self):
+        slot = self.slot
+        if not slot:
+            backups, _rev, legacy_obj, _blob = self._read_index()
+            if legacy_obj is not None:
+                slot = CloudSync.mig_role_key(str(legacy_obj.get("role") or ""))
+            elif backups:
+                cand = [m for m in backups.values() if isinstance(m, dict)]
+                if cand:
+                    newest = max(cand, key=lambda m: float(m.get("saved_at") or 0))
+                    slot = str(newest.get("slot") or CloudSync.mig_role_key(
+                        str(newest.get("role") or "")))
+        obj, _rev = self._load_pack(slot)
+        if obj is None:
+            return False, "云端还没有存档", "", None
+        try:
+            zbytes = base64.b64decode(str(obj.get("zip_b64") or "").encode("ascii"))
+        except Exception:
+            return False, "云端存档数据损坏", "", None
+        tdir = Path(tempfile.mkdtemp(prefix="jx3migcloud_"))
+        try:
+            root = tdir.resolve()
+            with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
+                members = [m for m in zf.namelist() if m and not m.endswith("/")]
+                for m in members:
+                    tgt = (tdir / m).resolve()
+                    if tgt != root and root not in tgt.parents:
+                        continue
+                    if is_backup_file(tgt):
+                        continue
+                    zf.extract(m, tdir)
+        except Exception as e:
+            shutil.rmtree(tdir, ignore_errors=True)
+            return False, "云端存档解包失败：%s" % type(e).__name__, "", None
+        meta = self._meta(obj, str(obj.get("slot") or slot))
+        meta["files"] = len(members)
+        return True, "", str(tdir), meta
+
+    def run(self):
+        try:
+            if CloudSync is None:
+                self.done.emit(False, "同步模块未就绪", "", None)
+                return
+            if self.mode == "upload":
+                ok, msg, tmp, meta = self._run_upload()
+            elif self.mode == "pull":
+                ok, msg, tmp, meta = self._run_pull()
+            else:
+                ok, msg, tmp, meta = self._run_info()
+            self.done.emit(ok, msg, tmp, meta)
+        except CloudSync.SyncError as e:
+            self.done.emit(False, str(e), "", None)
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(False, "云端操作失败：%s" % type(e).__name__, "", None)
 
 
 class AutoLocateWorker(QThread):
@@ -4994,7 +5541,12 @@ class PaperRoot(QWidget):
         self._bg_key = None
 
     def _paper(self, w, h, dpr):
-        key = (w, h, round(dpr, 2), CUR_SKIN["key"], SCHOOL_BG["key"])
+        win = self.window()
+        is_max = bool(getattr(win, "_is_maximized", False))
+        rad = 0.0 if is_max else float(self.RADIUS)
+        sb = getattr(win, "sidebar", None)
+        sb_w = int(sb.width()) if (sb is not None and sb.width() > 0) else 200
+        key = (w, h, round(dpr, 2), CUR_SKIN["key"], SCHOOL_BG["key"], int(rad), sb_w)
         if self._bg is not None and self._bg_key == key:
             return self._bg
         _sk0 = skin_of(CUR_SKIN["key"])
@@ -5010,8 +5562,10 @@ class PaperRoot(QWidget):
                 p = QPainter(pm)
                 p.setRenderHint(QPainter.Antialiasing, True)
                 path = QPainterPath()
-                path.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1),
-                                    self.RADIUS, self.RADIUS)
+                if rad > 0:
+                    path.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), rad, rad)
+                else:
+                    path.addRect(QRectF(0, 0, w, h))
                 p.setClipPath(path)
                 p.drawPixmap(QRectF(0, 0, w, h), real, QRectF(real.rect()))
                 # 压暗：门派图只做氛围，卡片和字的对比度还得靠这层
@@ -5030,7 +5584,10 @@ class PaperRoot(QWidget):
         # 整张纸退化成纯色），所以只靠 pixmap 自己的 DPR。
         r = QRectF(0, 0, w, h)
         path = QPainterPath()
-        path.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS)
+        if rad > 0:
+            path.addRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
+        else:
+            path.addRect(r)
         p.setClipPath(path)
         # 纸底跟当前皮肤走：墨白是宣纸 #F7F4ED，派生的冷银/冰蓝/蓝灰/炭黑
         # 各填自己的 bg[0]；别再写死宣纸色，否则深色皮肤栏位全是暖米底。
@@ -5087,9 +5644,9 @@ class PaperRoot(QWidget):
         _bgname = SCHOOL_BG.get("key")
         if _bgname and is_light_skin(_sk):
             _alias = _FORCE_ALIAS.get(_bgname, _bgname)
-            # 左栏：宽 17.86%、从标题条下沿到底（实测两套皮肤比例一致）
-            _rx, _ry = 1.0, h * 0.05
-            _rw, _rh = w * 0.1786 - 2.0, h * 0.95 - 1.0
+            # 左栏宽跟实际侧栏宽度走（兼容侧栏收起与最大化，不再写死 17.86% 溢进右侧）
+            _rx, _ry = 1.0, 34.0
+            _rw, _rh = max(40.0, float(sb_w) - 2.0), max(60.0, h - _ry - 1.0)
             _pw, _ph = int(round(w * dpr)), int(round(h * dpr))
             _wl = _sect_white_pixmap(_bgname, _pw, _ph)
             if _wl is not None and not _wl.isNull():
@@ -5137,11 +5694,12 @@ class PaperRoot(QWidget):
                                      QRectF(_rail.rect()))
                         p.restore()
         p.setClipping(False)
-        p.setBrush(Qt.NoBrush)
-        border = QColor(ink)
-        border.setAlpha(33)
-        p.setPen(QPen(border, 1))
-        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS, self.RADIUS)
+        if rad > 0:
+            p.setBrush(Qt.NoBrush)
+            border = QColor(ink)
+            border.setAlpha(33)
+            p.setPen(QPen(border, 1))
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
         p.end()
         self._bg = pm
         self._bg_key = key
@@ -5197,6 +5755,7 @@ class NavButton(QPushButton):
         self.accent = accent
         self.rail = rail
         self._hover = False
+        self._compact = False
         self.dot = None
         self.setObjectName("navBtn")
         self.setCheckable(True)
@@ -5214,6 +5773,15 @@ class NavButton(QPushButton):
         # QSS 的 min-height:0 会顶掉 setFixedHeight，这里用样式表把行高钉死
         self.setStyleSheet(
             "min-height:%dpx; max-height:%dpx;" % (self.ROW_H, self.ROW_H))
+
+    def set_compact(self, on):
+        on = bool(on)
+        if self._compact != on:
+            self._compact = on
+            self.setToolTip(self.label if on else "")
+            self.update()
+        elif on and self.toolTip() != self.label:
+            self.setToolTip(self.label)
 
     def set_dot(self, color):
         if self.dot != color:
@@ -5268,7 +5836,7 @@ class NavButton(QPushButton):
                     _selbg.setAlpha(200)
                 else:
                     _selbg = QColor(_sk.get("card_hi") or _sk.get("card") or "#38342C")
-            ins = getattr(self, "INSET", 10.0)
+            ins = 7.0 if self._compact else getattr(self, "INSET", 10.0)
             blk = QRectF(ins + 0.75, 0.75, w - ins * 2 - 1.5, h - 1.5)
             if on:
                 _bd = QColor(_text); _bd.setAlpha(128)
@@ -5277,7 +5845,7 @@ class NavButton(QPushButton):
                 p.drawRoundedRect(blk, 9, 9)
                 p.setPen(Qt.NoPen)
                 p.setBrush(_text)
-                p.drawRoundedRect(QRectF(ins, 7, 3, max(12, h - 14)), 1.5, 1.5)
+                p.drawRoundedRect(QRectF(ins if not self._compact else 3.0, 7, 3, max(12, h - 14)), 1.5, 1.5)
             elif self._hover:
                 p.setPen(Qt.NoPen)
                 # 12-06 再加强：alpha=34 在墨白浅底上仍偏淡、底部两项尤其看不出，
@@ -5288,12 +5856,13 @@ class NavButton(QPushButton):
                 if self.rail:
                     _hbar = QColor(_text); _hbar.setAlpha(90)
                     p.setBrush(_hbar)
-                    p.drawRoundedRect(QRectF(ins, 7, 3, max(12, h - 14)), 1.5, 1.5)
+                    p.drawRoundedRect(QRectF(ins if not self._compact else 3.0, 7, 3, max(12, h - 14)), 1.5, 1.5)
             icol = QColor(_text) if (on or self._hover) else _sub
             tcol = QColor(_text) if (on or self._hover) else _sub
             gs = self.ICON
             _halo = _has_sect_layer() and not on
-            _irect = QRectF(self.ICON_X, (h - gs) / 2.0, gs, gs)
+            _ix = (w - gs) / 2.0 if self._compact else self.ICON_X
+            _irect = QRectF(_ix, (h - gs) / 2.0, gs, gs)
             if _halo:
                 # 左栏压着人物立绘：先用加粗的笔把同一条 SVG 描一遍当光晕，
                 # 否则图标落在深色衣服上就糊成一团。浅底用白笔、深底用墨笔。
@@ -5306,6 +5875,9 @@ class NavButton(QPushButton):
                               width=_w0 + 2.8)
             # 直接矢量绘制（不经过位图），175% / 200% 缩放下线一样实
             draw_ink_icon(p, getattr(self, "ink_kind", self.kind), icol, _irect)
+            if self._compact:
+                p.end()
+                return
             p.setPen(tcol)
             f = QFont(self.font())
             if self.rail:
@@ -6458,12 +7030,13 @@ class RolePanel(QWidget):
     changed = Signal()
 
     def __init__(self, no, title, desc, accent, userdata_getter, parent=None,
-                 fav_clicked=None, mode="live"):
+                 fav_clicked=None, mode="live", allow_cloud=True):
         super().__init__(parent)
         self.no = no
         self.accent = accent
         self.get_userdata = userdata_getter
         self.fav_clicked = fav_clicked          # 来源面板传回调，目标面板不传
+        self.allow_cloud = bool(allow_cloud)    # 只有来源角色面板有「云端」选项
         # 2026-12-08 跨服迁移：每块面板各自记住「正式服 / 测试服」，
         # 两边可以选不同服的角色（来源正式服 → 目标测试服，或反过来）。
         self.mode = "test" if str(mode) == "test" else "live"
@@ -6513,7 +7086,13 @@ class RolePanel(QWidget):
         # 用紧凑的「正式/测试」双按钮，不占账号行的横向空间。
         self.btn_live = QPushButton("正式")
         self.btn_test = QPushButton("测试")
-        for b in (self.btn_live, self.btn_test):
+        self.btn_cloud = None
+        _seg_btns = [self.btn_live, self.btn_test]
+        if self.allow_cloud:
+            self.btn_cloud = QPushButton("云端")
+            self.btn_cloud.setToolTip("来源选「云端」= 从云端备份恢复设置到右侧目标角色")
+            _seg_btns.append(self.btn_cloud)
+        for b in _seg_btns:
             b.setObjectName("segBtn")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
@@ -6526,7 +7105,18 @@ class RolePanel(QWidget):
         self.btn_test.clicked.connect(lambda: self.set_mode("test"))
         head.addWidget(self.btn_live)
         head.addWidget(self.btn_test)
+        if self.btn_cloud is not None:
+            self.btn_cloud.setChecked(self.mode == "cloud")
+            self.btn_cloud.clicked.connect(lambda: self.set_mode("cloud"))
+            head.addWidget(self.btn_cloud)
         v.addLayout(head)
+
+        # 本地角色选择区（正式/测试服时显示；切到「云端」整块隐藏，换成云端存档信息）
+        self.local_box = QWidget()
+        lv = QVBoxLayout(self.local_box)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(3)
+        v.addWidget(self.local_box)
 
         row = QHBoxLayout()
         row.setSpacing(10)
@@ -6556,38 +7146,119 @@ class RolePanel(QWidget):
         for _w in (self.ed_acc, self.btn_query, self.btn_open_dir):
             _w.setFixedHeight(_row_h)
             _w.setProperty("lockH", _row_h)   # 换肤后由 _relock_heights 重钉
+        # 2026-12-18：光靠 setFixedHeight/最大最小高度压不住 QSS 的 height:38px——
+        # 按钮被真实点击（:pressed 重刷样式）后会按 QSS 弹回 40 高，和旁边 30 的
+        # 「打开目录」不齐。这里用实例样式表把高度钉死，颜色/悬停仍走全局 QSS。
+        # QSS 的 height/min-height/max-height 算的是内容盒，外框还要加 1px 上下边框，
+        # 所以内容高写 _row_h-2，控件实际总高才正好 30。
+        _css_h = max(1, _row_h - 2)
+        _lock = "height:%dpx; min-height:%dpx; max-height:%dpx;" % (_css_h, _css_h, _css_h)
+        self.ed_acc.setStyleSheet("QLineEdit { %s }" % _lock)
+        self.btn_query.setStyleSheet("QPushButton#secBtn { %s }" % _lock)
+        self.btn_open_dir.setStyleSheet("QPushButton#openDirBtn { %s }" % _lock)
         row.addWidget(self.ed_acc, 1)
         row.addWidget(self.btn_query)
         row.addWidget(self.btn_open_dir)
-        v.addLayout(row)
+        lv.addLayout(row)
 
         # ── 大区 / 区服 各占一行（2026-11-28 用户觉得同行太挤，恢复原样）──
-        v.addWidget(self._label("大区"))
+        lv.addWidget(self._label("大区"))
         self.sc_big = ScrollChips(30)
         self.sc_big.inner.picked.connect(self._on_big)
-        v.addWidget(self.sc_big)
+        lv.addWidget(self.sc_big)
 
-        v.addWidget(self._label("区服"))
+        lv.addWidget(self._label("区服"))
         self.sc_zones = ScrollChips(30)
         self.sc_zones.inner.picked.connect(self._on_zone)
-        v.addWidget(self.sc_zones)
+        lv.addWidget(self.sc_zones)
 
-        v.addWidget(self._label("角色"))
+        lv.addWidget(self._label("角色"))
         # 角色 chip 支持右键收藏（只有来源面板传了 fav_clicked 才启用）
         self.sc_roles = ScrollChips(
             34, flexible=True,
             ctx_cb=self._role_ctx if self.fav_clicked else None)
         self.sc_roles.inner.picked.connect(self._on_role)
-        v.addWidget(self.sc_roles, 1)
+        lv.addWidget(self.sc_roles, 1)
 
         sep = QFrame()
         sep.setFixedHeight(1)
         sep.setStyleSheet("background: rgba(255,255,255,0.07);")
-        v.addWidget(sep)
+        lv.addWidget(sep)
         self.lb_sel = QLabel("尚未选择角色")
         self.lb_sel.setObjectName("selInfo")
         self.lb_sel.setWordWrap(False)      # 只报角色名+总量，账号/大区上面已有
-        v.addWidget(self.lb_sel)
+        lv.addWidget(self.lb_sel)
+
+        # 云端存档区（仅来源面板）：切到「云端」时替换上面的本地选择区
+        self.cloud_refresh = None           # 主窗口挂回调：重新读云端存档
+        self.cloud_query = None             # 主窗口挂回调：按账号筛云端角色
+        self.cloud_box = None
+        self.lb_cloud_info = None
+        self.cloud_list = None
+        self.btn_cloud_refresh = None
+        self.ed_cloud_acc = None
+        self.btn_cloud_query = None
+        if self.allow_cloud:
+            self.cloud_box = QWidget()
+            cv = QVBoxLayout(self.cloud_box)
+            cv.setContentsMargins(0, 0, 0, 0)
+            cv.setSpacing(6)
+            # 云端账号查询行：和本地角色行同高（30px）同布局，但只筛云端备份列表，
+            # 不读本地 userdata。输入账号（手机号/邮箱/目录名片段）后点「角色查询」。
+            crow = QHBoxLayout()
+            crow.setSpacing(10)
+            self.ed_cloud_acc = QLineEdit()
+            self.ed_cloud_acc.setPlaceholderText("输入账号（手机号或邮箱）")
+            self.ed_cloud_acc.setClearButtonEnabled(True)
+            self.btn_cloud_query = QPushButton("角色查询")
+            self.btn_cloud_query.setObjectName("secBtn")
+            self.btn_cloud_query.setCursor(Qt.PointingHandCursor)
+            self.btn_cloud_query.setFixedWidth(96)
+            self.ed_cloud_acc.returnPressed.connect(self._cloud_query_clicked)
+            self.btn_cloud_query.clicked.connect(self._cloud_query_clicked)
+            _ch_row = 30
+            for _w in (self.ed_cloud_acc, self.btn_cloud_query):
+                _w.setFixedHeight(_ch_row)
+                _w.setProperty("lockH", _ch_row)
+            _ch_css = max(1, _ch_row - 2)
+            _ch_lock = ("height:%dpx; min-height:%dpx; max-height:%dpx;"
+                        % (_ch_css, _ch_css, _ch_css))
+            self.ed_cloud_acc.setStyleSheet("QLineEdit { %s }" % _ch_lock)
+            self.btn_cloud_query.setStyleSheet("QPushButton#secBtn { %s }" % _ch_lock)
+            crow.addWidget(self.ed_cloud_acc, 1)
+            crow.addWidget(self.btn_cloud_query)
+            cv.addLayout(crow)
+            self.lb_cloud_info = QLabel("")
+            self.lb_cloud_info.setObjectName("selInfo")
+            self.lb_cloud_info.setWordWrap(True)
+            cv.addWidget(self.lb_cloud_info)
+            # 多个角色备份列表：一行一个，点选要恢复的角色（主窗口填内容）
+            self.cloud_list = QListWidget()
+            self.cloud_list.setObjectName("cloudBackupList")
+            self.cloud_list.setSelectionMode(QAbstractItemView.SingleSelection)
+            self.cloud_list.setFocusPolicy(Qt.NoFocus)
+            self.cloud_list.setMinimumHeight(96)
+            self.cloud_list.setMaximumHeight(180)
+            self.cloud_list.setVisible(False)
+            cv.addWidget(self.cloud_list)
+            _ctip = "来源选「云端」= 从云端备份读取设置；输入账号点「角色查询」筛出该账号下的云端角色，点选要恢复的角色，在右侧选好目标角色后点「开始替换」即可恢复到本机。"
+            self.lb_cloud_tip = QLabel(_ctip)
+            self.lb_cloud_tip.setObjectName("hint")
+            self.lb_cloud_tip.setWordWrap(True)
+            cv.addWidget(self.lb_cloud_tip)
+            _crow = QHBoxLayout()
+            _crow.setSpacing(8)
+            self.btn_cloud_refresh = QPushButton("刷新云端存档")
+            self.btn_cloud_refresh.setObjectName("miniBtn")
+            self.btn_cloud_refresh.setCursor(Qt.PointingHandCursor)
+            self.btn_cloud_refresh.clicked.connect(self._cloud_refresh_clicked)
+            _crow.addWidget(self.btn_cloud_refresh)
+            _crow.addStretch(1)
+            cv.addLayout(_crow)
+            cv.addStretch(1)
+            self.cloud_box.setVisible(self.mode == "cloud")
+            self.local_box.setVisible(self.mode != "cloud")
+            v.addWidget(self.cloud_box, 1)
 
         self.set_enabled(False)
 
@@ -6682,29 +7353,64 @@ class RolePanel(QWidget):
             self.sc_roles.inner.clear("—")
             QTimer.singleShot(0, self._fit_roles)
 
+    def _cloud_refresh_clicked(self):
+        cb = getattr(self, "cloud_refresh", None)
+        if callable(cb):
+            cb()
+
+    def _cloud_query_clicked(self):
+        cb = getattr(self, "cloud_query", None)
+        if callable(cb):
+            cb(self.ed_cloud_acc.text().strip())
+
     def set_mode(self, mode):
         """切换本面板的服类型：只清自己的角色选择，绝不牵连另一块面板。
 
         跨服迁移的关键——来源面板选正式服、目标面板选测试服（或反过来），
         两边各自按自己的服查角色。旧按钮组「顶部切换两边一起重查」正是
         跨服做不到的根因，这里彻底改成面板级独立状态。
+        「云端」是第三种模式：本面板代表云端存档（来源=从云端读，目标=上传到云端）。
         """
-        mode = "test" if str(mode) == "test" else "live"
+        mode = mode if str(mode) in ("test", "cloud") else "live"
+        if mode == "cloud" and not self.allow_cloud:
+            mode = "live"
         if mode == self.mode:
             return
         self.mode = mode
         self.btn_live.setChecked(mode == "live")
         self.btn_test.setChecked(mode == "test")
+        if self.btn_cloud is not None:
+            self.btn_cloud.setChecked(mode == "cloud")
         self.account_dir = None
         self.big_key = self.zone_key = None
         self.big_label = self.zone_label = "本区"
         self.role_dir = None
         self.role_name = ""
-        self.sc_big.inner.clear("切换服后请重新点「角色查询」")
-        self.sc_zones.inner.clear("—")
-        self.sc_roles.inner.clear("—")
-        self.lb_sel.setText(f"已切到{'测试服' if mode == 'test' else '正式服'} · 请输账号并查询")
-        self.lb_sel.setStyleSheet(f"color:{C_SUB};")
+        self.local_box.setVisible(mode != "cloud")
+        if self.cloud_box is not None:
+            self.cloud_box.setVisible(mode == "cloud")
+        if mode == "cloud":
+            # 云端也按账号过滤：把本地账号框里已输入的账号带过来（只在云端框为空时），
+            # 切到云端即可直接看到这个账号下的云端角色。
+            try:
+                if self.ed_cloud_acc is not None and not self.ed_cloud_acc.text().strip():
+                    self.ed_cloud_acc.setText(self.ed_acc.text().strip())
+            except Exception:
+                pass
+            self.lb_cloud_info.setText("读取云端存档…")
+            self.lb_cloud_info.setToolTip("")
+            self.lb_cloud_info.setStyleSheet(f"color:{C_SUB};")
+            if self.cloud_list is not None:
+                self.cloud_list.setVisible(False)
+            cb = getattr(self, "cloud_refresh", None)
+            if callable(cb):
+                QTimer.singleShot(0, cb)
+        else:
+            self.sc_big.inner.clear("切换服后请重新点「角色查询」")
+            self.sc_zones.inner.clear("—")
+            self.sc_roles.inner.clear("—")
+            self.lb_sel.setText(f"已切到{'测试服' if mode == 'test' else '正式服'} · 请输账号并查询")
+            self.lb_sel.setStyleSheet(f"color:{C_SUB};")
         self.changed.emit()
         QTimer.singleShot(0, self._fit_roles)
 
@@ -6815,6 +7521,8 @@ class RolePanel(QWidget):
         self.changed.emit()
 
     def summary(self):
+        if self.mode == "cloud":
+            return "云端存档"
         if not self.role_dir:
             return ""
         return (f"[{'测试服' if self.mode == 'test' else '正式服'}] "
@@ -9923,6 +10631,516 @@ class LocalRoleCombo(QFrame):
             self.ed.setText(self.picked.get("name") or "")
 
 
+# ── 管理云端数据（仿 TNT「管理云数据」：分类导航 + 搜索 + 记录表 + 单条删除 + 清空）──
+SYNC_PREF_LABELS = {
+    "skin": ("皮肤", "外观皮肤"),
+    "theme_mode": ("主题模式", "外观皮肤"),
+    "dark_skin": ("深色皮肤", "外观皮肤"),
+    "bg_skin": ("背景皮肤", "外观皮肤"),
+    "skin_mig_202": ("皮肤迁移标记", "外观皮肤"),
+    "nav_order": ("功能栏顺序", "界面布局"),
+    "nav_collapsed": ("功能栏折叠", "界面布局"),
+    "nav_group_fold": ("功能分组折叠", "界面布局"),
+    "close_action": ("关闭按钮行为", "界面布局"),
+    "pd_hint_off": ("首次提示关闭", "界面布局"),
+    "tray_tip_done": ("托盘提示", "界面布局"),
+    "hw_items": ("硬件监控项", "硬件监控"),
+    "hw_osd": ("硬件悬浮窗", "硬件监控"),
+    "hw_osd_pos": ("悬浮窗位置", "硬件监控"),
+    "hw_taskbar": ("任务栏监控条", "硬件监控"),
+    "hw_tb_scale": ("任务栏条缩放", "硬件监控"),
+    "hud_on": ("游戏内 HUD", "硬件监控"),
+    "hud_pos": ("HUD 位置", "硬件监控"),
+    "char_box_roles": ("魔盒角色列表", "角色列表"),
+    "char_extra_roles": ("额外角色", "角色列表"),
+    "char_hidden_roles": ("隐藏角色", "角色列表"),
+    "char_role_order": ("角色排序", "角色列表"),
+    "box_hide_roles": ("名片隐藏角色", "角色列表"),
+    "box_role": ("当前魔盒角色", "角色列表"),
+    "qiyu_jid": ("奇遇页角色", "角色列表"),
+    "pet_role_key": ("宠物页角色", "角色列表"),
+    "dg_visible": ("秘境列显示", "页面偏好"),
+    "dg_base_vis": ("秘境默认列", "页面偏好"),
+    "dg_order": ("秘境列顺序", "页面偏好"),
+    "dg_sort_key": ("秘境排序字段", "页面偏好"),
+    "dg_sort_desc": ("秘境排序方向", "页面偏好"),
+    "snap_visible": ("快照列显示", "页面偏好"),
+    "snap_sort_key": ("快照排序字段", "页面偏好"),
+    "snap_sort_desc": ("快照排序方向", "页面偏好"),
+    "snap_checked": ("快照勾选", "页面偏好"),
+    "snap_all_checked": ("快照全选", "页面偏好"),
+    "exam_history": ("科举记录", "科举迁移"),
+    "exam_region": ("科举大区", "科举迁移"),
+    "exam_auto": ("科举自动答题", "科举迁移"),
+    "mig_favs": ("迁移收藏角色", "科举迁移"),
+    "pz_src": ("配装数据来源", "数据来源"),
+    "relay_free": ("免费中继渠道", "数据来源"),
+    "ticket_src": ("票据来源", "数据来源"),
+    "ocr_channel": ("OCR 渠道", "数据来源"),
+    "auto_locate": ("自动定位客户端", "数据来源"),
+    "auto_update": ("自动更新", "数据来源"),
+    "acc_left": ("左侧账号", "数据来源"),
+    "acc_right": ("右侧账号", "数据来源"),
+    "piano": ("自动弹奏", "其他"),
+    "piano_builtin": ("内置曲谱", "其他"),
+}
+
+SYNC_FILE_LABELS = {
+    "pet_owned": ("宠物手动拥有标记", "手动标记"),
+    "ach_hidden": ("隐元秘鉴手动隐藏", "手动标记"),
+    "pendant": ("挂件已获得标记", "手动标记"),
+    "ledger": ("记账小本账本", "记账小本"),
+}
+
+CLOUD_MGR_CATS = (("all", "全部"), ("pref", "软件设置"), ("file", "手动标记"),
+                  ("ledger", "记账小本"), ("mig", "角色设置备份"))
+
+
+class CloudDataManagerDialog(QDialog):
+    """管理云端数据：列出云端保存的软件设置 / 手动标记 / 角色设置备份，
+    支持按分类筛选、搜索、单条删除和清空列表；删除只动云端，本机数据保留。"""
+
+    PAGE_SIZE = 8
+    COL_NAME = 226
+    COL_KIND = 88
+    COL_TIME = 116
+    COL_ACT = 54
+
+    def __init__(self, parent, code):
+        super().__init__(parent)
+        self._host = parent
+        self._code = str(code or "")
+        self._items = []
+        self._cat = "all"
+        self._q = ""
+        self._page = 0
+        self._busy = False
+        self._loaded = False
+        self._note = ""
+        self._worker = None
+        self._drag = None
+
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+
+        wrap = QVBoxLayout(self)
+        wrap.setContentsMargins(26, 22, 26, 28)
+        card = GlassCard(self, 20, C_ACCENT, solid=True)
+        wrap.addWidget(card)
+        sh = QGraphicsDropShadowEffect(self)
+        sh.setBlurRadius(46)
+        sh.setOffset(0, 10)
+        sh.setColor(QColor(0, 0, 0, 200))
+        card.setGraphicsEffect(sh)
+
+        v = QVBoxLayout(card)
+        v.setContentsMargins(22, 18, 22, 16)
+        v.setSpacing(10)
+
+        # 标题行：管理云端数据 · 共 N 条 · 大小 ……… 关闭
+        head = QHBoxLayout()
+        head.setSpacing(9)
+        t = QLabel("管理云端数据")
+        t.setObjectName("dlgTitle")
+        head.addWidget(t)
+        self.lb_total = QLabel("")
+        self.lb_total.setObjectName("dlgCap")
+        head.addWidget(self.lb_total, 0, Qt.AlignBottom)
+        head.addStretch(1)
+        head.addWidget(_make_dialog_close_btn(self._close), 0, Qt.AlignTop)
+        v.addLayout(head)
+
+        body = QHBoxLayout()
+        body.setSpacing(14)
+
+        left = QVBoxLayout()
+        left.setSpacing(4)
+        self._cat_btns = {}
+        for key, label in CLOUD_MGR_CATS:
+            b = QPushButton(label)
+            b.setObjectName("cloudNav")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(32)
+            b.setFixedWidth(120)
+            b.clicked.connect(lambda _=False, k=key: self._set_cat(k))
+            left.addWidget(b)
+            self._cat_btns[key] = b
+        left.addStretch(1)
+        body.addLayout(left)
+
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        self.ed_search = QLineEdit()
+        self.ed_search.setPlaceholderText("搜索名称、类型或角色")
+        self.ed_search.setFixedHeight(34)
+        self.ed_search.textChanged.connect(self._on_search)
+        right.addWidget(self.ed_search)
+
+        hdr = QWidget()
+        hh = QHBoxLayout(hdr)
+        hh.setContentsMargins(10, 0, 10, 0)
+        hh.setSpacing(8)
+        for txt, w in (("名称", self.COL_NAME), ("类型", self.COL_KIND),
+                       ("记录时间", self.COL_TIME), ("操作", self.COL_ACT)):
+            lb = QLabel(txt)
+            lb.setObjectName("dlgCap")
+            lb.setFixedWidth(w)
+            hh.addWidget(lb)
+        right.addWidget(hdr)
+
+        self.list_box = QWidget()
+        self.list_lay = QVBoxLayout(self.list_box)
+        self.list_lay.setContentsMargins(0, 0, 0, 0)
+        self.list_lay.setSpacing(4)
+        right.addWidget(self.list_box, 1)
+
+        self.lb_state = QLabel("")
+        self.lb_state.setObjectName("dlgLine")
+        self.lb_state.setWordWrap(True)
+        right.addWidget(self.lb_state)
+
+        body.addLayout(right, 1)
+        v.addLayout(body, 1)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.btn_clear = QPushButton("清空列表中的云数据")
+        self.btn_clear.setObjectName("dangerBtn")
+        self.btn_clear.setCursor(Qt.PointingHandCursor)
+        self.btn_clear.setFixedHeight(32)
+        self.btn_clear.setEnabled(False)
+        self.btn_clear.clicked.connect(self._clear_visible)
+        foot.addWidget(self.btn_clear)
+        foot.addStretch(1)
+        self.lb_count = QLabel("")
+        self.lb_count.setObjectName("dlgCap")
+        foot.addWidget(self.lb_count)
+        self.btn_prev = QPushButton("上一页")
+        self.btn_prev.setObjectName("miniBtn")
+        self.btn_prev.setCursor(Qt.PointingHandCursor)
+        self.btn_prev.setFixedHeight(26)
+        self.btn_prev.clicked.connect(lambda: self._turn_page(-1))
+        foot.addWidget(self.btn_prev)
+        self.lb_page = QLabel("")
+        self.lb_page.setObjectName("dlgCap")
+        foot.addWidget(self.lb_page)
+        self.btn_next = QPushButton("下一页")
+        self.btn_next.setObjectName("miniBtn")
+        self.btn_next.setCursor(Qt.PointingHandCursor)
+        self.btn_next.setFixedHeight(26)
+        self.btn_next.clicked.connect(lambda: self._turn_page(1))
+        foot.addWidget(self.btn_next)
+        v.addLayout(foot)
+
+        self.setFixedSize(760, 566)
+
+        self._set_cat("all", render=False)
+        if not self._code:
+            self._render("未设置同步码：先到「软件设置 → 云端同步」设一个，再来管理云端数据。")
+        else:
+            self._reload()
+
+    # ── 数据转换 / 展示 ─────────────────────────────
+    @staticmethod
+    def _fmt_t(t):
+        try:
+            t = float(t or 0)
+            if t <= 0:
+                return "—"
+            lt = time.localtime(t)
+            if lt.tm_year != time.localtime().tm_year:
+                return time.strftime("%Y-%m-%d %H:%M", lt)
+            return time.strftime("%m-%d %H:%M", lt)
+        except Exception:
+            return "—"
+
+    def _build_items(self, data):
+        out = []
+        entries = data.get("entries") or {}
+        if isinstance(entries, dict):
+            for key, e in entries.items():
+                if not isinstance(e, dict):
+                    continue
+                k = str(key)
+                if k.startswith("pref:"):
+                    nm = k[5:]
+                    cn, kind = SYNC_PREF_LABELS.get(nm, (nm, "软件设置"))
+                    cat = "pref"
+                elif k in SYNC_FILE_LABELS:
+                    cn, kind = SYNC_FILE_LABELS[k]
+                    cat = "ledger" if k == "ledger" else "file"
+                else:
+                    cn, kind, cat = k, "其他", "pref"
+                try:
+                    t = float(e.get("t") or 0)
+                except Exception:
+                    t = 0.0
+                try:
+                    size = len(json.dumps(e.get("v"), ensure_ascii=False).encode("utf-8"))
+                except Exception:
+                    size = 0
+                out.append({"ns": "sync", "key": k, "name": cn, "kind": kind,
+                            "cat": cat, "t": t, "size": size, "desc": k})
+        metas = data.get("mig_list")
+        if not isinstance(metas, list):
+            old = data.get("mig")
+            metas = [old] if isinstance(old, dict) else []
+        for meta in metas:
+            if not isinstance(meta, dict):
+                continue
+            role = str(meta.get("role") or "角色设置备份")
+            out.append({
+                "ns": "mig", "key": str(meta.get("slot") or "__mig__"), "name": role,
+                "kind": "角色设置备份", "cat": "mig",
+                "t": float(meta.get("saved_at") or 0),
+                "size": int(meta.get("zip_size") or data.get("mig_blob_len") or 0),
+                "desc": "%s 个文件 · 原始 %s" % (
+                    int(meta.get("files") or 0), human_size(int(meta.get("raw_size") or 0))),
+            })
+        out.sort(key=lambda x: (0 if x["ns"] == "mig" else 1, -float(x.get("t") or 0)))
+        return out
+
+    def _filtered(self):
+        q = self._q.strip().lower()
+        out = []
+        for it in self._items:
+            if self._cat != "all" and it.get("cat") != self._cat:
+                continue
+            if q:
+                hay = " ".join(str(it.get(k) or "") for k in ("name", "kind", "desc", "key")).lower()
+                if q not in hay:
+                    continue
+            out.append(it)
+        return out
+
+    def _make_row(self, it):
+        row = QFrame()
+        row.setObjectName("cloudRow")
+        row.setFixedHeight(40)
+        h = QHBoxLayout(row)
+        h.setContentsMargins(10, 0, 10, 0)
+        h.setSpacing(8)
+        nm = QLabel()
+        nm.setStyleSheet(f"color:{C_TEXT};font-size:12.5px;")
+        nm.setFixedWidth(self.COL_NAME)
+        nm.setText(nm.fontMetrics().elidedText(str(it.get("name") or "—"), Qt.ElideRight,
+                                               self.COL_NAME - 4))
+        tip = str(it.get("name") or "")
+        if it.get("desc"):
+            tip += "\n" + str(it["desc"])
+        nm.setToolTip(tip)
+        h.addWidget(nm)
+        kd = QLabel(str(it.get("kind") or ""))
+        kd.setStyleSheet(f"color:{C_SUB};font-size:12px;")
+        kd.setFixedWidth(self.COL_KIND)
+        h.addWidget(kd)
+        tm = QLabel(self._fmt_t(it.get("t")))
+        tm.setStyleSheet(f"color:{C_SUB};font-size:12px;")
+        tm.setFixedWidth(self.COL_TIME)
+        h.addWidget(tm)
+        b = QPushButton("删除")
+        b.setObjectName("miniBtn")
+        b.setCursor(Qt.PointingHandCursor)
+        b.setFixedSize(self.COL_ACT, 26)
+        b.setEnabled(not self._busy)
+        b.clicked.connect(lambda _=False, x=it: self._delete_items([x]))
+        h.addWidget(b)
+        return row
+
+    def _render(self, state_text=None):
+        items = self._filtered()
+        pages = max(1, (len(items) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        self._page = max(0, min(self._page, pages - 1))
+
+        while self.list_lay.count():
+            li = self.list_lay.takeAt(0)
+            w = li.widget()
+            if w is not None:
+                w.deleteLater()
+
+        start = self._page * self.PAGE_SIZE
+        for it in items[start:start + self.PAGE_SIZE]:
+            self.list_lay.addWidget(self._make_row(it))
+
+        if state_text is not None:
+            self.lb_state.setText(state_text)
+        elif self._busy:
+            pass
+        elif self._loaded and not self._items:
+            self.lb_state.setText("云端还没有数据")
+        elif not items:
+            self.lb_state.setText("没有匹配的云端记录")
+        else:
+            self.lb_state.setText("")
+        self.lb_state.setVisible(bool(self.lb_state.text()))
+
+        total_n = len(self._items)
+        total_sz = sum(int(it.get("size") or 0) for it in self._items)
+        self.lb_total.setText(
+            f"共 {total_n} 条 · 约 {human_size(total_sz)}" if total_n else "")
+        if self._cat == "all" and not self._q.strip():
+            self.lb_count.setText(f"共 {len(items)} 条" if items else "")
+        else:
+            self.lb_count.setText(f"共 {len(items)} 条 / 全部 {total_n} 条")
+
+        self.btn_clear.setEnabled(bool(items) and not self._busy)
+        show_pg = pages > 1
+        for w in (self.btn_prev, self.btn_next, self.lb_page):
+            w.setVisible(show_pg)
+        self.lb_page.setText(f"{self._page + 1}/{pages}")
+        self.btn_prev.setEnabled(self._page > 0 and not self._busy)
+        self.btn_next.setEnabled(self._page + 1 < pages and not self._busy)
+
+        for key, b in self._cat_btns.items():
+            b.setChecked(key == self._cat)
+
+    # ── 交互 ────────────────────────────────────────
+    def _set_cat(self, key, render=True):
+        self._cat = key if key in dict(CLOUD_MGR_CATS) else "all"
+        self._page = 0
+        if render:
+            self._render()
+
+    def _on_search(self, text):
+        self._q = str(text or "")
+        self._page = 0
+        self._render()
+
+    def _turn_page(self, delta):
+        if self._busy:
+            return
+        self._page = max(0, self._page + int(delta))
+        self._render()
+
+    def _host_state(self):
+        try:
+            return self._host._sync_state_load() if self._host is not None else {}
+        except Exception:
+            return {}
+
+    def _reload(self):
+        if not self._code:
+            return
+        self._busy = True
+        self._render("读取云端数据…")
+        w = CloudManageWorker("load", self._code, state=self._host_state())
+        w.done.connect(self._load_done)
+        self._worker = w
+        w.start()
+
+    def _load_done(self, ok, msg, data):
+        w = self.sender()
+        _retire_slot(self, "_worker", w)
+        self._busy = False
+        if not ok:
+            self._loaded = False
+            self._render("读取云端失败：" + (msg or "未知错误"))
+            return
+        self._loaded = True
+        self._items = self._build_items(data or {})
+        note = self._note
+        self._note = ""
+        self._render(note)
+
+    def _mark_deleted_locally(self, removed_keys):
+        """从本地 sync_state 的基线和墓碑里同步删除结果，避免自动同步把删掉的又传回去。"""
+        host = self._host
+        if host is None or not removed_keys:
+            return
+        try:
+            st = host._sync_state_load()
+            ents = st.get("entries") if isinstance(st.get("entries"), dict) else {}
+            for k in removed_keys:
+                ents.pop(k, None)
+            dl = st.get("deleted") if isinstance(st.get("deleted"), dict) else {}
+            dl.update(CloudSync.tombstones_for(host._sync_apdir(), removed_keys))
+            st["entries"] = ents
+            st["deleted"] = dl
+            host._sync_state_save(st)
+        except Exception:
+            pass
+
+    def _delete_items(self, items):
+        if self._busy or not items:
+            return
+        items = [it for it in items if isinstance(it, dict)]
+        if not items:
+            return
+        if len(items) == 1:
+            it = items[0]
+            title = "删除云端记录"
+            lines = [
+                f"将从云端删除「{it.get('name') or '—'}」（{it.get('kind') or ''}）。",
+                "只删云端记录，本机数据不受影响；之后自动同步也不会把它再传上去（除非你改动本机这一项）。",
+            ]
+            ok_text = "删除"
+        else:
+            title = "清空列表中的云数据"
+            lines = [
+                f"将删除当前列表里的 {len(items)} 条云端记录。",
+                "只删云端记录，本机数据不受影响；删除后其他设备同步不到这些内容。",
+            ]
+            ok_text = "清空"
+        dlg = ConfirmDialog(self, title, lines, ok_text, accent=C_ERR)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        keys = [it["key"] for it in items if it.get("ns") == "sync"]
+        mig_keys = [str(it.get("key") or "") for it in items if it.get("ns") == "mig"]
+        mig_slots = [k for k in mig_keys if k and k != "__mig__"]
+        mig_legacy = any(k == "__mig__" for k in mig_keys)
+        self._busy = True
+        self._render("正在删除云端记录…")
+        w = CloudManageWorker("delete", self._code, sync_keys=keys,
+                              mig=mig_legacy, mig_slots=mig_slots,
+                              state=self._host_state())
+        w.done.connect(self._delete_done)
+        self._worker = w
+        w.start()
+
+    def _delete_done(self, ok, msg, data):
+        w = self.sender()
+        _retire_slot(self, "_worker", w)
+        self._busy = False
+        if not ok:
+            self._render("删除失败：" + (msg or "未知错误"))
+            return
+        data = data if isinstance(data, dict) else {}
+        removed = list(data.get("removed") or [])
+        if removed:
+            self._mark_deleted_locally(removed)
+        n = len(removed) + int(data.get("mig_deleted") or 0)
+        self._note = f"已删除 {n} 条云端记录" if n else "云端没有需要删除的记录"
+        self._reload()
+
+    def _clear_visible(self):
+        if self._busy:
+            return
+        self._delete_items(self._filtered())
+
+    def _close(self):
+        if self._busy:
+            return
+        self.reject()
+
+    def reject(self):
+        if self._busy:
+            return
+        super().reject()
+
+    def paintEvent(self, e):
+        return
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):
+        if self._drag and (e.buttons() & Qt.LeftButton):
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+
 class AddRoleDialog(QDialog):
     """点空名片加号弹出的「添加角色」：从魔盒添加 / 角色搜索 / 推栏名搜索 / 本机角色添加
 
@@ -12167,7 +13385,7 @@ class CharCard(QFrame):
             lb.setToolTip("")
             return
         lb.setText("".join(parts))
-        lb.setToolTip("本地茗伊：" + mingyi_money.format_money(money))
+        lb.setToolTip("本地茗伊：" + mingyi_money.format_money(money) + "\n点击打开记账小本")
 
     def set_seniority(self, stat):
         """资历列：本地成就数据（免费层），照魔盒写法不加千分位"""
@@ -12453,11 +13671,17 @@ class CharCard(QFrame):
         self.lb_identity.setCursor(Qt.WhatsThisCursor if tip else Qt.ArrowCursor)
 
     def _stat_hit(self, pt):
-        """点击落在哪一格数据上：gear / sen / qiyu / jjc（上下多给 14px 盖住标题）。"""
+        """点击落在哪一格数据上：gear / sen / qiyu / jjc / money（上下多给 14px 盖住标题）。"""
         if self.stack.currentIndex() != 1:      # 空位卡没有数据格子
             return ""
         if not (self._name_full or self.jx3id):
             return ""
+        # 金钱行：点一下直接打开「记账小本」（只看金额，不抢整张卡的选中）
+        lbm = getattr(self, "lb_money", None)
+        if lbm is not None and lbm.text():
+            r = QRect(lbm.mapTo(self, QPoint(0, 0)), lbm.size())
+            if r.adjusted(-4, -4, 4, 4).contains(pt):
+                return "money"
         pairs = [
             ("gear", getattr(self, "lb_gear", None)),
             ("sen", getattr(self, "sen_num", None)),
@@ -20395,6 +21619,270 @@ class PetDetailDialog(QDialog):
 
 
 # ════════════════════════════════════════════════════════════════
+#  记账小本：货币图标富文本 + 每日净变动折线图
+# ════════════════════════════════════════════════════════════════
+_LEDGER_UNIT_CN = {"gold_brick": "砖", "gold": "金", "silver": "银", "copper": "铜"}
+# 本赛季起始日：「苍生铸世」赛季 2026-10-29 开服（换赛季时改这里即可）
+LEDGER_SEASON_START = (2026, 10, 29)
+# 周期选择（本周 / 本月 / 本赛季）显示名
+_LEDGER_RANGE_CN = {"week": "本周", "month": "本月", "season": "本赛季"}
+
+
+def ledger_money_html(copper, icon_h=16, commas=True):
+    """铜 → 游戏原生货币图标富文本（金砖 / 元宝 / 银元宝 / 铜钱）。
+
+    只显示非零段（金砖与金成对出现）；金额为 0 时显示 0 金。
+    图标取自 jcl_data/currency（原图同游戏客户端 currency 资源），缺图退纯文字。
+    """
+    v = abs(int(round(copper or 0)))
+    g_total, rem = divmod(v, 10000)
+    silver, cu = divmod(rem, 100)
+    bricks, gold = divmod(g_total, 10000)
+    segs = []
+    if bricks:
+        segs.append((bricks, "gold_brick"))
+    if bricks or gold:
+        segs.append((gold, "gold"))
+    if silver:
+        segs.append((silver, "silver"))
+    if cu:
+        segs.append((cu, "copper"))
+    if not segs:
+        segs = [(0, "gold")]
+    sizes = {"gold_brick": (icon_h, icon_h),
+             "gold": (int(round(icon_h * 1.28)), icon_h),
+             "silver": (int(round(icon_h * 1.28)), icon_h),
+             "copper": (icon_h, icon_h)}
+    parts = []
+    for num, key in segs:
+        txt = ("{:,}".format(num) if commas else str(num))
+        path = mingyi_money.money_icon_path(key) if mingyi_money else ""
+        if path and os.path.isfile(path):
+            url = bytes(QUrl.fromLocalFile(path).toEncoded()).decode("ascii")
+            w, h = sizes.get(key, (icon_h, icon_h))
+            parts.append('%s<img src="%s" width="%d" height="%d" valign="middle">'
+                         % (txt, url, w, h))
+        else:
+            parts.append(txt + _LEDGER_UNIT_CN.get(key, ""))
+    return "&nbsp;".join(parts)
+
+
+def ledger_balance_text(copper):
+    """铜 → 文本余额（4 砖 7884 金 / 450 金 / 30 银 5 铜）。"""
+    v = int(copper or 0)
+    b, g, s, c = ledger_book.split_copper(v) if ledger_book else (0, 0, 0, abs(v))
+    parts = []
+    if b:
+        parts.append("%d 砖" % b)
+    if b or g:
+        parts.append("%d 金" % g)
+    if s:
+        parts.append("%d 银" % s)
+    if c:
+        parts.append("%d 铜" % c)
+    if not parts:
+        parts = ["0 金"]
+    return ("-" if v < 0 else "") + " ".join(parts)
+
+
+def ledger_gold_text(copper):
+    """汇总卡副标题用：19,810 金 / 30 银 5 铜。"""
+    b, g, s, c = ledger_book.split_copper(copper) if ledger_book else (0, 0, 0, abs(int(copper or 0)))
+    total_g = b * 10000 + g
+    if total_g:
+        return "{:,} 金".format(total_g)
+    if s:
+        return "%d 银" % s
+    return "%d 铜" % c
+
+
+class LedgerChart(QWidget):
+    """每日金币余额折线图（自绘）：金色折线 + 每日点（涨绿跌红）+ 最高/最低/最新标注。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._days = []          # [(日, 余额铜), ...]
+        self._month = None       # (年, 月)
+        self._labels = []        # X 轴标签（MM-DD），空则按月+日拼
+        self._x_step = 3         # 每隔几个点标一个 X 标签
+        self._empty_text = "本月还没有记录"
+        self.setMinimumHeight(104)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+
+    def set_days(self, days, month=None, empty_text=None, labels=None, x_step=3):
+        self._days = list(days or [])
+        if month is not None:
+            self._month = tuple(month)
+        if empty_text is not None:
+            self._empty_text = str(empty_text)
+        self._labels = list(labels or [])
+        self._x_step = max(1, int(x_step or 1))
+        self.update()
+
+    @staticmethod
+    def _fmt_tick(v):
+        av = abs(v)
+        sign = "\u2212" if v < 0 else ""
+        if av >= 1000:
+            s = ("%.1f" % (av / 1000.0)).rstrip("0").rstrip(".")
+            return sign + s + "k"
+        return sign + ("%d" % int(round(av)))
+
+    @staticmethod
+    def _fmt_label(v):
+        iv = int(round(v))
+        return ("\u2212" if iv < 0 else "") + "{:,}".format(abs(iv))
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        sk = skin_of(CUR_SKIN["key"])
+        pal = sk.get("pal") or {}
+        c_text = QColor(pal.get("C_TEXT") or "#16130F")
+        c_sub = QColor(pal.get("C_SUB") or "#5B554C")
+        c_ok = QColor(pal.get("C_OK") or "#2F6B4F")
+        c_err = QColor(pal.get("C_ERR") or "#A6392A")
+        c_gold = QColor(pal.get("C_GOLD") or "#8A6A2F")
+        c_card = QColor(sk.get("field") or "#FCFBF8")
+        w, h = float(self.width()), float(self.height())
+        f = QFont(self.font())
+        f.setPixelSize(10)
+        p.setFont(f)
+        days = self._days
+        if not days:
+            p.setPen(c_sub)
+            p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, self._empty_text)
+            p.end()
+            return
+        vals = [float(v) / 10000.0 for _, v in days]   # 铜 → 金
+        lo = min(vals)
+        hi = max(vals)
+        if hi - lo < 1e-6:
+            hi = lo + 1000.0
+        pad = (hi - lo) * 0.18
+        ymin, ymax = lo - pad, hi + pad
+        raw = (ymax - ymin) / 4.0
+        mag = 10.0 ** math.floor(math.log10(max(raw, 1e-9)))
+        step = min((1 * mag, 2 * mag, 2.5 * mag, 5 * mag, 10 * mag),
+                   key=lambda s: abs(s - raw))
+        padL, padR, padT, padB = 46.0, 14.0, 16.0, 18.0
+        plot_w = max(10.0, w - padL - padR)
+        plot_h = max(10.0, h - padT - padB)
+        n = len(days)
+
+        def sx(i):
+            if n <= 1:
+                return padL + plot_w / 2.0
+            return padL + i * plot_w / (n - 1)
+
+        def sy(v):
+            return padT + (ymax - v) / (ymax - ymin) * plot_h
+
+        # 网格 + Y 轴刻度
+        gv = math.ceil(ymin / step) * step
+        grid = []
+        while gv <= ymax + step * 0.01 and len(grid) < 12:
+            grid.append(gv)
+            gv += step
+        for v in grid:
+            y = sy(v)
+            zero = abs(v) < 1e-9
+            pen = QPen(c_sub)
+            pen.setWidthF(1.0)
+            if zero:
+                pen.setColor(QColor(c_sub.red(), c_sub.green(), c_sub.blue(), 170))
+            else:
+                pen.setColor(QColor(c_sub.red(), c_sub.green(), c_sub.blue(), 70))
+                pen.setStyle(Qt.DashLine)
+                pen.setDashPattern([3, 4])
+            p.setPen(pen)
+            p.drawLine(QPointF(padL, y), QPointF(w - padR, y))
+            p.setPen(c_sub)
+            p.drawText(QRectF(0, y - 7, padL - 8, 14),
+                       Qt.AlignVCenter | Qt.AlignRight, self._fmt_tick(v))
+
+        # X 轴日期：每 x_step 天一个 + 最后一天（末个常规刻度离末日太近就换成末日）
+        mon = self._month[1] if self._month else 0
+        x_idx = list(range(0, n, self._x_step))
+        if (n - 1) not in x_idx:
+            if x_idx and (n - 1) - x_idx[-1] < max(1, self._x_step * 0.5):
+                x_idx[-1] = n - 1
+            else:
+                x_idx.append(n - 1)
+        for i in x_idx:
+            if i < len(self._labels):
+                txt = self._labels[i]
+            else:
+                day = days[i][0]
+                txt = ("%02d-%02d" % (mon, day)) if mon else ("%d" % day)
+            x = sx(i)
+            p.setPen(c_sub)
+            if i == 0 and i != n - 1:
+                p.drawText(QRectF(x - 2, h - 16, 48, 14),
+                           Qt.AlignVCenter | Qt.AlignLeft, txt)
+            elif i == n - 1 and i != 0:
+                p.drawText(QRectF(x - 46, h - 16, 48, 14),
+                           Qt.AlignVCenter | Qt.AlignRight, txt)
+            else:
+                p.drawText(QRectF(x - 24, h - 16, 48, 14),
+                           Qt.AlignVCenter | Qt.AlignHCenter, txt)
+
+        # 折线
+        pen = QPen(c_gold)
+        pen.setWidthF(2.0)
+        pen.setJoinStyle(Qt.RoundJoin)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPolyline(QPolygonF([QPointF(sx(i), sy(vals[i])) for i in range(n)]))
+
+        # 每日数据点：余额较前一日涨绿 / 跌红 / 持平灰（首点金色）；点多时缩小点
+        r_base = 3.0 if n <= 16 else 1.8
+        for i in range(n):
+            if i == 0:
+                col = c_gold
+            else:
+                dv = vals[i] - vals[i - 1]
+                col = c_ok if dv > 0 else (c_err if dv < 0 else c_sub)
+            r = 4.0 if i == n - 1 else r_base
+            p.setPen(QPen(c_card, 1.5))
+            p.setBrush(col)
+            p.drawEllipse(QPointF(sx(i), sy(vals[i])), r, r)
+
+        # 标注：最高、最低、最新一天（同一点只标一次）
+        imax = max(range(n), key=lambda i: vals[i])
+        imin = min(range(n), key=lambda i: vals[i])
+        if imax == imin:
+            marks = {n - 1: -9}
+        else:
+            marks = {imax: -9, imin: 15}
+            marks[n - 1] = 15 if (n - 1) == imin else -9
+        fb = QFont(f)
+        fb.setBold(True)
+        p.setFont(fb)
+        for i, dy in marks.items():
+            x, y = sx(i), sy(vals[i])
+            # 标在点下方的数值若会压到 X 轴日期，就翻到点上方
+            if dy > 0 and y + dy > h - 18:
+                dy = -9
+            txt = self._fmt_label(vals[i])
+            p.setPen(c_text)
+            if i == 0 and i != n - 1:
+                rect = QRectF(x - 2, y + dy - 7, 64, 14)
+                al = Qt.AlignVCenter | Qt.AlignLeft
+            elif i == n - 1 and i != 0:
+                rect = QRectF(x - 62, y + dy - 7, 64, 14)
+                al = Qt.AlignVCenter | Qt.AlignRight
+            else:
+                rect = QRectF(x - 32, y + dy - 7, 64, 14)
+                al = Qt.AlignVCenter | Qt.AlignHCenter
+            p.drawText(rect, al, txt)
+        p.end()
+
+
+
+# ════════════════════════════════════════════════════════════════
 #  主窗口
 # ════════════════════════════════════════════════════════════════
 class MainWindow(QMainWindow):
@@ -20424,6 +21912,8 @@ class MainWindow(QMainWindow):
         self.no_save = False
         self._src_btns = []           # 各页「魔盒原站」入口，换肤时统一刷图标
         self._drag = None
+        self._is_maximized = False
+        self._normal_geom = None
         self.cfg = self._load_cfg()
         # 免费查询通道常开（免 JX3API 令牌；设置页已取消开关）
         self.cfg["relay_free"] = True
@@ -20492,11 +21982,13 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(build_qss(self.skin))
 
-        # 墨白稿：窗口尺寸 1:1 照设计稿的 .win（1120×680，四角 14px 圆角由 PaperRoot 画）
+        # 墨白稿：默认尺寸 1:1 照设计稿的 .win（1120×680，支持最大化/还原，不再用 setFixedSize 锁死上限）
+        self.setMinimumSize(880, 620)
+        self.setMaximumSize(16777215, 16777215)
         if INK_UI["on"]:
-            self.setFixedSize(1120, 680)
+            self.resize(1120, 680)
         else:
-            self.setFixedSize(1355, 762)
+            self.resize(1355, 762)
 
         # 启动期：QSS 的解析是在"第一个控件被 polish"时才发生的（5.8 万字符约
         # 0.4~0.6s），正好压在建第一个控件那一刻。先抽一帧再进 _build，
@@ -20545,6 +22037,10 @@ class MainWindow(QMainWindow):
         # 新用户 / 换机第一次打开也能出金钱（不依赖内置快照 / role_stat 解密）。
         if not any(a.startswith("--shot") or a == "--selftest" for a in sys.argv):
             QTimer.singleShot(300, self._rectify_paths_async)
+            # 云端同步：启动 2.5 秒后静默合并一次（有同步码且开了自动同步才跑）
+            if (CloudSync is not None and str(self.cfg.get("sync_code") or "").strip()
+                    and bool(self.cfg.get("sync_auto", True))):
+                QTimer.singleShot(2500, lambda: self._sync_run("merge", auto=True))
 
         QTimer.singleShot(0, self._relock_heights)   # 11-26：首次构造也要钉（等 QSS polish 完）
 
@@ -20587,7 +22083,7 @@ class MainWindow(QMainWindow):
                 h = max(620, avail.height() - 4)
             if (w, h) != (base_w, base_h):
                 cut = base_h - h
-                self.setFixedSize(w, h)
+                self.resize(w, h)
                 for nm in ("log_card", "hot_log_card"):
                     c = getattr(self, nm, None)
                     if c is not None:
@@ -20597,15 +22093,10 @@ class MainWindow(QMainWindow):
             pass
 
     def _fit_sidebar_tip(self):
-        """侧栏按 762 高排的版；窗口被压矮后「小提示」会被挤成半行，
-        不如整块收起来，让导航和底部按钮保持原样。"""
+        """侧栏导航区已改成上下滚动（见 _build_sidebar），小提示卡不再按高度隐藏。"""
         tip = getattr(self, "side_tip_card", None)
-        if tip is None:
-            return
-        tip.setVisible(True)
-        self.sidebar.layout().invalidate()
-        if self.sidebar.sizeHint().height() > self.height() - 8:
-            tip.setVisible(False)
+        if tip is not None:
+            tip.setVisible(True)
 
     def _char_fit_cards(self):
         """把 5 张角色名片卡收到「角色名片」面板能放下的高度。
@@ -20629,16 +22120,16 @@ class MainWindow(QMainWindow):
             if panel is None or panel.height() <= 0:
                 return
             avail = panel.height() - slots[0].y() - 12   # 12 = 面板下边距
-        # 卡宽按「一屏 5 张」均分：末尾那个加号位不算进可见列，
-        # 否则满 5 个角色时布局按 6 张切宽，第 6 张加号会露出半截。
+        # 卡宽按「一屏 5 张起」自适应：常规 1120 宽仍严格 5×168；
+        # 侧栏收起或窗口最大化时按可用宽度自动增列（单卡封顶 216px），避免 5 张卡拉成巨宽。
         try:
             n = len(slots)
             gap = self.char_cards_row.spacing()
             vw = scroll.viewport().width() if scroll is not None else 0
             if vw > 40 and n:
-                # 设计稿：888 内容宽 = 5×168 + 4×12，5 张正好铺满。
-                visible = min(5, n)
-                cw = max(150, (vw - gap * (visible - 1)) // visible)
+                fit_cols = max(5, (vw + gap) // (172 + gap))
+                visible = min(n, fit_cols) if n >= 5 else min(5, max(1, n))
+                cw = max(150, min(216, (vw - gap * (max(1, visible) - 1)) // max(1, visible)))
                 for c in slots:
                     c.set_card_width(cw)
         except Exception:
@@ -20758,10 +22249,11 @@ class MainWindow(QMainWindow):
                 "dg_order": list(self.cfg.get("dg_order") or []),
                 "dg_sort_key": str(self.cfg.get("dg_sort_key") or "snap_ago"),
                 "dg_sort_desc": bool(self.cfg.get("dg_sort_desc", False)),
-                # 侧栏两个分组内用户拖动的导航顺序
+                # 侧栏两个分组内用户拖动的导航顺序 + 缩略模式
                 "nav_order": self.cfg.get("nav_order") or {},
                 "nav_collapsed": self.cfg.get("nav_collapsed") or [],
                 "nav_group_fold": bool(self.cfg.get("nav_group_fold", False)),
+                "nav_compact": bool(self.cfg.get("nav_compact", False)),
                 "skin_mig_202": bool(self.cfg.get("skin_mig_202")),
                 "dark_skin": self._last_dark,
                 "auto_locate": bool(self.cfg.get("auto_locate", True)),
@@ -20804,11 +22296,15 @@ class MainWindow(QMainWindow):
                 "tray_tip_done": bool(self.cfg.get("tray_tip_done", False)),
                 # 皮肤：选中的门派底图（"" = 默认），只在深色主题下铺
                 "bg_skin": str(self.cfg.get("bg_skin") or ""),
+                # 云端同步：同步码（身份+密钥）与自动同步开关
+                "sync_code": str(self.cfg.get("sync_code") or ""),
+                "sync_auto": bool(self.cfg.get("sync_auto", True)),
             })
             # 原子写：先写 .tmp 再 os.replace，中途断电 / 强杀不会留下半截 JSON。
             # 本文件其它写盘（jx3dat 快照、wiki 缓存…）都是这个套路，只有配置漏了。
             _tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
             os.replace(_tmp, _p)
+            self._sync_schedule_push()
         except Exception:
             try:
                 _tmp.unlink()
@@ -20877,6 +22373,7 @@ class MainWindow(QMainWindow):
             15: ("page_jjc", self._build_page_jjc, False),
             16: ("page_snap", self._build_page_snap, False),
             17: ("page_pet", self._build_page_pet, False),
+            18: ("page_ledger", self._build_page_ledger, False),
         }
         self._pages_built = set()
         for _idx in range(len(self._page_specs)):
@@ -20963,18 +22460,20 @@ class MainWindow(QMainWindow):
         self.side_state.setObjectName("sideSub")
         top.addWidget(self.side_dot)
         top.addWidget(self.side_state)
+        self.nav_top_holder = None
         if not INK_UI["on"]:
             holder = QWidget()
             holder.setFixedHeight(24)
             holder.setLayout(top)
             v.addWidget(holder)
             v.addSpacing(16)
+            self.nav_top_holder = holder
 
-        # ── 功能导航 + 收起按钮 ──
+        # ── 功能导航 + 侧栏缩放按钮 ──
         caprow = QHBoxLayout()
         # 设计稿 .cap：padding-left 3（相对 .rail 的 10 内缩），字距 .22em
-        caprow.setContentsMargins(13 if INK_UI["on"] else 11, 0, 6, 0)
-        caprow.setSpacing(6)
+        caprow.setContentsMargins(13 if INK_UI["on"] else 11, 0, 8, 0)
+        caprow.setSpacing(4)
         cap = QLabel("功能导航")
         cap.setObjectName("navSection")
         if INK_UI["on"]:
@@ -20983,12 +22482,29 @@ class MainWindow(QMainWindow):
             _f.setLetterSpacing(QFont.AbsoluteSpacing, 10.5 * 0.22)
             cap.setFont(_f)
         caprow.addWidget(cap)
-        caprow.addStretch(1)
+        self.nav_cap_stretch = QSpacerItem(0, 0, QSizePolicy.Expanding, QSizePolicy.Minimum)
+        caprow.addItem(self.nav_cap_stretch)
+        self.btn_nav_toggle = QPushButton("«")
+        self.btn_nav_toggle.setObjectName("navToggleBtn")
+        self.btn_nav_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_nav_toggle.setFixedSize(24, 22)
+        self.btn_nav_toggle.setToolTip("收起侧栏（仅显示图标）")
+        _sk_nt = skin_of(CUR_SKIN["key"])
+        _nt_fg = str(_sk_nt.get("nav_sub") or (_sk_nt.get("pal") or {}).get("C_SUB") or "#6B6660")
+        _nt_hov = "rgba(0,0,0,0.08)" if is_light_skin(_sk_nt) else "rgba(255,255,255,0.12)"
+        self.btn_nav_toggle.setStyleSheet(
+            f"QPushButton#navToggleBtn{{background:transparent;border:none;border-radius:6px;"
+            f"color:{_nt_fg};font-size:14px;font-weight:700;padding:0;min-height:0;min-width:0;}}"
+            f"QPushButton#navToggleBtn:hover{{background:{_nt_hov};}}")
+        self.btn_nav_toggle.clicked.connect(self._nav_toggle_compact)
+        caprow.addWidget(self.btn_nav_toggle)
+        self.nav_cap_lb = cap
+        self.nav_caprow = caprow
         caph = QWidget()
-        caph.setFixedHeight(15 if INK_UI["on"] else 24)
+        caph.setFixedHeight(22 if INK_UI["on"] else 24)
         caph.setLayout(caprow)
         v.addWidget(caph)
-        v.addSpacing(9 if INK_UI["on"] else 27)
+        v.addSpacing(8 if INK_UI["on"] else 24)
 
         # ── 搜索框 ──
         self.side_search = QLineEdit()
@@ -21015,7 +22531,42 @@ class MainWindow(QMainWindow):
         swh.setFixedHeight(30)
         swh.setLayout(sw)
         v.addWidget(swh)
-        v.addSpacing(12 if INK_UI["on"] else 10)
+        self.nav_search_holder = swh
+        _sgap = QWidget()
+        _sgap.setFixedHeight(12 if INK_UI["on"] else 10)
+        v.addWidget(_sgap)
+        self.nav_search_gap = _sgap
+
+        # ── 导航滚动区（2026-12-18）──
+        # 分组折叠/导航项多、窗口矮时侧栏放不下：不压缩行间距，导航区改为
+        # 上下滚动（顶部标题/搜索与底部「软件设置/关于软件」固定不动）。
+        self.nav_scroll = QScrollArea()
+        self.nav_scroll.setObjectName("navScroll")
+        self.nav_scroll.setWidgetResizable(True)
+        self.nav_scroll.setFrameShape(QFrame.NoFrame)
+        self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.nav_scroll.setFocusPolicy(Qt.NoFocus)
+        self.nav_scroll.setStyleSheet(
+            "QScrollArea{background:transparent;border:none;}"
+            "QScrollBar:vertical{width:6px;background:transparent;margin:2px 1px;}"
+            "QScrollBar::handle:vertical{background:rgba(128,128,128,0.38);"
+            "border-radius:3px;min-height:24px;}"
+            "QScrollBar::handle:vertical:hover{background:rgba(128,128,128,0.62);}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{"
+            "background:transparent;}")
+        self.nav_scroll.viewport().setAutoFillBackground(False)
+        nav_inner = QWidget()
+        nav_inner.setObjectName("navInner")
+        nav_inner.setStyleSheet("background:transparent;")
+        nv = QVBoxLayout(nav_inner)
+        nv.setContentsMargins(0, 0, 0, 0)
+        nv.setSpacing(0)
+        self.nav_scroll.setWidget(nav_inner)
+        self.nav_inner = nav_inner
+        self.nav_lay = nv
+        v.addWidget(self.nav_scroll, 1)
 
         # ── 导航项：三组，组标题可点击折叠；组内可拖动换序（不跨组） ──
         # 每组 (分组名, [(page, 文字, 图标, 颜色), ...])
@@ -21024,6 +22575,7 @@ class MainWindow(QMainWindow):
                 (7, "角色绑定", "user", C_CYAN),
                 (16, "茗伊快照", "folder", "#7EE0C0"),
                 (14, "配装属性", "armor", "#8FD4E8"),
+                (18, "记账小本", "book", "#E9C46A"),   # 2026-12-18：默认放在角色配装下一行
                 (3, "隐元秘鉴", "codex", "#B57BFF"),
                 (9, "奇遇信息", "spark", "#8FD4E8"),
                 (17, "宠物大全", "paw", "#F0A93B"),   # 2026-12-17：默认放在奇遇信息下一行
@@ -21075,17 +22627,25 @@ class MainWindow(QMainWindow):
                     if idx9 >= 0:
                         order.insert(idx9 + 1, it)
                         continue
+                # 新版本新增「记账小本(18)」：即使用户此前保存过导航顺序，默认也插在「配装属性(14)」下一行
+                if it[0] == 18:
+                    idx14 = next((k for k, x in enumerate(order) if x[0] == 14), -1)
+                    if idx14 >= 0:
+                        order.insert(idx14 + 1, it)
+                        continue
                 order.append(it)
 
             # 分组标题：整行可点折叠；箭头 ▾/▸ 表示当前状态
             head = NavSectionHead(sec_name, sec_name not in saved_collapsed)
             self.nav_section_heads[sec_name] = head
-            v.addWidget(head)
+            nv.addWidget(head)
             if si:
                 _gap = 2 if INK_UI["on"] else 4
-                _sp = QSpacerItem(0, _gap)
-                v.addItem(_sp)
-                self.nav_group_spacers.append((_sp, _gap))
+                # 固定高度占位 widget（不用 QSpacerItem：布局空间不够时它会被压成 0）
+                _gw = QWidget()
+                _gw.setFixedHeight(_gap)
+                nv.addWidget(_gw)
+                self.nav_group_spacers.append((_gw, _gap))
 
             # 分组的行容器：拖动在本 layout 内换序；折叠时整块隐藏
             host = QWidget()
@@ -21095,7 +22655,7 @@ class MainWindow(QMainWindow):
             self.nav_section_lays[sec_name] = hl
             self.nav_section_hosts[sec_name] = host
             host.setVisible(sec_name not in saved_collapsed)
-            v.addWidget(host)
+            nv.addWidget(host)
 
             for i, txt, kind, accent in order:
                 b = NavButton(txt, kind, accent)
@@ -21122,19 +22682,25 @@ class MainWindow(QMainWindow):
                 sh.setFixedHeight(1 + (8 if not INK_UI["on"] else 0))
                 self.nav_section_seps.append(sh)
                 _gap = 7 if INK_UI["on"] else 6
-                _sp1 = QSpacerItem(0, _gap)
-                v.addItem(_sp1)
-                v.addWidget(sh)
-                _sp2 = QSpacerItem(0, _gap)
-                v.addItem(_sp2)
-                self.nav_group_spacers += [(_sp1, _gap), (_sp2, _gap)]
+                _g1 = QWidget()
+                _g1.setFixedHeight(_gap)
+                nv.addWidget(_g1)
+                nv.addWidget(sh)
+                _g2 = QWidget()
+                _g2.setFixedHeight(_gap)
+                nv.addWidget(_g2)
+                self.nav_group_spacers += [(_g1, _gap), (_g2, _gap)]
 
         self._nav_apply_group_mode()
 
         self.nav_hot = self.nav_by_page[1]
 
         # 小提示卡紧跟在导航项后面（放底部会把「软件设置/关于软件」顶出可视区）
-        v.addSpacing(0 if INK_UI["on"] else 8)
+        _tip_gap = 0 if INK_UI["on"] else 8
+        if _tip_gap:
+            _tg = QWidget()
+            _tg.setFixedHeight(_tip_gap)
+            nv.addWidget(_tg)
 
         # 小提示卡：随功能页切换
         tipcard = QFrame()
@@ -21158,13 +22724,13 @@ class MainWindow(QMainWindow):
         self.side_tip.setWordWrap(True)
         tv.addWidget(self.side_tip)
         if not INK_UI["on"]:
-            v.addWidget(tipcard)
+            nv.addWidget(tipcard)
             self.side_tip_card = tipcard
         else:
             # 留个引用，别让没上屏的小提示卡被 GC 掉（_switch_page 还会写它的文字）
             self._ink_hidden_tip = tipcard
             self.side_tip_card = None
-        v.addStretch(1)
+        nv.addStretch(1)
 
         # ── 底部：分隔线 + 软件设置 / 关于软件 ──
         line = QFrame()
@@ -21192,7 +22758,91 @@ class MainWindow(QMainWindow):
             self.nav_by_page[pg_i] = b
             v.addWidget(b)
         v.addSpacing(2)
+        self._nav_apply_compact(bool(self.cfg.get("nav_compact", False)), bar=bar, relayout=False)
+        self._nav_toggle_reskin()
         return bar
+
+    def _nav_toggle_reskin(self):
+        btn = getattr(self, "btn_nav_toggle", None)
+        if btn is None or not _qt_alive(btn):
+            return
+        _sk_nt = skin_of(CUR_SKIN["key"])
+        _nt_fg = str(_sk_nt.get("nav_sub") or (_sk_nt.get("pal") or {}).get("C_SUB") or "#6B6660")
+        _nt_hov = "rgba(0,0,0,0.08)" if is_light_skin(_sk_nt) else "rgba(255,255,255,0.12)"
+        btn.setStyleSheet(
+            f"QPushButton#navToggleBtn{{background:transparent;border:none;border-radius:6px;"
+            f"color:{_nt_fg};font-size:14px;font-weight:700;padding:0;min-height:0;min-width:0;}}"
+            f"QPushButton#navToggleBtn:hover{{background:{_nt_hov};}}")
+
+    def _nav_toggle_compact(self):
+        """切换左侧功能栏展开 / 仅图标缩略模式，并保存配置。"""
+        want = not bool(self.cfg.get("nav_compact", False))
+        self.cfg["nav_compact"] = want
+        self._nav_apply_compact(want)
+        if not getattr(self, "no_save", False):
+            self._save_cfg()
+
+    def _nav_apply_compact(self, compact, bar=None, relayout=True):
+        """应用左侧功能栏展开/缩略态：缩起后只保留图标居中 + Tooltip，右侧主体自动变宽。"""
+        compact = bool(compact)
+        sb = bar if bar is not None else getattr(self, "sidebar", None)
+        if sb is None:
+            return
+        sb.setFixedWidth(56 if compact else (200 if INK_UI["on"] else 199))
+        if getattr(self, "nav_cap_lb", None) is not None:
+            self.nav_cap_lb.setVisible(not compact)
+        if getattr(self, "nav_caprow", None) is not None:
+            if compact:
+                self.nav_caprow.setContentsMargins(0, 0, 0, 0)
+                self.nav_caprow.setAlignment(Qt.AlignHCenter)
+            else:
+                self.nav_caprow.setContentsMargins(13 if INK_UI["on"] else 11, 0, 8, 0)
+                self.nav_caprow.setAlignment(Qt.Alignment())
+        if getattr(self, "nav_cap_stretch", None) is not None:
+            self.nav_cap_stretch.changeSize(
+                0, 0, QSizePolicy.Fixed if compact else QSizePolicy.Expanding, QSizePolicy.Minimum)
+        if getattr(self, "btn_nav_toggle", None) is not None:
+            self.btn_nav_toggle.setText("»" if compact else "«")
+            self.btn_nav_toggle.setToolTip("展开侧栏" if compact else "收起侧栏（仅显示图标）")
+        if getattr(self, "nav_search_holder", None) is not None:
+            self.nav_search_holder.setVisible(not compact)
+        if getattr(self, "nav_search_gap", None) is not None:
+            self.nav_search_gap.setVisible(not compact)
+        if getattr(self, "nav_top_holder", None) is not None:
+            self.nav_top_holder.setVisible(not compact)
+        if getattr(self, "side_tip_card", None) is not None:
+            self.side_tip_card.setVisible(not compact)
+
+        # 缩略态下隐藏组标题并展开全部组容器，防止折叠分组的图标不可见
+        if compact:
+            if getattr(self, "side_search", None) is not None and self.side_search.text():
+                self.side_search.blockSignals(True)
+                self.side_search.setText("")
+                self.side_search.blockSignals(False)
+                self._nav_search_active = False
+            for head in getattr(self, "nav_section_heads", {}).values():
+                head.setVisible(False)
+            for host in getattr(self, "nav_section_hosts", {}).values():
+                host.setVisible(True)
+            for r in getattr(self, "nav_rows", []):
+                r.setVisible(True)
+        else:
+            self._nav_apply_group_mode()
+
+        for b in getattr(self, "nav_btns", []):
+            if hasattr(b, "set_compact"):
+                b.set_compact(compact)
+        for r in getattr(self, "nav_rows", []):
+            g = getattr(r, "grip", None)
+            if g is not None:
+                g.setVisible(not compact)
+
+        self._nav_scroll_refresh()
+        if relayout:
+            cw = self.centralWidget()
+            if cw is not None:
+                cw.update()
+            QTimer.singleShot(0, self._on_content_area_resized)
 
     def _nav_apply_group_mode(self):
         """分组折叠开关：开启显示组标题/分隔线并按折叠状态收起；
@@ -21233,8 +22883,24 @@ class MainWindow(QMainWindow):
             if w.isHidden() != (not on):
                 w.setVisible(on)
         for sp, h in getattr(self, "nav_group_spacers", []):
-            sp.changeSize(0, h if on else 0)
+            sp.setFixedHeight(h if on else 0)
         self._nav_relayout()
+
+    def _nav_scroll_refresh(self):
+        """导航区显隐变化后让滚动区按内容高度重算：行间距固定不压缩，超出就出上下滚动条。"""
+        nv = getattr(self, "nav_lay", None)
+        if nv is not None:
+            try:
+                nv.invalidate()
+                nv.activate()
+            except Exception:
+                pass
+        inner = getattr(self, "nav_inner", None)
+        if inner is not None:
+            inner.updateGeometry()
+        sc = getattr(self, "nav_scroll", None)
+        if sc is not None:
+            sc.updateGeometry()
 
     def _nav_relayout(self):
         """分组显隐后强制整条布局链重算。
@@ -21257,6 +22923,7 @@ class MainWindow(QMainWindow):
         bar.update()
         for host in getattr(self, "nav_section_hosts", {}).values():
             host.update()
+        self._nav_scroll_refresh()
 
     def _filter_nav(self, text):
         """搜索框：按文字过滤导航项（空串恢复全部）"""
@@ -21288,6 +22955,7 @@ class MainWindow(QMainWindow):
             want = not q or q in b.label
             if target.isHidden() != (not want):
                 target.setVisible(want)
+        self._nav_scroll_refresh()
 
     def _nav_toggle_section(self, sec, on=None):
         """点分组标题折叠/展开；折叠状态写进配置，下次启动沿用"""
@@ -21376,12 +23044,20 @@ class MainWindow(QMainWindow):
         if not INK_UI["on"]:
             h.addWidget(self.btn_update)
 
-        for txt, slot, name in (("—", self.showMinimized, "winBtn"), ("✕", self.close, "closeBtn")):
+        self._win_max_btns = []
+        for txt, slot, name in (
+            ("—", self.showMinimized, "winBtn"),
+            ("□", self.toggle_maximize, "winBtn"),
+            ("✕", self.close, "closeBtn"),
+        ):
             b = QPushButton(txt)
             b.setObjectName(name)
             b.setFixedSize(34, 34)
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(slot)
+            if slot == self.toggle_maximize:
+                b.setToolTip("最大化")
+                self._win_max_btns.append(b)
             if not INK_UI["on"]:
                 h.addWidget(b)
         return w
@@ -21421,15 +23097,56 @@ class MainWindow(QMainWindow):
         h.addStretch(1)
 
         h.addWidget(self.btn_update)
-        for txt, slot, nm in (("—", self.showMinimized, "inkWinBtn"),
-                              ("✕", self.close, "inkWinClose")):
+        for txt, slot, nm in (
+            ("—", self.showMinimized, "inkWinBtn"),
+            ("□", self.toggle_maximize, "inkWinBtn"),
+            ("✕", self.close, "inkWinClose"),
+        ):
             b = QPushButton(txt)
             b.setObjectName(nm)
             b.setFixedSize(26, 22)
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(slot)
+            if slot == self.toggle_maximize:
+                b.setToolTip("最大化")
+                if not hasattr(self, "_win_max_btns"):
+                    self._win_max_btns = []
+                self._win_max_btns.append(b)
             h.addWidget(b)
+        self._sync_max_btns()
         return w
+
+    def _sync_max_btns(self):
+        is_max = bool(getattr(self, "_is_maximized", False))
+        txt = "❐" if is_max else "□"
+        tip = "还原" if is_max else "最大化"
+        for b in getattr(self, "_win_max_btns", []):
+            if _qt_alive(b):
+                b.setText(txt)
+                b.setToolTip(tip)
+
+    def toggle_maximize(self):
+        """无边框窗口最大化 / 还原（铺满当前屏幕可用工作区，不遮挡 Windows 任务栏）。"""
+        if getattr(self, "_is_maximized", False):
+            self._is_maximized = False
+            g = getattr(self, "_normal_geom", None)
+            if isinstance(g, QRect) and g.width() >= 600 and g.height() >= 400:
+                self.setGeometry(g)
+            else:
+                self.resize(1120 if INK_UI["on"] else 1355, 680 if INK_UI["on"] else 762)
+        else:
+            self._normal_geom = QRect(self.geometry())
+            self._is_maximized = True
+            self.setMaximumSize(16777215, 16777215)
+            scr = self.screen() or QGuiApplication.primaryScreen()
+            avail = scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 720)
+            self.setGeometry(avail)
+        self._sync_max_btns()
+        cw = self.centralWidget()
+        if cw is not None:
+            cw.update()
+        self.update()
+        QTimer.singleShot(0, self._on_content_area_resized)
 
     def _upd_colors(self, hot):
         if LIGHT_UI["on"]:
@@ -21701,6 +23418,9 @@ class MainWindow(QMainWindow):
         self._src_icons()            # 各页「魔盒原站」入口的图标色跟着皮肤走
         self._pd_table_reskin()       # 挂件表有自己的一份 QSS，得单独重刷
         self._snap_reskin()           # 茗伊快照表格/页签配色也写死在页面里，换肤重刷
+        self._nav_toggle_reskin()     # 侧栏缩放按钮字色/悬停底色跟皮肤同步
+        if getattr(self, "ledger_ready", False):
+            self._ledger_refresh_all()  # 记账小本汇总卡/明细字色跟皮肤同步
         for pb in self.findChildren(PickButton):
             pb.reskin()               # 筛选按钮同理
         for sb in self.findChildren(SelectBox):
@@ -21832,7 +23552,11 @@ class MainWindow(QMainWindow):
                               self.userdata_for_mode, fav_clicked=self._mig_fav_add)
         _boot_pump()
         self.right = RolePanel("02", "目标角色", "此角色设置将被覆盖", C_ACCENT2,
-                               self.userdata_for_mode)
+                               self.userdata_for_mode, allow_cloud=False)
+        self.left.cloud_refresh = lambda: self._mig_cloud_refresh(force=True)
+        self.left.cloud_query = self._mig_cloud_query
+        if getattr(self.left, "cloud_list", None) is not None:
+            self.left.cloud_list.itemSelectionChanged.connect(self._mig_cloud_sel_changed)
         _boot_pump()
         body.addWidget(self.left, 1)
         body.addWidget(self.right, 1)
@@ -22067,6 +23791,8 @@ class MainWindow(QMainWindow):
              "· 数据来自本机茗伊 role_stat\n· 只读不联网，名剑币不落盘"),
             ("宠物大全", "",
              "· 全宠物图鉴，拥有按成就反推，可手动标记"),
+            ("记账小本", "",
+             "· 记录每日金钱变动\n· 账本随自动同步加密上云"),
         ]
         self.stack.setCurrentIndex(i)
         b = self.nav_group.button(i)
@@ -22085,6 +23811,8 @@ class MainWindow(QMainWindow):
         # 哪天想恢复某一页，给它填回第二段文字即可（只会显示那一页）
         self.lb_page_sub.setText(pages[i][1])
         self.lb_page_sub.setVisible(not hide_title and bool(pages[i][1]))
+        if i == 0 and any(getattr(p, "mode", "") == "cloud" for p in (self.left, self.right)):
+            self._mig_cloud_refresh(force=True)
         if i == 4:
             self._pd_sync_roles(refresh=True)
         if i == 6:
@@ -22110,6 +23838,8 @@ class MainWindow(QMainWindow):
             self._pet_sync_roles(refresh=False)
             self._pet_ensure_done()
             self._pet_refresh()
+        if i == 18:
+            self._ledger_refresh()
         if i == 10:
             self._fps_refresh()
         if hasattr(self, "side_tip"):
@@ -22402,7 +24132,20 @@ class MainWindow(QMainWindow):
         if not getattr(self, "chk_grp", None):
             return
         self._chk_style()
+        cloud_src = (not rp) and getattr(getattr(self, "left", None), "mode", "") == "cloud"
         stats = dir_stats_groups(rp) if rp else None
+        if cloud_src:
+            # 来源是云端存档：本机没有目录可统计，八类全开、按勾选过滤恢复内容
+            self.btn_pick_all.setEnabled(True)
+            self.btn_pick_inv.setEnabled(True)
+            for key, label, tip in MIG_GROUPS:
+                c = self.chk_grp[key]
+                c.setText(label)
+                c.setToolTip(tip + "\n来源为云端存档，恢复时按勾选过滤")
+                if not c.isEnabled():
+                    c.setEnabled(True)
+                    c.setChecked(True)
+            return
         self.btn_pick_all.setEnabled(bool(stats))
         self.btn_pick_inv.setEnabled(bool(stats))
         for key, label, tip in MIG_GROUPS:
@@ -22425,23 +24168,45 @@ class MainWindow(QMainWindow):
                 c.setChecked(False)
 
     def _refresh_flow(self):
-        """动作卡片上方那行「即将把 A 复制到 B（仅 …）」"""
+        """动作卡片上方那行「即将把 A 复制到 B（仅 …）」；同时控制按钮亮灭"""
         has_ud = bool(self.userdata)
         l, r = self.left.role_dir, self.right.role_dir
+        l_cloud = getattr(self.left, "mode", "") == "cloud"
+        scope = ""
+        if self.pick_none():
+            scope = f'<span style="color:{C_ERR}">（未勾选任何复制内容）</span>'
+        elif self.pick_partial():
+            scope = (f'<span style="color:{C_SUB}">（仅 '
+                     f'{html.escape(self.pick_labels())}）</span>')
+        c_cloud = ui_c("#9B8CFF", "#0B6F64").name()
+        # 「备份到云端」：来源角色选好（本机角色）就亮起；来源切到云端存档时没有本地源可备份
+        try:
+            self.btn_cloud_bak.setEnabled(bool(l and not l_cloud))
+        except Exception:
+            pass
+        if l_cloud:
+            if r:
+                s2 = html.escape(self.right.summary())
+                self.lb_flow.setText(
+                    f'即将从 <span style="color:{c_cloud};font-weight:700">云端存档</span>'
+                    f'  恢复到 <span style="color:{c_cloud};font-weight:700">{s2}</span>{scope}')
+                self.lb_flow.setStyleSheet(f"color:{C_SUB};font-size:12px;")
+                self.btn_go.setEnabled(True)
+                self.btn_go.setText("⇄   从云端恢复")
+            else:
+                self.lb_flow.setText("来源是云端存档 → 请在右侧「目标角色」选好本机角色")
+                self.lb_flow.setStyleSheet(f"color:{C_SUB};font-size:12.5px;")
+                self.btn_go.setEnabled(False)
+                self.btn_go.setText("⇄   从云端恢复")
+            return
+        self.btn_go.setText("⇄   开始替换")
         if l and r:
             s1 = html.escape(self.left.summary())
             s2 = html.escape(self.right.summary())
-            _scope = ""
-            if self.pick_none():
-                _scope = (f'<span style="color:{C_ERR}">'
-                          '（未勾选任何复制内容）</span>')
-            elif self.pick_partial():
-                _scope = (f'<span style="color:{C_SUB}">（仅 '
-                          f'{html.escape(self.pick_labels())}）</span>')
             self.lb_flow.setText(
                 f'即将把 <span style="color:{C_CYAN};font-weight:700">{s1}</span>'
-                f'  复制到 <span style="color:{ui_c("#9B8CFF", "#0B6F64").name()};'
-                f'font-weight:700">{s2}</span>{_scope}')
+                f'  复制到 <span style="color:{c_cloud};'
+                f'font-weight:700">{s2}</span>{scope}')
             self.lb_flow.setStyleSheet(f"color:{C_SUB};font-size:12px;")
         elif not has_ud:
             self.lb_flow.setText("① 顶部已默认自动定位客户端  ② 左右输入账号 → 角色查询 → 选大区 / 区服 / 角色")
@@ -22501,6 +24266,15 @@ class MainWindow(QMainWindow):
         self.btn_go.setFixedSize(212, 54)
         self.btn_go.clicked.connect(self.run_migrate)
         h.addWidget(self.btn_go)
+
+        self.btn_cloud_bak = QPushButton("☁   备份到云端")
+        self.btn_cloud_bak.setObjectName("undoBtn")
+        self.btn_cloud_bak.setCursor(Qt.PointingHandCursor)
+        self.btn_cloud_bak.setFixedSize(156, 54)
+        self.btn_cloud_bak.setEnabled(False)
+        self.btn_cloud_bak.setToolTip("把左侧来源角色已勾选的内容加密备份到云端（需先在 软件设置 → 云端同步 设好同步码）")
+        self.btn_cloud_bak.clicked.connect(self._mig_cloud_upload)
+        h.addWidget(self.btn_cloud_bak)
 
         self.btn_undo = QPushButton("↺   撤销替换")
         self.btn_undo.setObjectName("undoBtn")
@@ -26059,6 +27833,8 @@ class MainWindow(QMainWindow):
         hh.setSectionResizeMode(8, QHeaderView.Fixed)
         hh.setStretchLastSection(False)
         self.pd_table.setColumnWidth(8, 1)
+        self.pd_table.setColumnHidden(8, True)
+        QTimer.singleShot(0, self._pd_fit_columns)
         # 挂件名字前面放一张 24px 的小图标（游戏背包那种格子感）
         self.pd_table.setIconSize(QSize(_PD_ICON_SIZE, _PD_ICON_SIZE))
         for c in (5, 7):
@@ -26447,8 +28223,28 @@ class MainWindow(QMainWindow):
         self.pd_got_map[self.pd_role_key] = self.pd_got
         if not getattr(self, "no_save", False):
             _pd_got_save_all(self.pd_got_map)
+            self._sync_schedule_push()
         self._pd_fill()
         self._pd_flash(f"已重置「{role_lab}」的全部勾选")
+
+    def _pd_fit_columns(self):
+        """秘境特殊表列宽随视口宽度按比例分配：避免最大化时右侧两列过长、左侧四列偏挤。"""
+        t = getattr(self, "pd_table", None)
+        if t is None or not _qt_alive(t):
+            return
+        vw = t.viewport().width()
+        if vw <= 100:
+            return
+        avail = max(600, vw - 64)   # 扣除两列 32px 勾选框
+        extra = max(0, avail - 810)
+        w0 = min(148, int(88 + extra * 0.12))
+        w1 = min(340, int(204 + extra * 0.24))
+        w2 = min(220, int(124 + extra * 0.16))
+        w3 = min(120, int(76 + extra * 0.08))
+        for c, wd in ((0, w0), (1, w1), (2, w2), (3, w3), (5, 32), (7, 32)):
+            if t.columnWidth(c) != wd:
+                t.setColumnWidth(c, wd)
+        t.horizontalHeader().viewport().update()
 
     def _pd_mark(self, key, on):
         """打勾 / 取消：写本地记录 + 该行变色 + 组头跟着变 + 更新统计"""
@@ -26466,6 +28262,7 @@ class MainWindow(QMainWindow):
         self.pd_got_map[self.pd_role_key] = self.pd_got
         if persist and not getattr(self, "no_save", False):
             _pd_got_save_all(self.pd_got_map)
+            self._sync_schedule_push()
         if self.btn_pd_undone.isChecked():
             # 只看未收集时勾完这条要立刻消失；延迟一拍，别在勾选框自己的信号里把表格重建掉
             QTimer.singleShot(0, self._pd_fill)
@@ -26751,6 +28548,91 @@ class MainWindow(QMainWindow):
         btn_clear.clicked.connect(self._clear_all_cache_confirm)
         v2.addLayout(self._set_row("重置软件", btn_clear))
         v.addWidget(c2)
+
+        # ── 云端同步 ──
+        c3 = QFrame()
+        c3.setObjectName("setCard")
+        v3 = QVBoxLayout(c3)
+        v3.setContentsMargins(20, 10, 20, 10)
+        v3.setSpacing(4)
+        h3 = QLabel("云端同步")
+        h3.setObjectName("setCardTitle")
+        v3.addWidget(h3)
+        v3.addSpacing(6)
+
+        code_row = QWidget()
+        ch = QHBoxLayout(code_row)
+        ch.setContentsMargins(0, 0, 0, 0)
+        ch.setSpacing(8)
+        self.ed_sync_code = QLineEdit()
+        self.ed_sync_code.setPlaceholderText("自己设一个 8–32 位，换机填同一个")
+        self.ed_sync_code.setMaxLength(32)
+        self.ed_sync_code.setFixedWidth(250)
+        self.ed_sync_code.setFixedHeight(32)
+        self.ed_sync_code.setText(str(self.cfg.get("sync_code") or ""))
+        self.ed_sync_code.editingFinished.connect(self._sync_code_edited)
+        ch.addWidget(self.ed_sync_code)
+        btn_gen = QPushButton(" 保存")
+        btn_gen.setObjectName("linkBtn")
+        btn_gen.setCursor(Qt.PointingHandCursor)
+        btn_gen.setFixedHeight(32)
+        btn_gen.clicked.connect(self._sync_save_code)
+        ch.addWidget(btn_gen)
+        btn_rand = QPushButton(" 随机")
+        btn_rand.setObjectName("linkBtn")
+        btn_rand.setCursor(Qt.PointingHandCursor)
+        btn_rand.setFixedHeight(32)
+        btn_rand.setToolTip("记不住就随机生成一个 16 位同步码")
+        btn_rand.clicked.connect(self._sync_gen_code)
+        ch.addWidget(btn_rand)
+        v3.addLayout(self._set_row("同步码", code_row))
+
+        self.sw_sync_auto = ToggleSwitch(bool(self.cfg.get("sync_auto", True)))
+        self.sw_sync_auto.toggled.connect(self._on_sync_auto_toggle)
+        v3.addLayout(self._set_row("自动同步", self.sw_sync_auto))
+
+        btn_row = QWidget()
+        bh = QHBoxLayout(btn_row)
+        bh.setContentsMargins(0, 0, 0, 0)
+        bh.setSpacing(8)
+        b_sync = QPushButton(" 立即同步")
+        b_pull = QPushButton(" 从云端恢复")
+        b_push = QPushButton(" 上传本地")
+        b_mgr = QPushButton(" 管理云端数据")
+        for _b in (b_sync, b_pull, b_push, b_mgr):
+            _b.setObjectName("linkBtn")
+            _b.setCursor(Qt.PointingHandCursor)
+            _b.setFixedHeight(32)
+        b_sync.clicked.connect(lambda: self._sync_run("merge"))
+        b_pull.clicked.connect(self._sync_pull_confirm)
+        b_push.clicked.connect(self._sync_push_confirm)
+        b_mgr.setToolTip("查看 / 删除云端保存的软件设置、手动标记和角色设置备份")
+        b_mgr.clicked.connect(self._open_cloud_manager)
+        bh.addWidget(b_sync)
+        bh.addWidget(b_pull)
+        bh.addWidget(b_push)
+        bh.addWidget(b_mgr)
+        v3.addLayout(self._set_row("手动操作", btn_row))
+
+        self.sync_status = QLabel("")
+        self.sync_status.setObjectName("charHint")
+        self.sync_status.setWordWrap(True)
+        v3.addWidget(self.sync_status)
+        # 初始状态：有上次同步时间就显示出来；没配同步码就给一句说明
+        try:
+            _st = self._sync_state_load()
+            if self.cfg.get("sync_code") and _st.get("last_sync"):
+                self.sync_status.setText(
+                    "上次同步：" + time.strftime("%Y-%m-%d %H:%M",
+                                              time.localtime(float(_st["last_sync"]))))
+            elif not self.cfg.get("sync_code"):
+                self.sync_status.setText(
+                    "同步码 = 云端身份 + 加密密钥（服务端只存密文）。"
+                    "换机填同一个码，点「从云端恢复」。")
+        except Exception:
+            pass
+        v.addWidget(c3)
+
         v.addStretch(1)
         self._refresh_ocr_state()
         return pg
@@ -30420,7 +32302,1434 @@ class MainWindow(QMainWindow):
         ent["del"] = dl
         if not getattr(self, "no_save", False):
             pet_tool.save_manual_all(mp)
+            self._sync_schedule_push()
         self._pet_refresh()
+
+    # ── 记账小本（本地账本 + 每日净变动折线图）──────────────────────────
+    def _ledger_pal(self):
+        sk = skin_of(CUR_SKIN["key"])
+        pal = sk.get("pal") or {}
+        return {
+            "text": pal.get("C_TEXT") or "#16130F",
+            "sub": pal.get("C_SUB") or "#5B554C",
+            "ok": pal.get("C_OK") or "#2F6B4F",
+            "err": pal.get("C_ERR") or "#A6392A",
+            "gold": pal.get("C_GOLD") or "#8A6A2F",
+        }
+
+    def _ledger_set_state(self, text):
+        lb = getattr(self, "ledger_state", None)
+        if lb is not None:
+            lb.setText(str(text or ""))
+
+    def _build_page_ledger(self):
+        """记账小本：角色每日金钱变动 + 手动记账 + 折线图（数据只存本机）。"""
+        self.ledger_ready = False
+        self.ledger_roles = []
+        self.ledger_role_key = ""
+        self.ledger_data = None
+        _now = time.localtime()
+        self.ledger_ym = (_now.tm_year, _now.tm_mon)
+        self.ledger_range = "month"
+        self.ledger_filter = "all"
+        self.ledger_edit_id = ""
+        self._ledger_demo = False
+        self._ledger_demo_roles = []
+        self._ledger_demo_data = None
+
+        pg = QWidget()
+        v = QVBoxLayout(pg)
+        v.setContentsMargins(10, 8, 10, 10)
+        v.setSpacing(8)
+
+        # 全局 QSS 给 QLineEdit/priBtn/ghostBtn 钉了 height:38px，会盖掉 setFixedHeight；
+        # 用实例样式表把高度钉死（内容高 = 目标高 - 2px 上下边框），颜色/悬停仍走全局 QSS。
+        def _pin_h(w, h):
+            ch = max(1, h - 2)
+            w.setFixedHeight(h)
+            w.setStyleSheet("height:%dpx;min-height:%dpx;max-height:%dpx;" % (ch, ch, ch))
+
+        # ── 顶部工具条：角色 / 月份切换 / 记一笔 ──
+        bar = QFrame()
+        bar.setObjectName("setCard")
+        bar.setFixedHeight(40)
+        bh = QHBoxLayout(bar)
+        bh.setContentsMargins(12, 0, 12, 0)
+        bh.setSpacing(8)
+        cap = QLabel("角色")
+        cap.setObjectName("setCardTitle")
+        bh.addWidget(cap)
+        self.ledger_sel_role = SelectBox([], width=164)
+        self.ledger_sel_role.setFixedHeight(28)
+        self.ledger_sel_role.setStyleSheet(
+            "QPushButton#selectBox{padding:0;height:26px;min-height:26px;max-height:26px;}")
+        self.ledger_sel_role.changed.connect(lambda k: self._ledger_on_role(k))
+        bh.addWidget(self.ledger_sel_role)
+        # 周期选择：本周 / 本月 / 本赛季（紧跟角色名之后）
+        self.ledger_range_btns = {}
+        rg = QButtonGroup(self)
+        rg.setExclusive(True)
+        for rkey, rtxt in (("week", "本周"), ("month", "本月"), ("season", "本赛季")):
+            b = QPushButton(rtxt)
+            b.setObjectName("ledgerRange")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(24)
+            b.setStyleSheet("height:22px;min-height:22px;max-height:22px;padding:0 10px;")
+            b.clicked.connect(lambda _=False, k=rkey: self._ledger_set_range(k))
+            rg.addButton(b)
+            self.ledger_range_btns[rkey] = b
+            bh.addWidget(b)
+        self.ledger_range_btns["month"].setChecked(True)
+        self.ledger_btn_prev = QPushButton("‹")
+        self.ledger_btn_next = QPushButton("›")
+        for b in (self.ledger_btn_prev, self.ledger_btn_next):
+            b.setObjectName("miniBtn")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedSize(24, 24)
+            b.setStyleSheet("min-width:24px;max-width:24px;height:22px;"
+                            "min-height:22px;max-height:22px;padding:0;")
+        self.ledger_btn_prev.clicked.connect(lambda: self._ledger_shift_month(-1))
+        self.ledger_btn_next.clicked.connect(lambda: self._ledger_shift_month(1))
+        bh.addWidget(self.ledger_btn_prev)
+        self.ledger_lb_month = QLabel("")
+        self.ledger_lb_month.setObjectName("ledgerMonth")
+        self.ledger_lb_month.setAlignment(Qt.AlignCenter)
+        self.ledger_lb_month.setMinimumWidth(98)
+        self.ledger_lb_month.setMaximumWidth(124)
+        bh.addWidget(self.ledger_lb_month)
+        bh.addWidget(self.ledger_btn_next)
+        bh.addStretch(1)
+        self.ledger_state = QLabel("")
+        self.ledger_state.setObjectName("hint")
+        self.ledger_state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        bh.addWidget(self.ledger_state, 1)
+        self.ledger_btn_new = QPushButton("＋ 记一笔")
+        self.ledger_btn_new.setObjectName("priBtn")
+        self.ledger_btn_new.setCursor(Qt.PointingHandCursor)
+        _pin_h(self.ledger_btn_new, 26)
+        self.ledger_btn_new.setStyleSheet("height:24px;min-height:24px;max-height:24px;"
+                                          "padding:0 12px;")
+        self.ledger_btn_new.clicked.connect(self._ledger_new_entry)
+        bh.addWidget(self.ledger_btn_new)
+        v.addWidget(bar)
+
+        # ── 汇总卡（4 张）：数字用游戏原生货币图标 ──
+        pal = self._ledger_pal()
+        colmap = {"ok": pal["ok"], "err": pal["err"], "gold": pal["gold"], "text": pal["text"]}
+        cards = QHBoxLayout()
+        cards.setSpacing(8)
+        self.ledger_cards = {}
+        for key, title, col in (("income", "本月收入", "ok"),
+                                ("expense", "本月支出", "err"),
+                                ("net", "本月净变动", "gold"),
+                                ("cur", "当前金币", "text")):
+            c = QFrame()
+            c.setObjectName("ledgerCard")
+            c.setFixedHeight(82)
+            cv = QVBoxLayout(c)
+            cv.setContentsMargins(14, 9, 14, 8)
+            cv.setSpacing(1)
+            dot = ("" if key == "cur" else
+                   '<span style="color:%s;font-size:9px">●</span>&nbsp;' % colmap[col])
+            k = QLabel(dot + title)
+            k.setObjectName("ledgerK")
+            k.setTextFormat(Qt.RichText)
+            if key == "cur":
+                kh = QHBoxLayout()
+                kh.setContentsMargins(0, 0, 0, 0)
+                kh.setSpacing(4)
+                kh.addWidget(k)
+                kh.addStretch(1)
+                rbtn = QPushButton("↻")
+                rbtn.setObjectName("miniBtn")
+                rbtn.setToolTip("刷新本地茗伊实际金币数据")
+                rbtn.setCursor(Qt.PointingHandCursor)
+                rbtn.setFixedSize(20, 20)
+                rbtn.setStyleSheet(
+                    "min-width:20px;max-width:20px;height:18px;"
+                    "min-height:18px;max-height:18px;padding:0;font-size:12px;")
+                rbtn.clicked.connect(lambda: self._refresh_local_money(from_ledger=True))
+                self.ledger_btn_refresh_money = rbtn
+                kh.addWidget(rbtn)
+                cv.addLayout(kh)
+            else:
+                cv.addWidget(k)
+            val = QLabel("")
+            val.setObjectName("ledgerVal")
+            val.setTextFormat(Qt.RichText)
+            val.setStyleSheet("color:%s;" % colmap[col])
+            val.setFixedHeight(28)
+            cv.addWidget(val)
+            sub = QLabel("")
+            sub.setObjectName("ledgerSub")
+            cv.addWidget(sub)
+            cv.addStretch(1)
+            cards.addWidget(c, 1)
+            self.ledger_cards[key] = {"frame": c, "k": k, "col": col, "dot": dot, "val": val, "sub": sub}
+        v.addLayout(cards)
+
+        # ── 每日净变动折线图（最大化时随窗口高度弹性舒展，正常尺寸保持约 166px）──
+        chart_card = QFrame()
+        chart_card.setObjectName("ledgerCard")
+        chart_card.setMinimumHeight(156)
+        chart_card.setMaximumHeight(280)
+        self.ledger_chart_card = chart_card
+        ccv = QVBoxLayout(chart_card)
+        ccv.setContentsMargins(14, 9, 14, 5)
+        ccv.setSpacing(1)
+        ch = QHBoxLayout()
+        ch.setSpacing(8)
+        ct = QLabel("金币余额变化")
+        ct.setObjectName("ledgerTitle")
+        ch.addWidget(ct)
+        self.ledger_chart_sub = QLabel("")
+        self.ledger_chart_sub.setObjectName("ledgerSub")
+        ch.addWidget(self.ledger_chart_sub)
+        ch.addStretch(1)
+        self.ledger_chart_legend = QLabel("")
+        self.ledger_chart_legend.setObjectName("ledgerSub")
+        self.ledger_chart_legend.setTextFormat(Qt.RichText)
+        ch.addWidget(self.ledger_chart_legend)
+        ccv.addLayout(ch)
+        self.ledger_chart = LedgerChart()
+        ccv.addWidget(self.ledger_chart, 1)
+        v.addWidget(chart_card, 2)
+
+        # ── 主体两栏：左每日明细 / 右记一笔 ──
+        main = QHBoxLayout()
+        main.setSpacing(10)
+
+        list_card = QFrame()
+        list_card.setObjectName("ledgerCard")
+        lv = QVBoxLayout(list_card)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(0)
+        lhead = QHBoxLayout()
+        lhead.setContentsMargins(14, 9, 14, 5)
+        lhead.setSpacing(8)
+        lt = QLabel("每日明细")
+        lt.setObjectName("ledgerTitle")
+        lhead.addWidget(lt)
+        self.ledger_lb_count = QLabel("0 笔")
+        self.ledger_lb_count.setObjectName("hint")
+        lhead.addWidget(self.ledger_lb_count)
+        lhead.addStretch(1)
+        self.ledger_filter_btns = {}
+        fg = QButtonGroup(self)
+        fg.setExclusive(True)
+        for fkey, ftxt in (("all", "全部"), ("in", "收入"), ("out", "支出")):
+            b = QPushButton(ftxt)
+            b.setObjectName("ledgerSeg")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(24)
+            b.setStyleSheet("min-height:24px;max-height:24px;")
+            b.clicked.connect(lambda _=False, k=fkey: self._ledger_set_filter(k))
+            fg.addButton(b)
+            self.ledger_filter_btns[fkey] = b
+            lhead.addWidget(b)
+        self.ledger_filter_btns["all"].setChecked(True)
+        self.ledger_show_sys = bool(self.cfg.get("ledger_sys_log", False))
+        self.ledger_btn_sys = QPushButton("系统记录")
+        self.ledger_btn_sys.setObjectName("ledgerSeg")
+        self.ledger_btn_sys.setCheckable(True)
+        self.ledger_btn_sys.setChecked(self.ledger_show_sys)
+        self.ledger_btn_sys.setToolTip("打开后自动读取本地茗伊聊天库的系统入账记录")
+        self.ledger_btn_sys.setCursor(Qt.PointingHandCursor)
+        self.ledger_btn_sys.setFixedHeight(24)
+        self.ledger_btn_sys.setStyleSheet("min-height:24px;max-height:24px;")
+        self.ledger_btn_sys.toggled.connect(self._ledger_toggle_sys)
+        lhead.addWidget(self.ledger_btn_sys)
+        self.ledger_btn_sys_cfg = QPushButton("⚙")
+        self.ledger_btn_sys_cfg.setObjectName("miniBtn")
+        self.ledger_btn_sys_cfg.setToolTip("系统记录时间范围与批量管理（改备注 / 批量删除）")
+        self.ledger_btn_sys_cfg.setCursor(Qt.PointingHandCursor)
+        self.ledger_btn_sys_cfg.setFixedSize(24, 24)
+        self.ledger_btn_sys_cfg.setStyleSheet(
+            "min-width:24px;max-width:24px;height:22px;"
+            "min-height:22px;max-height:22px;padding:0;font-size:13px;")
+        self.ledger_btn_sys_cfg.clicked.connect(self._ledger_open_sys_manage)
+        lhead.addWidget(self.ledger_btn_sys_cfg)
+        lv.addLayout(lhead)
+        self.ledger_scroll = QScrollArea()
+        self.ledger_scroll.setWidgetResizable(True)
+        self.ledger_scroll.setFrameShape(QFrame.NoFrame)
+        self.ledger_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.ledger_scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}")
+        self.ledger_scroll.viewport().setAutoFillBackground(False)
+        self.ledger_days_host = QWidget()
+        self.ledger_days_lay = QVBoxLayout(self.ledger_days_host)
+        self.ledger_days_lay.setContentsMargins(14, 0, 10, 10)
+        self.ledger_days_lay.setSpacing(0)
+        self.ledger_days_lay.setSizeConstraint(QLayout.SetMinimumSize)
+        self.ledger_scroll.setWidget(self.ledger_days_host)
+        lv.addWidget(self.ledger_scroll, 1)
+        main.addWidget(list_card, 1)
+
+        # 右：记一笔表单（随窗口宽度在 260~340px 之间自适应）
+        entry_card = QFrame()
+        entry_card.setObjectName("ledgerCard")
+        entry_card.setFixedWidth(272)
+        self.ledger_entry_card = entry_card
+        ev = QVBoxLayout(entry_card)
+        ev.setContentsMargins(16, 14, 16, 14)
+        ev.setSpacing(12)
+        self.ledger_entry_title = QLabel("记一笔")
+        self.ledger_entry_title.setObjectName("ledgerTitle")
+        ev.addWidget(self.ledger_entry_title)
+        ev.addSpacing(2)
+
+        def _row(label):
+            h = QHBoxLayout()
+            h.setSpacing(10)
+            lb = QLabel(label)
+            lb.setObjectName("ledgerK")
+            lb.setFixedWidth(32)
+            h.addWidget(lb)
+            return h
+
+        r = _row("日期")
+        self.ledger_ed_date = QLineEdit()
+        self.ledger_ed_date.setPlaceholderText("YYYY-MM-DD（点击选日历）")
+        self.ledger_ed_date.setToolTip("点击弹出日历选择日期，也可直接输入 YYYY-MM-DD")
+        _pin_h(self.ledger_ed_date, 32)
+        self.ledger_ed_date.setText(time.strftime("%Y-%m-%d"))
+        _orig_date_mp = self.ledger_ed_date.mousePressEvent
+
+        def _date_mp(ev, _orig=_orig_date_mp):
+            _orig(ev)
+            if ev.button() == Qt.LeftButton:
+                self._ledger_open_calendar()
+
+        self.ledger_ed_date.mousePressEvent = _date_mp
+        r.addWidget(self.ledger_ed_date, 1)
+        ev.addLayout(r)
+
+        r = _row("类型")
+        self.ledger_btn_in = QPushButton("收入")
+        self.ledger_btn_out = QPushButton("支出")
+        kg = QButtonGroup(self)
+        kg.setExclusive(True)
+        for b, kd in ((self.ledger_btn_in, "in"), (self.ledger_btn_out, "out")):
+            b.setObjectName("ledgerKindBtn")
+            b.setCheckable(True)
+            b.setProperty("kind", kd)
+            b.setCursor(Qt.PointingHandCursor)
+            _pin_h(b, 32)
+            b.setStyleSheet(b.styleSheet() + "padding:0;")
+            kg.addButton(b)
+            r.addWidget(b, 1)
+        self.ledger_btn_in.setChecked(True)
+        ev.addLayout(r)
+
+        r = _row("金额")
+        self.ledger_ed_gold = QLineEdit()
+        self.ledger_ed_silver = QLineEdit()
+        self.ledger_ed_copper = QLineEdit()
+        for ed, ph in ((self.ledger_ed_gold, "金"), (self.ledger_ed_silver, "银"),
+                       (self.ledger_ed_copper, "铜")):
+            ed.setPlaceholderText(ph)
+            _pin_h(ed, 32)
+            ed.setAlignment(Qt.AlignCenter)
+            ed.setValidator(QIntValidator(0, 99999999, self))
+            ed.returnPressed.connect(self._ledger_save_entry)
+            r.addWidget(ed, 1)
+        ev.addLayout(r)
+
+        r = _row("备注")
+        self.ledger_ed_note = QLineEdit()
+        self.ledger_ed_note.setPlaceholderText("例如：卖五彩石 / 修装备 / 工资")
+        _pin_h(self.ledger_ed_note, 32)
+        self.ledger_ed_note.returnPressed.connect(self._ledger_save_entry)
+        r.addWidget(self.ledger_ed_note, 1)
+        ev.addLayout(r)
+
+        ev.addSpacing(4)
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
+        self.ledger_btn_save = QPushButton("保存这一笔")
+        self.ledger_btn_save.setObjectName("priBtn")
+        self.ledger_btn_save.setCursor(Qt.PointingHandCursor)
+        _pin_h(self.ledger_btn_save, 34)
+        self.ledger_btn_save.clicked.connect(self._ledger_save_entry)
+        srow.addWidget(self.ledger_btn_save, 1)
+        self.ledger_btn_cancel = QPushButton("取消")
+        self.ledger_btn_cancel.setObjectName("ghostBtn")
+        self.ledger_btn_cancel.setCursor(Qt.PointingHandCursor)
+        _pin_h(self.ledger_btn_cancel, 34)
+        self.ledger_btn_cancel.clicked.connect(lambda: self._ledger_cancel_edit())
+        self.ledger_btn_cancel.setVisible(False)
+        srow.addWidget(self.ledger_btn_cancel)
+        ev.addLayout(srow)
+        self.ledger_hint = QLabel("多笔自动合并成当日汇总。")
+        self.ledger_hint.setObjectName("hint")
+        self.ledger_hint.setWordWrap(True)
+        ev.addWidget(self.ledger_hint)
+        ev.addStretch(1)
+        main.addWidget(entry_card)
+        v.addLayout(main, 5)
+
+        self.ledger_ready = True
+        return pg
+
+    def _ledger_local_roles(self):
+        """主页绑定角色中有本地茗伊金钱快照的角色列表（按主页顺序）。"""
+        roles = []
+        try:
+            m = self._char_money_map() or {}
+        except Exception:
+            m = {}
+        try:
+            home_roles = self._char_visible_roles() or []
+        except Exception:
+            home_roles = []
+        seen = set()
+        for hr in home_roles:
+            if not isinstance(hr, dict):
+                continue
+            rec = self._char_money_for_role(hr)
+            if not isinstance(rec, dict):
+                continue
+            guid = ""
+            for k, v in m.items():
+                if v is rec:
+                    guid = str(k)
+                    break
+            if not guid:
+                guid = str(rec.get("guid") or hr.get("jx3id") or "").strip()
+            if not guid or guid in seen:
+                continue
+            seen.add(guid)
+            nm = str(hr.get("name") or rec.get("name") or "").split("@", 1)[0].split(".", 1)[0].strip()
+            if not nm:
+                continue
+            srv = str(hr.get("server") or rec.get("server") or "").split("@")[0].split("/")[-1].strip()
+            try:
+                total = int(rec.get("total") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            try:
+                ts = float(rec.get("time") or 0)
+            except (TypeError, ValueError):
+                ts = 0.0
+            roles.append({"key": guid, "name": nm, "server": srv,
+                          "total": total, "time": ts, "has_local": True})
+        return roles
+
+    def _ledger_role_meta(self, key):
+        for r in (getattr(self, "ledger_roles", None) or []):
+            if str(r.get("key")) == str(key):
+                return r
+        return None
+
+    def _ledger_on_role(self, key):
+        key = str(key or "")
+        if key == getattr(self, "ledger_role_key", ""):
+            return
+        self.ledger_role_key = key
+        self._ledger_cancel_edit(silent=True)
+        self._ledger_set_state("")
+        self._ledger_refresh()
+
+    def _ledger_shift_month(self, delta):
+        if getattr(self, "ledger_range", "month") != "month":
+            return
+        y, m = getattr(self, "ledger_ym", (time.localtime().tm_year, time.localtime().tm_mon))
+        m += int(delta)
+        if m < 1:
+            y, m = y - 1, 12
+        elif m > 12:
+            y, m = y + 1, 1
+        self.ledger_ym = (y, m)
+        self._ledger_set_state("")
+        self._ledger_refresh()
+
+    def _ledger_set_range(self, key):
+        """切换周期：本周 / 本月 / 本赛季。"""
+        key = key if key in ("week", "month", "season") else "month"
+        if key == getattr(self, "ledger_range", "month"):
+            return
+        self.ledger_range = key
+        b = (getattr(self, "ledger_range_btns", {}) or {}).get(key)
+        if b is not None and not b.isChecked():
+            b.setChecked(True)
+        self._ledger_set_state("")
+        self._ledger_refresh()
+
+    def _ledger_range_bounds(self):
+        """当前周期的起止日期；chart_end 为折线图画到的最后一天（空串=不画）。"""
+        rng = getattr(self, "ledger_range", "month")
+        today = time.localtime()
+        t_y, t_m, t_d = today.tm_year, today.tm_mon, today.tm_mday
+        today_s = "%04d-%02d-%02d" % (t_y, t_m, t_d)
+        if rng == "week":
+            t0 = datetime(t_y, t_m, t_d)
+            mon = t0 - timedelta(days=t0.weekday())
+            sun = mon + timedelta(days=6)
+            return {"range": "week", "start": mon.strftime("%Y-%m-%d"),
+                    "end": sun.strftime("%Y-%m-%d"), "chart_end": today_s,
+                    "ym": (t_y, t_m), "label": "本周", "begin": "周初"}
+        if rng == "season":
+            sy, sm, sd = LEDGER_SEASON_START
+            s0 = datetime(sy, sm, sd)
+            t0 = datetime(t_y, t_m, t_d)
+            if s0 > t0:
+                s0 = t0
+            return {"range": "season", "start": s0.strftime("%Y-%m-%d"),
+                    "end": today_s, "chart_end": today_s,
+                    "ym": (t_y, t_m), "label": "本赛季", "begin": "赛季初"}
+        y, m = getattr(self, "ledger_ym", (t_y, t_m))
+        nd = calendar.monthrange(y, m)[1]
+        start = "%04d-%02d-01" % (y, m)
+        end = "%04d-%02d-%02d" % (y, m, nd)
+        if (y, m) == (t_y, t_m):
+            chart_end = today_s
+        elif (y, m) > (t_y, t_m):
+            chart_end = ""      # 未来月份：不画点
+        else:
+            chart_end = end
+        return {"range": "month", "start": start, "end": end, "chart_end": chart_end,
+                "ym": (y, m), "label": "本月", "begin": "月初"}
+
+    def _ledger_set_filter(self, key):
+        self.ledger_filter = key if key in ("all", "in", "out") else "all"
+        b = (getattr(self, "ledger_filter_btns", {}) or {}).get(self.ledger_filter)
+        if b is not None and not b.isChecked():
+            b.setChecked(True)
+        self._ledger_render_days()
+
+    def _ledger_toggle_sys(self, checked):
+        self.ledger_show_sys = bool(checked)
+        self.cfg["ledger_sys_log"] = self.ledger_show_sys
+        try:
+            self._save_cfg()
+        except Exception:
+            pass
+        self._ledger_sys_cache = {}
+        self._ledger_refresh_all()
+
+    def _ledger_open_calendar(self):
+        """点击日期框弹出日历选择日期（类似 Excel 日期选择器）。"""
+        from PySide6.QtCore import QDate
+        from PySide6.QtWidgets import QCalendarWidget
+        ed = getattr(self, "ledger_ed_date", None)
+        if ed is None:
+            return
+        pop = getattr(self, "_ledger_cal_popup", None)
+        if pop is not None and _qt_alive(pop):
+            pop.close()
+        pop = QFrame(self, Qt.Popup | Qt.FramelessWindowHint)
+        pop.setObjectName("ledgerCard")
+        pl = QVBoxLayout(pop)
+        pl.setContentsMargins(6, 6, 6, 6)
+        cal = QCalendarWidget(pop)
+        cal.setGridVisible(True)
+        cal.setVerticalHeaderFormat(QCalendarWidget.NoVerticalHeader)
+        p = ledger_book.parse_date(ed.text().strip()) if ledger_book else None
+        if p:
+            cal.setSelectedDate(QDate(p[0], p[1], p[2]))
+        else:
+            cal.setSelectedDate(QDate.currentDate())
+
+        def _pick(qd):
+            ed.setText(qd.toString("yyyy-MM-dd"))
+            pop.close()
+
+        cal.clicked.connect(_pick)
+        pl.addWidget(cal)
+        self._ledger_cal_popup = pop
+        pop.adjustSize()
+        pos = ed.mapToGlobal(QPoint(0, ed.height() + 4))
+        pop.move(pos)
+        pop.show()
+
+    def _ledger_sys_date_window(self, rb):
+        """根据设置计算系统记录的时间窗口 (start, end)。"""
+        mode = str(self.cfg.get("ledger_sys_range") or "follow")
+        today = datetime.now().date()
+        today_s = today.isoformat()
+        if mode == "today":
+            return today_s, today_s
+        if mode == "3d":
+            return (today - timedelta(days=2)).isoformat(), today_s
+        if mode == "7d":
+            return (today - timedelta(days=6)).isoformat(), today_s
+        if mode == "30d":
+            return (today - timedelta(days=29)).isoformat(), today_s
+        if mode == "custom":
+            cs = str(self.cfg.get("ledger_sys_start") or "").strip()
+            ce = str(self.cfg.get("ledger_sys_end") or "").strip()
+            p0 = ledger_book.parse_date(cs) if ledger_book else None
+            p1 = ledger_book.parse_date(ce) if ledger_book else None
+            if p0 and p1:
+                s0, s1 = "%04d-%02d-%02d" % p0, "%04d-%02d-%02d" % p1
+                return (s0, s1) if s0 <= s1 else (s1, s0)
+        return str(rb["start"]), str(rb["end"])
+
+    def _ledger_merged_entries(self, key, rb):
+        """合并手工记录与（开启时）本地茗伊系统入账记录。"""
+        data = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
+                else self.ledger_data) or {"v": 1, "books": {}}
+        manual = ledger_book.entries_of(data, key) if key else []
+        if not key or getattr(self, "_ledger_demo", False) or not getattr(self, "ledger_show_sys", False):
+            return manual
+        s_lo, s_hi = self._ledger_sys_date_window(rb)
+        ov, hd = ledger_book.sys_meta_of(data, key)
+        ck = (str(key), s_lo, s_hi, len(ov), len(hd))
+        cache = getattr(self, "_ledger_sys_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._ledger_sys_cache = cache
+        if ck not in cache:
+            try:
+                cache[ck] = ledger_book.load_system_entries(
+                    key, s_lo, s_hi, client_root=self._money_root(),
+                    overrides=ov, hidden=hd)
+            except Exception:
+                cache[ck] = []
+        sys_rows = cache.get(ck) or []
+        if not sys_rows:
+            return manual
+        merged = list(manual) + list(sys_rows)
+        merged.sort(key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0.0)), reverse=True)
+        return merged
+
+    def _ledger_open_sys_manage(self):
+        """齿轮设置弹窗：系统记录时间范围 + 批量改备注 / 批量删除。"""
+        from PySide6.QtWidgets import (
+            QDialog, QComboBox, QTableWidget, QTableWidgetItem,
+            QHeaderView, QAbstractItemView, QMessageBox
+        )
+        key = getattr(self, "ledger_role_key", "")
+        role = self._ledger_role_meta(key)
+        if not key or ledger_book is None:
+            self._ledger_set_state("请先选择角色后再管理记录")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("系统记录设置与批量管理 — %s" % (role.get("name") if role else key))
+        dlg.resize(740, 520)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        # 1. 系统记录时间范围设置
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        top.addWidget(QLabel("系统记录时间范围："))
+        cmb = QComboBox(dlg)
+        modes = [
+            ("follow", "跟随当前周期（默认）"),
+            ("today", "仅今天"),
+            ("3d", "最近 3 天"),
+            ("7d", "最近 7 天"),
+            ("30d", "最近 30 天"),
+            ("custom", "自定义日期范围"),
+        ]
+        for mk, ml in modes:
+            cmb.addItem(ml, mk)
+        cur_mode = str(self.cfg.get("ledger_sys_range") or "follow")
+        for idx_m, (mk, _) in enumerate(modes):
+            if mk == cur_mode:
+                cmb.setCurrentIndex(idx_m)
+                break
+        top.addWidget(cmb)
+        ed_s = QLineEdit(str(self.cfg.get("ledger_sys_start") or time.strftime("%Y-%m-01")))
+        ed_e = QLineEdit(str(self.cfg.get("ledger_sys_end") or time.strftime("%Y-%m-%d")))
+        ed_s.setPlaceholderText("YYYY-MM-DD")
+        ed_e.setPlaceholderText("YYYY-MM-DD")
+        ed_s.setFixedWidth(104)
+        ed_e.setFixedWidth(104)
+        lb_to = QLabel("至")
+        btn_apply_rng = QPushButton("应用范围")
+        btn_apply_rng.setObjectName("ghostBtn")
+        top.addWidget(ed_s)
+        top.addWidget(lb_to)
+        top.addWidget(ed_e)
+        top.addWidget(btn_apply_rng)
+        top.addStretch(1)
+        lay.addLayout(top)
+
+        def _sync_custom_vis():
+            is_c = cmb.currentData() == "custom"
+            ed_s.setVisible(is_c)
+            lb_to.setVisible(is_c)
+            ed_e.setVisible(is_c)
+            btn_apply_rng.setVisible(is_c)
+
+        _sync_custom_vis()
+
+        # 2. 快捷勾选栏
+        sel_bar = QHBoxLayout()
+        sel_bar.setSpacing(6)
+        lb_stat = QLabel("")
+        lb_stat.setObjectName("hint")
+        for txt, fn in (
+            ("全选", lambda: _check_by(lambda r: True)),
+            ("取消全选", lambda: _check_by(lambda r: False)),
+            ("仅选系统", lambda: _check_by(lambda r: bool(r.get("system")))),
+            ("仅选手动", lambda: _check_by(lambda r: not r.get("system"))),
+        ):
+            b = QPushButton(txt)
+            b.setObjectName("ghostBtn")
+            b.setFixedHeight(26)
+            b.clicked.connect(fn)
+            sel_bar.addWidget(b)
+        sel_bar.addStretch(1)
+        sel_bar.addWidget(lb_stat)
+        lay.addLayout(sel_bar)
+
+        # 3. 记录表格
+        tbl = QTableWidget(0, 5, dlg)
+        tbl.setHorizontalHeaderLabels(["选", "日期", "来源", "金额", "备注（可双击单条修改）"])
+        tbl.verticalHeader().setVisible(False)
+        tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
+        tbl.setAlternatingRowColors(True)
+        hh = tbl.horizontalHeader()
+        hh.setFixedHeight(32)
+        tbl.setStyleSheet("QHeaderView::section{padding:4px 6px;min-height:28px;}")
+        hh.setSectionResizeMode(0, QHeaderView.Fixed)
+        hh.setSectionResizeMode(1, QHeaderView.Fixed)
+        hh.setSectionResizeMode(2, QHeaderView.Fixed)
+        hh.setSectionResizeMode(3, QHeaderView.Fixed)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        tbl.setColumnWidth(0, 38)
+        tbl.setColumnWidth(1, 96)
+        tbl.setColumnWidth(2, 68)
+        tbl.setColumnWidth(3, 120)
+        lay.addWidget(tbl, 1)
+
+        rows_ref = []
+        _loading_tbl = [False]
+
+        def _persist_and_refresh():
+            if not getattr(self, "no_save", False):
+                ledger_book.save_book(self.ledger_data)
+                try:
+                    self._sync_schedule_push()
+                except Exception:
+                    pass
+            self._ledger_sys_cache = {}
+            self._ledger_refresh_all()
+
+        def _reload_table():
+            _loading_tbl[0] = True
+            try:
+                rb = self._ledger_range_bounds()
+                s_lo, s_hi = self._ledger_sys_date_window(rb)
+                data = self.ledger_data or {"v": 1, "books": {}}
+                manual = ledger_book.range_entries(ledger_book.entries_of(data, key), rb["start"], rb["end"])
+                ov, hd = ledger_book.sys_meta_of(data, key)
+                sys_rows = ledger_book.load_system_entries(
+                    key, s_lo, s_hi, client_root=self._money_root(), overrides=ov, hidden=hd)
+                all_rows = list(manual) + list(sys_rows)
+                all_rows.sort(key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0.0)), reverse=True)
+                rows_ref.clear()
+                rows_ref.extend(all_rows)
+                tbl.setRowCount(len(all_rows))
+                for i, e in enumerate(all_rows):
+                    it_chk = QTableWidgetItem("")
+                    it_chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    it_chk.setCheckState(Qt.Unchecked)
+                    tbl.setItem(i, 0, it_chk)
+                    it_d = QTableWidgetItem(str(e.get("date") or ""))
+                    it_d.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    tbl.setItem(i, 1, it_d)
+                    is_sys = bool(e.get("system"))
+                    is_in = str(e.get("kind")) != "out"
+                    src = "系统收" if is_sys else ("手动收" if is_in else "手动支")
+                    it_s = QTableWidgetItem(src)
+                    it_s.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    tbl.setItem(i, 2, it_s)
+                    amt_txt = ("+" if is_in else "-") + ledger_balance_text(int(e.get("copper") or 0))
+                    it_a = QTableWidgetItem(amt_txt)
+                    it_a.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    tbl.setItem(i, 3, it_a)
+                    it_n = QTableWidgetItem(str(e.get("note") or ""))
+                    it_n.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
+                    tbl.setItem(i, 4, it_n)
+                lb_stat.setText("共 %d 条（系统 %d · 手动 %d · 已隐藏系统 %d）"
+                                % (len(all_rows), len(sys_rows), len(manual), len(hd)))
+            finally:
+                _loading_tbl[0] = False
+
+        def _check_by(pred):
+            for i, e in enumerate(rows_ref):
+                it = tbl.item(i, 0)
+                if it is not None:
+                    it.setCheckState(Qt.Checked if pred(e) else Qt.Unchecked)
+
+        def _checked_rows():
+            return [rows_ref[i] for i in range(len(rows_ref))
+                    if tbl.item(i, 0) is not None and tbl.item(i, 0).checkState() == Qt.Checked]
+
+        def _on_item_changed(it):
+            if _loading_tbl[0] or it.column() != 4:
+                return
+            r = it.row()
+            if not (0 <= r < len(rows_ref)):
+                return
+            e = rows_ref[r]
+            new_note = it.text().strip()
+            if e.get("system"):
+                ledger_book.set_sys_note(
+                    self.ledger_data, key, e["id"], new_note,
+                    name=(role.get("name") if role else ""), server=(role.get("server") if role else ""))
+            else:
+                ledger_book.update_entry(self.ledger_data, key, e["id"], note=new_note)
+            e["note"] = new_note
+            _persist_and_refresh()
+
+        tbl.itemChanged.connect(_on_item_changed)
+
+        def _save_range():
+            self.cfg["ledger_sys_range"] = cmb.currentData()
+            self.cfg["ledger_sys_start"] = ed_s.text().strip()
+            self.cfg["ledger_sys_end"] = ed_e.text().strip()
+            try:
+                self._save_cfg()
+            except Exception:
+                pass
+            self._ledger_sys_cache = {}
+            self._ledger_refresh_all()
+            _reload_table()
+
+        cmb.currentIndexChanged.connect(lambda _: (_sync_custom_vis(), _save_range()))
+        btn_apply_rng.clicked.connect(_save_range)
+
+        # 4. 底部批量操作栏
+        bot = QHBoxLayout()
+        bot.setSpacing(8)
+        ed_batch = QLineEdit()
+        ed_batch.setPlaceholderText("输入新备注，点击「批量改备注」应用到勾选记录…")
+        ed_batch.setFixedHeight(32)
+        ed_batch.setStyleSheet("height:30px;min-height:30px;max-height:30px;")
+        bot.addWidget(ed_batch, 1)
+        btn_note = QPushButton("批量改备注")
+        btn_note.setObjectName("priBtn")
+        btn_del = QPushButton("批量删除")
+        btn_del.setObjectName("ghostBtn")
+        btn_restore = QPushButton("恢复已隐藏系统")
+        btn_restore.setObjectName("ghostBtn")
+        btn_close = QPushButton("关闭")
+        btn_close.setObjectName("ghostBtn")
+        for b in (btn_note, btn_del, btn_restore, btn_close):
+            b.setFixedHeight(32)
+            b.setStyleSheet("height:30px;min-height:30px;max-height:30px;padding:0 12px;")
+            bot.addWidget(b)
+        lay.addLayout(bot)
+
+        def _do_batch_note():
+            sel = _checked_rows()
+            txt = ed_batch.text().strip()
+            if not sel:
+                QMessageBox.information(dlg, "提示", "请先勾选要修改备注的记录。")
+                return
+            if not txt:
+                QMessageBox.information(dlg, "提示", "请先输入新的备注内容。")
+                return
+            for e in sel:
+                if e.get("system"):
+                    ledger_book.set_sys_note(
+                        self.ledger_data, key, e["id"], txt,
+                        name=(role.get("name") if role else ""), server=(role.get("server") if role else ""))
+                else:
+                    ledger_book.update_entry(self.ledger_data, key, e["id"], note=txt)
+            _persist_and_refresh()
+            _reload_table()
+            ed_batch.clear()
+
+        def _do_batch_del():
+            sel = _checked_rows()
+            if not sel:
+                QMessageBox.information(dlg, "提示", "请先勾选要删除的记录。")
+                return
+            ans = QMessageBox.question(
+                dlg, "确认批量删除",
+                "确定删除/隐藏选中的 %d 条记录吗？\n（手动记录将被删除；系统记录将被隐藏，不修改游戏文件且可随时恢复）" % len(sel))
+            if ans != QMessageBox.Yes:
+                return
+            sys_ids = []
+            for e in sel:
+                if e.get("system"):
+                    sys_ids.append(e["id"])
+                else:
+                    ledger_book.delete_entry(self.ledger_data, key, e["id"])
+            if sys_ids:
+                ledger_book.hide_sys_entries(
+                    self.ledger_data, key, sys_ids,
+                    name=(role.get("name") if role else ""), server=(role.get("server") if role else ""))
+            _persist_and_refresh()
+            _reload_table()
+
+        def _do_restore():
+            n = ledger_book.restore_sys_hidden(self.ledger_data, key)
+            if n <= 0:
+                QMessageBox.information(dlg, "提示", "当前角色没有已隐藏的系统记录。")
+                return
+            _persist_and_refresh()
+            _reload_table()
+
+        btn_note.clicked.connect(_do_batch_note)
+        btn_del.clicked.connect(_do_batch_del)
+        btn_restore.clicked.connect(_do_restore)
+        btn_close.clicked.connect(dlg.accept)
+
+        _reload_table()
+        dlg.exec()
+
+    def _ledger_refresh(self):
+        """重读角色/账本，重排汇总卡、折线图与每日明细。"""
+        if not getattr(self, "ledger_ready", False) or ledger_book is None:
+            return
+        demo = bool(getattr(self, "_ledger_demo", False))
+        if demo:
+            roles = list(self._ledger_demo_roles)
+            data = self._ledger_demo_data or {"v": 1, "books": {}}
+        else:
+            data = ledger_book.load_book()
+            self.ledger_data = data
+            roles = self._ledger_local_roles()
+            # 自动记录各角色当日最后的茗伊真实余额快照（用于真实折线图，不倒推）
+            snap_dirty = False
+            for r in roles:
+                if not r.get("has_local"):
+                    continue
+                try:
+                    ts = float(r.get("time") or 0)
+                    ds = time.strftime("%Y-%m-%d", time.localtime(ts)) if ts > 0 else time.strftime("%Y-%m-%d")
+                except Exception:
+                    ds = time.strftime("%Y-%m-%d")
+                if ledger_book.record_snapshot(
+                        data, r["key"], ds, int(r.get("total") or 0),
+                        name=r.get("name") or "", server=r.get("server") or ""):
+                    snap_dirty = True
+            if snap_dirty and not getattr(self, "no_save", False):
+                ledger_book.save_book(data)
+            # 补齐云端同步过来但本机暂无茗伊金钱快照的角色，避免换电脑后看不到已记账本
+            seen_keys = {r["key"] for r in roles}
+            for bkey, book in (data.get("books") or {}).items():
+                bk = str(bkey)
+                if bk in seen_keys or not isinstance(book, dict) or not (book.get("entries") or []):
+                    continue
+                bnm = str(book.get("name") or "").strip() or bk
+                bsrv = str(book.get("server") or "").strip()
+                roles.append({"key": bk, "name": bnm, "server": bsrv,
+                              "total": 0, "time": 0.0, "has_local": False})
+            # 保持主页绑定角色顺序在前，云端补充角色在后
+        self.ledger_roles = roles
+        items = [(r["key"],
+                  ("%s · %s" % (r["name"], r["server"])) if r.get("server") else r["name"],
+                  None) for r in roles]
+        key = getattr(self, "ledger_role_key", "")
+        keys = [r["key"] for r in roles]
+        if key not in keys:
+            key = keys[0] if keys else ""
+        self.ledger_role_key = key
+        self.ledger_sel_role.blockSignals(True)
+        self.ledger_sel_role.set_items(items, value=(key if key else None))
+        self.ledger_sel_role.blockSignals(False)
+        self.ledger_sel_role.setEnabled(bool(items))
+        rb = self._ledger_range_bounds()
+        if rb["range"] == "month":
+            y, m = rb["ym"]
+            self.ledger_lb_month.setText("%d 年 %d 月" % (y, m))
+            self.ledger_btn_prev.setVisible(True)
+            self.ledger_btn_next.setVisible(True)
+        else:
+            self.ledger_lb_month.setText("%s ~ %s" % (rb["start"][5:], rb["end"][5:]))
+            self.ledger_btn_prev.setVisible(False)
+            self.ledger_btn_next.setVisible(False)
+        b = (getattr(self, "ledger_range_btns", {}) or {}).get(rb["range"])
+        if b is not None and not b.isChecked():
+            b.setChecked(True)
+        self._ledger_refresh_all()
+
+    def _ledger_refresh_all(self):
+        if not getattr(self, "ledger_ready", False) or ledger_book is None:
+            return
+        rb = self._ledger_range_bounds()
+        rng, rname = rb["range"], rb["label"]
+        y, m = rb["ym"]
+        key = getattr(self, "ledger_role_key", "")
+        role = self._ledger_role_meta(key)
+        entries = self._ledger_merged_entries(key, rb) if key else []
+        summ = ledger_book.range_summary(entries, rb["start"], rb["end"])
+        pal = self._ledger_pal()
+
+        # 汇总卡标题与字色随周期及皮肤同步：本周收入 / 本月收入 / 本赛季收入
+        for ck, tail in (("income", "收入"), ("expense", "支出"), ("net", "净变动"), ("cur", "当前金币")):
+            c = (self.ledger_cards or {}).get(ck)
+            if not c:
+                continue
+            col_hex = pal.get(c.get("col", "text"), pal["text"])
+            if c.get("val") is not None:
+                c["val"].setStyleSheet("color:%s;" % col_hex)
+            if ck != "cur" and c.get("k") is not None:
+                dot = '<span style="color:%s;font-size:9px">●</span>&nbsp;' % col_hex
+                c["dot"] = dot
+                c["k"].setText(dot + rname + tail)
+
+        def _set_card(k, copper, mode, icon_h=18):
+            c = (self.ledger_cards or {}).get(k)
+            if not c:
+                return
+            v = int(copper or 0)
+            if mode == "in":
+                sign = "+" if v > 0 else ""
+            elif mode == "out":
+                sign = "\u2212" if v > 0 else ""
+            elif mode == "net":
+                sign = "+" if v > 0 else ("\u2212" if v < 0 else "")
+            else:
+                sign = ""
+            c["val"].setText(sign + ledger_money_html(abs(v), icon_h=icon_h))
+
+        _set_card("income", summ["income"], "in")
+        _set_card("expense", summ["expense"], "out")
+        _set_card("net", summ["net"], "net")
+        cur_total = int(role.get("total") or 0) if role else 0
+        _set_card("cur", cur_total, "plain")
+
+        if summ["in_count"]:
+            self.ledger_cards["income"]["sub"].setText(
+                "共 %d 笔 · %s" % (summ["in_count"], ledger_gold_text(summ["income"])))
+        else:
+            self.ledger_cards["income"]["sub"].setText("%s还没有收入" % rname)
+        if summ["out_count"]:
+            self.ledger_cards["expense"]["sub"].setText(
+                "共 %d 笔 · %s" % (summ["out_count"], ledger_gold_text(summ["expense"])))
+        else:
+            self.ledger_cards["expense"]["sub"].setText("%s还没有支出" % rname)
+        self.ledger_cards["net"]["sub"].setText("收入 − 支出")
+        if role is None:
+            cur_sub = "未读取到本地角色"
+        elif not role.get("has_local", True):
+            cur_sub = "本机暂无茗伊金钱快照"
+        else:
+            cur_sub = ledger_balance_text(cur_total)
+            try:
+                ts = float(role.get("time") or 0)
+                if ts > 0:
+                    cur_sub += " · " + time.strftime("%m-%d", time.localtime(ts)) + " 记录"
+            except Exception:
+                pass
+        self.ledger_cards["cur"]["sub"].setText(cur_sub)
+
+        # 折线图：只画有真实茗伊快照的日期，不倒推之前没有记录的日子
+        data_cur = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
+                    else self.ledger_data) or {"v": 1, "books": {}}
+        bal_days = []
+        labels = []
+        base_bal = None
+        first_lbl = ""
+        x_step = 1
+        if key and rb["chart_end"]:
+            pts = ledger_book.snapshot_points(data_cur, key, rb["start"], rb["chart_end"])
+            if pts:
+                bal_days = [(i, v) for i, (_, v) in enumerate(pts)]
+                labels = [ds[5:] for ds, _ in pts]
+                first_lbl = labels[0]
+                base_bal = pts[0][1]
+                if len(pts) <= 8:
+                    x_step = 1
+                else:
+                    x_step = max(2, int(math.ceil(len(pts) / 7.0)))
+        if bal_days:
+            self.ledger_chart_sub.setText("%s ~ %s · 每日茗伊实际余额（单位：金）"
+                                          % (labels[0], labels[-1]))
+            self.ledger_chart_legend.setText(
+                "%s %s&nbsp;&nbsp;最新 %s"
+                % (first_lbl, ledger_gold_text(base_bal), ledger_gold_text(bal_days[-1][1])))
+        else:
+            self.ledger_chart_sub.setText("每日茗伊实际余额 · 单位：金")
+            self.ledger_chart_legend.setText("")
+        if not key:
+            empty = "未读取到本地角色 · 请先打开游戏或检查客户端路径"
+        else:
+            empty = "%s暂无每日茗伊快照 · 每天打开时自动记录当日余额" % rname
+        self.ledger_chart.set_days(bal_days, month=(y, m), empty_text=empty,
+                                   labels=labels, x_step=x_step)
+        self._ledger_render_days()
+
+    def _ledger_render_days(self):
+        lay = getattr(self, "ledger_days_lay", None)
+        if lay is None or ledger_book is None:
+            return
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        rb = self._ledger_range_bounds()
+        key = getattr(self, "ledger_role_key", "")
+        role = self._ledger_role_meta(key)
+        entries = self._ledger_merged_entries(key, rb) if key else []
+        month_all = ledger_book.range_entries(entries, rb["start"], rb["end"])
+        filt = getattr(self, "ledger_filter", "all")
+        lb_cnt = getattr(self, "ledger_lb_count", None)
+        if lb_cnt is not None:
+            lb_cnt.setText("%d 笔" % len(month_all))
+        if not key:
+            empty = "未读取到本地角色，暂时不能记账"
+        elif not entries:
+            empty = "还没有记账 · 在右侧记一笔，这里会按天汇总"
+        elif not month_all:
+            empty = "%s还没有记录 · 在右侧记一笔" % rb["label"]
+        else:
+            empty = ""
+        if empty:
+            lb = QLabel(empty)
+            lb.setObjectName("ledgerEmpty")
+            lb.setAlignment(Qt.AlignCenter)
+            lb.setMinimumHeight(120)
+            lay.addWidget(lb)
+            lay.addStretch(1)
+            return
+        by_day = {}
+        for e in month_all:
+            by_day.setdefault(str(e.get("date")), []).append(e)
+        data_cur = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
+                    else self.ledger_data) or {"v": 1, "books": {}}
+        bals = ledger_book.snapshots_of(data_cur, key) if key else {}
+        for date in sorted(by_day, reverse=True):
+            day_all = by_day[date]
+            shown_day = [e for e in day_all
+                         if filt == "all" or str(e.get("kind")) == filt]
+            if not shown_day:
+                continue
+            inc = sum(int(e.get("copper") or 0) for e in day_all if str(e.get("kind")) != "out")
+            exp = sum(int(e.get("copper") or 0) for e in day_all if str(e.get("kind")) == "out")
+            lay.addWidget(self._ledger_day_block(date, shown_day, inc, exp,
+                                                 inc - exp, bals.get(date)))
+        lay.addStretch(1)
+
+    def _ledger_day_block(self, date, shown_day, inc, exp, net, balance):
+        pal = self._ledger_pal()
+        box = QFrame()
+        box.setObjectName("ledgerDay")
+        box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        dv = QVBoxLayout(box)
+        dv.setContentsMargins(0, 8, 0, 4)
+        dv.setSpacing(2)
+        dv.setSizeConstraint(QLayout.SetMinimumSize)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(6)
+        try:
+            dt = time.strptime(date, "%Y-%m-%d")
+            d_txt = "%02d-%02d" % (dt.tm_mon, dt.tm_mday)
+            wk = "周" + "一二三四五六日"[dt.tm_wday]
+        except Exception:
+            d_txt, wk = str(date)[5:], ""
+        lb_d = QLabel(d_txt)
+        lb_d.setObjectName("ledgerDay")
+        head.addWidget(lb_d)
+        lb_w = QLabel(wk)
+        lb_w.setObjectName("ledgerWeek")
+        head.addWidget(lb_w)
+        head.addStretch(1)
+        net_col = pal["ok"] if net > 0 else (pal["err"] if net < 0 else pal["sub"])
+
+        def _g(v):
+            av = abs(int(v))
+            g = av / 10000.0
+            return ("{:,}".format(int(g)) if av % 10000 == 0
+                    else "{:,.2f}".format(g))
+
+        def _sgn(v):
+            return ("+" if v > 0 else ("\u2212" if v < 0 else "")) + _g(v)
+
+        sum_html = (
+            '收 <b style="color:%s">+%s 金</b>&nbsp;&nbsp;'
+            '支 <b style="color:%s">%s 金</b>&nbsp;&nbsp;'
+            '净 <b style="color:%s">%s 金</b>'
+            % (pal["ok"], _g(inc),
+               pal["err"], (("\u2212" + _g(exp)) if exp else "0"),
+               net_col, _sgn(net)))
+        lb_sum = QLabel(sum_html)
+        lb_sum.setObjectName("ledgerSum")
+        lb_sum.setTextFormat(Qt.RichText)
+        head.addWidget(lb_sum)
+        if balance is not None:
+            lb_b = QLabel("余 " + ledger_balance_text(balance))
+            lb_b.setObjectName("ledgerBal")
+            head.addWidget(lb_b)
+        dv.addLayout(head)
+        for e in shown_day:
+            dv.addWidget(self._ledger_entry_row(e, pal))
+        return box
+
+    def _ledger_entry_row(self, e, pal):
+        is_sys = bool(e.get("system"))
+        is_in = str(e.get("kind")) != "out"
+        col = pal["ok"] if is_in else pal["err"]
+        sys_col = "#6CA6DF" if CUR_SKIN.get("key") == "noir" else "#3B6EA5"
+        tag_col = sys_col if is_sys else col
+        row = QFrame()
+        row.setObjectName("ledgerRow")
+        row.setFixedHeight(32)
+        rh = QHBoxLayout(row)
+        rh.setContentsMargins(6, 0, 4, 0)
+        rh.setSpacing(8)
+        tag = QLabel("系统收" if is_sys else ("手动收" if is_in else "手动支"))
+        tag.setFixedSize(48, 20)
+        tag.setAlignment(Qt.AlignCenter)
+        qc = QColor(tag_col)
+        tag.setStyleSheet(
+            "color:%s;background:rgba(%d,%d,%d,0.14);border-radius:6px;"
+            "font-size:11px;font-weight:700;" % (tag_col, qc.red(), qc.green(), qc.blue()))
+        rh.addWidget(tag)
+        note = QLabel(str(e.get("note") or "（无备注）"))
+        note.setObjectName("ledgerNote")
+        note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        if e.get("tip"):
+            note.setToolTip(str(e.get("tip")))
+        rh.addWidget(note, 1)
+        amt = QLabel(("+" if is_in else "\u2212")
+                     + ledger_money_html(int(e.get("copper") or 0), icon_h=13))
+        amt.setObjectName("ledgerAmt")
+        amt.setTextFormat(Qt.RichText)
+        amt.setStyleSheet("color:%s;" % col)
+        amt.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        rh.addWidget(amt)
+        if not is_sys:
+            eid = str(e.get("id") or "")
+            b_edit = QPushButton("✎")
+            b_del = QPushButton("✕")
+            for b in (b_edit, b_del):
+                b.setObjectName("ledgerOp")
+                b.setCursor(Qt.PointingHandCursor)
+                b.setFixedSize(22, 22)
+                b.setStyleSheet("min-width:22px;max-width:22px;min-height:22px;max-height:22px;")
+                rh.addWidget(b)
+            b_edit.setToolTip("编辑这一笔")
+            b_del.setToolTip("删除这一笔")
+            b_edit.clicked.connect(lambda _=False, i=eid: self._ledger_edit_entry(i))
+            b_del.clicked.connect(lambda _=False, i=eid: self._ledger_delete_entry(i))
+        else:
+            auto_lb = QLabel("自动")
+            auto_lb.setFixedSize(52, 20)
+            auto_lb.setAlignment(Qt.AlignCenter)
+            auto_lb.setStyleSheet("color:%s;font-size:11px;" % pal["sub"])
+            rh.addWidget(auto_lb)
+        return row
+
+    def _ledger_parse_amount(self):
+        def _int(ed):
+            try:
+                return max(0, int(str(ed.text() or "0").strip() or 0))
+            except (TypeError, ValueError):
+                return 0
+        return (_int(self.ledger_ed_gold) * 10000
+                + _int(self.ledger_ed_silver) * 100
+                + _int(self.ledger_ed_copper))
+
+    def _ledger_clear_form(self, keep_date=True):
+        if not keep_date and getattr(self, "ledger_ed_date", None) is not None:
+            self.ledger_ed_date.setText(time.strftime("%Y-%m-%d"))
+        for nm in ("ledger_ed_gold", "ledger_ed_silver", "ledger_ed_copper", "ledger_ed_note"):
+            ed = getattr(self, nm, None)
+            if ed is not None:
+                ed.setText("")
+
+    def _ledger_new_entry(self):
+        if getattr(self, "ledger_edit_id", ""):
+            self._ledger_cancel_edit(silent=True)
+        if getattr(self, "ledger_ed_date", None) is not None:
+            self.ledger_ed_date.setText(time.strftime("%Y-%m-%d"))
+        if getattr(self, "ledger_btn_in", None) is not None:
+            self.ledger_btn_in.setChecked(True)
+        self._ledger_clear_form(keep_date=True)
+        if getattr(self, "ledger_ed_gold", None) is not None:
+            self.ledger_ed_gold.setFocus()
+        self._ledger_set_state("在右侧填好金额和备注，点「保存这一笔」")
+
+    def _ledger_cancel_edit(self, silent=False):
+        self.ledger_edit_id = ""
+        if getattr(self, "ledger_btn_cancel", None) is not None:
+            self.ledger_btn_cancel.setVisible(False)
+            self.ledger_entry_title.setText("记一笔")
+            self.ledger_btn_save.setText("保存这一笔")
+        if getattr(self, "ledger_ed_date", None) is not None:
+            self._ledger_clear_form(keep_date=False)
+            self.ledger_btn_in.setChecked(True)
+        if not silent:
+            self._ledger_set_state("已取消编辑")
+
+    def _ledger_save_entry(self):
+        if ledger_book is None or not getattr(self, "ledger_ready", False):
+            return
+        key = getattr(self, "ledger_role_key", "")
+        if not key:
+            self._ledger_set_state("请先选择角色（未读取到本地角色）")
+            return
+        date = str(self.ledger_ed_date.text() or "").strip()
+        if ledger_book.parse_date(date) is None:
+            self._ledger_set_state("日期格式不对，请填 YYYY-MM-DD")
+            return
+        copper = self._ledger_parse_amount()
+        if copper <= 0:
+            self._ledger_set_state("请填写金额（金/银/铜至少填一个）")
+            return
+        kind = "out" if self.ledger_btn_out.isChecked() else "in"
+        note = str(self.ledger_ed_note.text() or "").strip()
+        role = self._ledger_role_meta(key) or {}
+        demo = bool(getattr(self, "_ledger_demo", False))
+        data = self._ledger_demo_data if demo else self.ledger_data
+        if not isinstance(data, dict):
+            data = {"v": 1, "books": {}}
+            if demo:
+                self._ledger_demo_data = data
+            else:
+                self.ledger_data = data
+        edit_id = getattr(self, "ledger_edit_id", "")
+        if edit_id:
+            ok = ledger_book.update_entry(data, key, edit_id, date=date,
+                                          kind=kind, copper=copper, note=note)
+            if not ok:
+                self._ledger_set_state("没找到要修改的记录")
+                return
+            self._ledger_cancel_edit(silent=True)
+            msg = "已保存修改"
+        else:
+            entry = ledger_book.add_entry(data, key, date, kind, copper, note=note,
+                                          name=role.get("name", ""),
+                                          server=role.get("server", ""))
+            if entry is None:
+                self._ledger_set_state("保存失败，请检查输入")
+                return
+            self._ledger_clear_form(keep_date=True)
+            msg = "已记一笔：%s%s" % ("+" if kind == "in" else "\u2212",
+                                      ledger_gold_text(copper))
+        if not demo and not getattr(self, "no_save", False):
+            ledger_book.save_book(data)
+            try:
+                self._sync_schedule_push()   # 账本改动后防抖自动同步到云端
+            except Exception:
+                pass
+        try:
+            y, m, _d = ledger_book.parse_date(date)
+            self.ledger_ym = (y, m)
+        except Exception:
+            pass
+        self._ledger_refresh()
+        self._ledger_set_state(msg)
+
+    def _ledger_edit_entry(self, entry_id):
+        if ledger_book is None:
+            return
+        key = getattr(self, "ledger_role_key", "")
+        data = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
+                else self.ledger_data) or {"v": 1, "books": {}}
+        for e in ledger_book.entries_of(data, key):
+            if str(e.get("id")) != str(entry_id):
+                continue
+            self.ledger_edit_id = str(entry_id)
+            self.ledger_ed_date.setText(str(e.get("date") or ""))
+            if str(e.get("kind")) == "out":
+                self.ledger_btn_out.setChecked(True)
+            else:
+                self.ledger_btn_in.setChecked(True)
+            b, g, s, c = ledger_book.split_copper(int(e.get("copper") or 0))
+            total_g = b * 10000 + g
+            self.ledger_ed_gold.setText(str(total_g) if total_g else "")
+            self.ledger_ed_silver.setText(str(s) if s else "")
+            self.ledger_ed_copper.setText(str(c) if c else "")
+            self.ledger_ed_note.setText(str(e.get("note") or ""))
+            self.ledger_entry_title.setText("编辑记录")
+            self.ledger_btn_save.setText("保存修改")
+            self.ledger_btn_cancel.setVisible(True)
+            self._ledger_set_state("正在编辑 %s 的记录，改完点「保存修改」"
+                                   % str(e.get("date") or ""))
+            return
+        self._ledger_set_state("没找到这条记录")
+
+    def _ledger_delete_entry(self, entry_id):
+        if ledger_book is None:
+            return
+        key = getattr(self, "ledger_role_key", "")
+        demo = bool(getattr(self, "_ledger_demo", False))
+        data = (self._ledger_demo_data if demo else self.ledger_data) or {"v": 1, "books": {}}
+        target = None
+        for e in ledger_book.entries_of(data, key):
+            if str(e.get("id")) == str(entry_id):
+                target = e
+                break
+        if target is None:
+            return
+        is_in = str(target.get("kind")) != "out"
+        lines = [
+            "%s · %s %s%s" % (target.get("date"),
+                              "收入" if is_in else "支出",
+                              "+" if is_in else "\u2212",
+                              ledger_gold_text(int(target.get("copper") or 0))),
+            str(target.get("note") or "（无备注）"),
+        ]
+        dlg = ConfirmDialog(self, "删除这笔记录", lines, ok_text="删除", accent=C_ERR)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        if ledger_book.delete_entry(data, key, entry_id):
+            if not demo and not getattr(self, "no_save", False):
+                ledger_book.save_book(data)
+                try:
+                    self._sync_schedule_push()   # 账本改动后防抖自动同步到云端
+                except Exception:
+                    pass
+            if str(getattr(self, "ledger_edit_id", "")) == str(entry_id):
+                self._ledger_cancel_edit(silent=True)
+            self._ledger_refresh()
+            self._ledger_set_state("已删除这笔记录")
+
+    def _ledger_demo_load(self):
+        """--shot --page ledger --demo：假角色 + 12 月 18 天账本，只用于截图预览。"""
+        if ledger_book is None:
+            return
+        role_key = "demo-role-1"
+        data = {"v": 1, "books": {role_key: {"name": "萤惑守心", "server": "破阵子",
+                                             "entries": []}}}
+        plan = [
+            ("2026-12-01", "in", 1200, "日常任务与赏金"),
+            ("2026-12-02", "out", 800, "购买精炼材料"),
+            ("2026-12-03", "in", 3500, "出售五彩石"),
+            ("2026-12-04", "out", 1500, "修理装备"),
+            ("2026-12-05", "in", 900, "帮会任务奖励"),
+            ("2026-12-06", "out", 2200, "拍材料"),
+            ("2026-12-08", "in", 1800, "代练结算"),
+            ("2026-12-09", "out", 600, "小吃小药"),
+            ("2026-12-10", "in", 2600, "团队副本工资"),
+            ("2026-12-11", "out", 1200, "购买附魔"),
+            ("2026-12-12", "in", 400, "出售材料"),
+            ("2026-12-13", "out", 300, "修理装备"),
+            ("2026-12-14", "in", 1500, "任务与日常"),
+            ("2026-12-15", "out", 2170, "小药 · 宴席材料"),
+            ("2026-12-16", "in", 4500, "代练工资结算"),
+            ("2026-12-17", "in", 1860, "25 人英雄洛阳之战 · 工资"),
+            ("2026-12-17", "out", 1200, "拍装备 · 逐尘裤·尊"),
+            ("2026-12-18", "in", 3200, "卖出六级五彩石 · 2 组"),
+            ("2026-12-18", "out", 450, "修装备"),
+            # 11 月几笔：让「本赛季」视图有更长的曲线（不影响 12 月统计）
+            ("2026-11-05", "in", 2200, "团队副本工资"),
+            ("2026-11-18", "out", 1800, "拍材料"),
+            ("2026-11-27", "in", 900, "出售材料"),
+        ]
+        t0 = 1797000000.0
+        for i, (d, k, g, note) in enumerate(plan):
+            ledger_book.add_entry(data, role_key, d, k, g * 10000, note=note,
+                                  ts=t0 + i * 60)
+        self._ledger_demo = True
+        self._ledger_demo_data = data
+        self._ledger_demo_roles = [{"key": role_key, "name": "萤惑守心",
+                                    "server": "破阵子", "total": 44754 * 10000,
+                                    "time": 1795709020.0}]
+        self.ledger_role_key = role_key
+        self.ledger_ym = (2026, 12)
+        self.ledger_range = "month"
+        b = (getattr(self, "ledger_range_btns", {}) or {}).get("month")
+        if b is not None:
+            b.setChecked(True)
+        self._ledger_refresh()
 
     # ── 秘境统计页（读茗伊 dungeon_stat.v3.db）─────────────────────────────
     def _build_page_dungeon(self):
@@ -31907,28 +35216,23 @@ class MainWindow(QMainWindow):
         self._money_warm_async()
 
     def _local_money(self):
-        """取本地金钱（后端入口）：先用启动预热写好的缓存，避免构建期重解密。
-
-        load_role_money() 会 AES 解密 role_stat.jx3dat（实测 0.24 秒），而
-        启动预热线程已经把同样结果落盘；主界面构建时几十张卡同步走这里，
-        重复解密纯属浪费。首次启动还没缓存时才回退到实时读取。
-        """
+        """取本地金钱（后端入口）：与茗伊快照页同源，优先直读 role_stat 保证三处一致。"""
         if not mingyi_money:
             return {}
         try:
-            warmed = mingyi_money.load_warmed_cache(self._money_root())
-            if warmed:
-                return warmed
-            return mingyi_money.load_role_money(root=self._money_root())
+            root = self._money_root()
+            direct = mingyi_money.load_role_stat_direct(root)
+            if direct:
+                return direct
+            live = mingyi_money.load_role_money(root=root)
+            if live:
+                return live
+            return mingyi_money.load_warmed_cache(root) or {}
         except Exception:
             return {}
 
     def _money_warm_async(self):
-        """启动预热本地金钱缓存（后台线程，别挡 UI）。
-
-        新用户第一次打开时 %APPDATA% 里没有金钱缓存；先读一遍客户端明文落盘，
-        之后添加角色 / 重开都能直接出金钱。
-        """
+        """启动预热本地金钱缓存（后台线程，别挡 UI）。"""
         if mingyi_money is None:
             return
         root = self._money_root()
@@ -31939,9 +35243,28 @@ class MainWindow(QMainWindow):
             except Exception:
                 return
             if n:
-                self._char_money_map_cache = None   # 丢掉旧的空表，下次渲染重读
+                self._char_money_map_cache = None   # 丢掉旧缓存，下次渲染重读
+                QTimer.singleShot(0, self._char_fill_roles)
 
         threading.Thread(target=_run, daemon=True, name="MoneyWarm").start()
+
+    def _refresh_local_money(self, from_ledger=False):
+        """强制清缓存并直读最新本地茗伊数据，同步刷新主页名片与记账小本。"""
+        self._char_money_map_cache = None
+        self._char_money_next_try = 0
+        self._ledger_sys_cache = {}
+        self._char_money_map()
+        try:
+            self._char_fill_roles()
+        except Exception:
+            pass
+        if getattr(self, "ledger_ready", False):
+            try:
+                self._ledger_refresh()
+            except Exception:
+                pass
+            if from_ledger:
+                self._ledger_set_state("已刷新本地茗伊最新金币")
 
     def _char_money_map(self):
         """名片墙共用一份本地金钱表，别每张卡都读一遍快照。
@@ -34149,14 +37472,43 @@ class MainWindow(QMainWindow):
         self._pz_sync_src_ui()
         self._pz_calc()
 
+    def _open_ledger_for_role(self, jid, name):
+        """名片金钱行点击：打开「记账小本」并尽量选中同一角色。
+
+        名片 jx3id 与茗伊 guid 不一定同源：先按 guid 精确匹配，再退到 @ 前的主名。
+        """
+        try:
+            self._ensure_page(18)
+            self._switch_page(18)
+        except Exception:
+            return
+        if not getattr(self, "ledger_ready", False):
+            return
+        jid = str(jid or "")
+        base = re.split(r"[@.·]", str(name or ""))[0].strip()
+        roles = getattr(self, "ledger_roles", None) or []
+        hit = None
+        if jid:
+            hit = next((r for r in roles if str(r.get("key")) == jid), None)
+        if hit is None and base:
+            hit = next((r for r in roles
+                        if re.split(r"[@.·]", str(r.get("name") or ""))[0].strip() == base), None)
+        if hit is not None and str(hit.get("key")) != str(getattr(self, "ledger_role_key", "")):
+            self.ledger_role_key = str(hit["key"])
+            self._ledger_cancel_edit(silent=True)
+            self._ledger_refresh()
+
     def _open_stat_for_role(self, kind, jid, name):
-        """名片四格点击跳转：装备分→配装，资历→隐元秘鉴，奇遇→奇遇，JJC→名剑大会。
+        """名片四格点击跳转：装备分→配装，资历→隐元秘鉴，奇遇→奇遇，JJC→名剑大会，金钱→记账小本。
 
         先按 jx3id 精确找角色，再退到 @ 前的主名；各页都在切页前把角色选好，
         避免 _switch_page() 的首次加载先跑去拉上一个角色。
         """
         base = (name or "").split("@")[0].strip()
         jid = str(jid or "")
+        if kind == "money":
+            self._open_ledger_for_role(jid, name)
+            return
         if kind == "gear":
             srv = ""
             for r in (self._char_all_roles() or []):
@@ -37019,6 +40371,7 @@ class MainWindow(QMainWindow):
         if not (0 <= int(i) < len(roles)):
             return
         r = roles[int(i)]
+        self._refresh_local_money()
         name = str(r.get("name") or r.get("jx3id") or "这个角色")
         tok = str(self.cfg.get("jx3api_token") or "").strip()
         ready = bool(tok or BoxApi.jx3_relay_enabled())
@@ -38150,6 +41503,7 @@ class MainWindow(QMainWindow):
         一起刷了，单独留个按钮只是让用户去猜两者差在哪。
         """
         force = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
+        self._refresh_local_money()
         self._char_card_refresh(force=force)
         # 在线 / 装备分 / JJC 走推栏官方免费渠道，跟着一起刷。
         # 只有这一个手动入口允许 JX3API 批量在线补真实在线 / 帮会（1 次额度）
@@ -39236,6 +42590,308 @@ class MainWindow(QMainWindow):
             pass
         QApplication.quit()
 
+    # ── 云端同步 ──────────────────────────────────
+    def _sync_apdir(self):
+        return Path(os.environ.get("APPDATA") or str(Path.home())) / "JX3KeyMover"
+
+    def _sync_state_path(self):
+        return self._sync_apdir() / "sync_state.json"
+
+    def _sync_state_load(self):
+        try:
+            d = json.loads(self._sync_state_path().read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _sync_state_save(self, st):
+        try:
+            p = self._sync_state_path()
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(json.dumps(st, ensure_ascii=False), "utf-8")
+            os.replace(tmp, p)
+        except Exception:
+            pass
+
+    def _sync_set_status(self, text):
+        try:
+            self.sync_status.setText(str(text or ""))
+        except Exception:
+            pass
+
+    def _sync_commit_code(self, code=None):
+        """把同步码写进配置（静默保存，不触发自动推送）；不合法返回空串。"""
+        if CloudSync is None:
+            return ""
+        if code is None:
+            # 设置页是懒加载的：启动自动同步时 ed_sync_code 还没建出来，退回读配置
+            try:
+                raw = self.ed_sync_code.text()
+            except Exception:
+                raw = str(self.cfg.get("sync_code") or "")
+        else:
+            raw = code
+        code, err = CloudSync.validate_code(raw)
+        try:
+            if code and self.ed_sync_code.text() != code:
+                self.ed_sync_code.setText(code)
+        except Exception:
+            pass
+        if not code:
+            if err and str(raw or "").strip():
+                self._sync_set_status(err)
+            return ""
+        if str(self.cfg.get("sync_code") or "") != code:
+            # 换了同步码 = 换了云端空间：清掉旧码的版本号和基线
+            try:
+                st = self._sync_state_load()
+                st["code"] = code
+                st["rev"] = 0
+                st["entries"] = {}
+                st["deleted"] = {}
+                self._sync_state_save(st)
+            except Exception:
+                pass
+            self.cfg["sync_code"] = code
+            self._sync_suppress = True
+            try:
+                self._save_cfg()
+            finally:
+                self._sync_suppress = False
+        return code
+
+    def _sync_code_edited(self):
+        """输入框失焦时只做规范化显示（去空格/转大写），保存交给「保存」或同步按钮。"""
+        if CloudSync is None:
+            return
+        try:
+            raw = self.ed_sync_code.text()
+            code = CloudSync.normalize_code(raw)
+            if code and code != raw:
+                self.ed_sync_code.setText(code)
+        except Exception:
+            pass
+
+    def _sync_save_code(self):
+        """保存用户自己设置的同步码（换码等于换一个云端空间，先确认）。"""
+        if CloudSync is None:
+            return
+        try:
+            raw = self.ed_sync_code.text()
+        except Exception:
+            raw = ""
+        code, err = CloudSync.validate_code(raw)
+        if not code:
+            self._sync_set_status(err)
+            return
+        try:
+            self.ed_sync_code.setText(code)
+        except Exception:
+            pass
+        old = str(self.cfg.get("sync_code") or "")
+        if old and old != code:
+            dlg = ConfirmDialog(
+                self, "更换同步码",
+                ["改同步码等于换一个云端空间：旧码保存的数据还在云端，但当前机器不再读取它。",
+                 "换机时两台填同一个新码即可互通。"],
+                "更换", accent=C_WARN)
+            if dlg.exec() != QDialog.Accepted:
+                try:
+                    self.ed_sync_code.setText(old)
+                except Exception:
+                    pass
+                return
+        self._sync_commit_code(code)
+        msg = "同步码已保存，点「立即同步」把本地数据传上去"
+        self._sync_set_status(msg)
+
+    def _sync_gen_code(self):
+        if CloudSync is None:
+            return
+        code = CloudSync.make_code()
+        try:
+            self.ed_sync_code.setText(code)
+        except Exception:
+            pass
+        self._sync_save_code()
+
+    def _on_sync_auto_toggle(self, on):
+        self.cfg["sync_auto"] = bool(on)
+        self._sync_suppress = True
+        try:
+            self._save_cfg()
+        finally:
+            self._sync_suppress = False
+
+    def _open_cloud_manager(self):
+        """设置页「管理云端数据」：查看 / 删除云端保存的记录（仿 TNT「管理云数据」）。"""
+        if CloudSync is None:
+            notify(self, "云端同步不可用", "同步模块未就绪，无法管理云端数据。", "info")
+            return
+        code, _err = CloudSync.validate_code(self.cfg.get("sync_code") or "")
+        dlg = CloudDataManagerDialog(self, code)
+        dlg.exec()
+        try:
+            st = self._sync_state_load()
+            if self.cfg.get("sync_code") and st.get("last_sync"):
+                self._sync_set_status("上次同步：" + time.strftime(
+                    "%Y-%m-%d %H:%M", time.localtime(float(st["last_sync"]))))
+        except Exception:
+            pass
+
+    def _sync_empty_code_hint(self, msg="请先输入或生成同步码"):
+        """同步码为空才提示输入；已有内容但不合格时保留校验给出的提示。"""
+        try:
+            raw = self.ed_sync_code.text().strip()
+        except Exception:
+            raw = str(self.cfg.get("sync_code") or "").strip()
+        if not raw:
+            self._sync_set_status(msg)
+
+    def _sync_pull_confirm(self):
+        if not self._sync_commit_code():
+            self._sync_empty_code_hint()
+            return
+        dlg = ConfirmDialog(
+            self, "从云端恢复",
+            ["会用云端保存的设置覆盖本机对应项（只覆盖同步过的个人设置/手动标记，"
+             "不碰令牌和本机路径）。"],
+            "恢复", accent=C_ACCENT)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self._sync_run("pull")
+
+    def _sync_push_confirm(self):
+        if not self._sync_commit_code():
+            self._sync_empty_code_hint()
+            return
+        dlg = ConfirmDialog(
+            self, "上传本地到云端",
+            ["会用本机当前设置覆盖云端已保存的版本，其他机器下次同步会拿到这份。"],
+            "上传", accent=C_WARN)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self._sync_run("push")
+
+    def _sync_run(self, mode="merge", auto=False):
+        if CloudSync is None:
+            return
+        if getattr(self, "_sync_busy", False):
+            return
+        try:
+            code = self._sync_commit_code()
+        except Exception:
+            code = ""
+        if len(code) < CloudSync.CODE_MIN:
+            if not auto:
+                self._sync_empty_code_hint(
+                    "请先设置同步码（至少 %d 位）" % CloudSync.CODE_MIN)
+            return
+        self._sync_busy = True
+        self._sync_set_status("同步中…")
+        st = self._sync_state_load()
+        if not st.get("device"):
+            st["device"] = os.urandom(4).hex()
+        w = CloudSyncWorker(mode, code, st, self._sync_apdir(), self)
+        w.done.connect(self._sync_done)
+        self._sync_worker = w
+        w.start()
+
+    def _sync_done(self, ok, msg, applied, baseline, new_rev):
+        _retire_slot(self, "_sync_worker", self.sender())
+        if not _qt_alive(self):
+            return
+        self._sync_busy = False
+        if not ok:
+            self._sync_set_status("同步失败：" + (msg or "未知错误"))
+            return
+        applied = applied if isinstance(applied, dict) else {}
+        pref_changed = []
+        file_changed = []
+        try:
+            if applied:
+                pref_changed = CloudSync.apply_pref_entries(self._sync_apdir(), applied)
+                file_changed = CloudSync.apply_file_entries(self._sync_apdir(), applied)
+        except Exception:
+            pass
+        if pref_changed:
+            # 同步下来的配置写进 self.cfg；界面控件上的旧值要重启才会换成新值
+            for k in pref_changed:
+                e = applied.get("pref:" + k)
+                if isinstance(e, dict) and "v" in e:
+                    self.cfg[k] = e["v"]
+            self._sync_suppress = True
+            try:
+                self._save_cfg()
+            except Exception:
+                pass
+            finally:
+                self._sync_suppress = False
+        if file_changed:
+            if "pet_owned" in file_changed:
+                self.pet_manual_all = None
+                try:
+                    if 17 in getattr(self, "_pages_built", ()):
+                        self._pet_refresh()
+                except Exception:
+                    pass
+            if "ledger" in file_changed:
+                try:
+                    if 18 in getattr(self, "_pages_built", ()):
+                        self._ledger_refresh()
+                except Exception:
+                    pass
+            if "pendant" in file_changed and hasattr(self, "pd_got_map"):
+                try:
+                    self.pd_got_map = _pd_got_load_all()
+                    rk = getattr(self, "pd_role_key", "__default__")
+                    self.pd_got = self.pd_got_map.setdefault(rk, set())
+                    self._pd_fill()
+                except Exception:
+                    pass
+        st = self._sync_state_load()
+        st["code"] = CloudSync.normalize_code(self.cfg.get("sync_code") or "")
+        st["device"] = str(st.get("device") or os.urandom(4).hex())
+        st["rev"] = int(new_rev or 0)
+        st["last_sync"] = time.time()
+        if baseline is not None:
+            st["entries"] = baseline
+        # 管理云端数据里删掉的条目：本地值改过就解除墓碑（重新上传）
+        try:
+            st["deleted"] = CloudSync.prune_deleted(self._sync_apdir(), st.get("deleted") or {})
+        except Exception:
+            pass
+        self._sync_state_save(st)
+        if pref_changed:
+            self._sync_set_status("已同步（设置更新 %d 项，重启软件后生效）" % len(pref_changed))
+        elif file_changed:
+            self._sync_set_status("已同步（更新 %d 项）" % len(file_changed))
+        else:
+            self._sync_set_status("已同步 · " + time.strftime("%H:%M:%S"))
+
+    def _sync_schedule_push(self):
+        """_save_cfg 落盘后调用：防抖 6 秒自动合并上传（有同步码且开了自动同步才跑）。"""
+        if getattr(self, "_sync_suppress", False):
+            return
+        if CloudSync is None:
+            return
+        if not str(self.cfg.get("sync_code") or "").strip():
+            return
+        if not bool(self.cfg.get("sync_auto", True)):
+            return
+        t = getattr(self, "_sync_timer", None)
+        if t is None:
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(self._sync_auto_push)
+            self._sync_timer = t
+        t.start(6000)
+
+    def _sync_auto_push(self):
+        if getattr(self, "_sync_busy", False):
+            return
+        self._sync_run("merge", auto=True)
+
     # ── 问题反馈 ──────────────────────────────────
     def _send_feedback(self):
         text = self.fb_text.toPlainText().strip()
@@ -39623,6 +43279,8 @@ class MainWindow(QMainWindow):
         has_ud = bool(self.userdata)
         # 跨服迁移：每块面板按自己的服判断可用性，别按全局定位状态一刀切。
         for panel in (self.left, self.right):
+            if getattr(panel, "mode", "") == "cloud":
+                continue            # 云端模式没有本地角色，保持云端存档区不动
             panel.set_enabled(bool(self.userdata_for_mode(panel.mode)))
         if has_ud:
             self.dot.setStyleSheet(f"background:{C_OK};border-radius:4px;")
@@ -39647,6 +43305,8 @@ class MainWindow(QMainWindow):
         self._pick_sync(self.left.role_dir)
         self._refresh_flow()
         self._refresh_offline_btn()
+        if any(getattr(p, "mode", "") == "cloud" for p in (self.left, self.right)):
+            self._mig_cloud_refresh()
         for p in (self.left, self.right):
             p.btn_open_dir.setEnabled(bool(p.role_dir))
         zp = self._undo_zip()
@@ -39941,8 +43601,395 @@ class MainWindow(QMainWindow):
             note="请注意检查游戏内的服务器同步设置是否取消勾选")
         return dlg.exec() == QDialog.Accepted
 
+    # ── 设置迁移：云端存档（面板切到「云端」模式时启用）─────────────
+    def _mig_cloud_code(self):
+        if CloudSync is None:
+            return ""
+        code, _err = CloudSync.validate_code(self.cfg.get("sync_code") or "")
+        return code
+
+    def _mig_cloud_set_status(self, text, tip=""):
+        p = getattr(self, "left", None)
+        if p is not None and getattr(p, "mode", "") == "cloud" and p.lb_cloud_info is not None:
+            try:
+                p.lb_cloud_info.setText(str(text or ""))
+                p.lb_cloud_info.setToolTip(str(tip or text or ""))
+            except Exception:
+                pass
+
+    def _mig_cloud_busy_ui(self, busy, what=""):
+        self._mig_cloud_busy = bool(busy)
+        for p in (getattr(self, "left", None), getattr(self, "right", None)):
+            if p is not None:
+                try:
+                    if p.btn_cloud_refresh is not None:
+                        p.btn_cloud_refresh.setEnabled(not busy)
+                except Exception:
+                    pass
+                try:
+                    if getattr(p, "cloud_list", None) is not None:
+                        p.cloud_list.setEnabled(not busy)
+                except Exception:
+                    pass
+                try:
+                    if getattr(p, "ed_cloud_acc", None) is not None:
+                        p.ed_cloud_acc.setEnabled(not busy)
+                    if getattr(p, "btn_cloud_query", None) is not None:
+                        p.btn_cloud_query.setEnabled(not busy)
+                except Exception:
+                    pass
+        try:
+            if busy:
+                self.btn_cloud_bak.setEnabled(False)
+                self.btn_cloud_bak.setText("☁   备份中…")
+            else:
+                self.btn_cloud_bak.setText("☁   备份到云端")
+                self._refresh_flow()
+        except Exception:
+            pass
+        if busy and what:
+            self._mig_cloud_set_status(what)
+
+    @staticmethod
+    def _mig_cloud_meta_text(meta, prefix="云端存档："):
+        m = meta or {}
+        try:
+            ts = time.strftime("%m-%d %H:%M", time.localtime(float(m.get("saved_at") or 0)))
+        except Exception:
+            ts = "?"
+        role = str(m.get("role") or "未知角色")
+        sz = human_size(int(m.get("raw_size") or m.get("zip_size") or 0))
+        ng = len(m.get("groups") or ())
+        return f"{prefix}{role} · {ts} · {ng} 类 {int(m.get('files') or 0)} 个文件 · {sz}"
+
+    @staticmethod
+    def _mig_cloud_short_role(meta):
+        role = str((meta or {}).get("role") or "").strip()
+        if "/" in role:
+            role = role.rsplit("/", 1)[-1].strip() or role
+        return role or "未知角色"
+
+    def _mig_cloud_item_text(self, meta, show_acc=False):
+        m = meta or {}
+        try:
+            ts = time.strftime("%m-%d %H:%M", time.localtime(float(m.get("saved_at") or 0)))
+        except Exception:
+            ts = "?"
+        sz = human_size(int(m.get("raw_size") or m.get("zip_size") or 0))
+        acc = str(m.get("account") or "").strip()
+        if show_acc and acc:
+            acc_short = acc.split("@", 1)[0] or acc
+            return f"{self._mig_cloud_short_role(m)} · {acc_short} · {ts} · {sz}"
+        return f"{self._mig_cloud_short_role(m)} · {ts} · {sz}"
+
+    def _mig_cloud_sel_meta(self):
+        sel = getattr(self, "_mig_cloud_sel", "")
+        for m in getattr(self, "_mig_cloud_list", []) or []:
+            if str(m.get("slot") or "") == sel:
+                return m
+        return None
+
+    def _mig_cloud_acc_query(self):
+        """云端账号框当前内容（空 = 不过滤，列出全部角色备份）。"""
+        p = getattr(self, "left", None)
+        ed = getattr(p, "ed_cloud_acc", None) if p is not None else None
+        try:
+            return ed.text().strip() if ed is not None else ""
+        except Exception:
+            return ""
+
+    def _mig_cloud_filtered(self):
+        """按账号框过滤云端角色备份：账号字段（或旧备份 role 里解析出的账号）包含输入即匹配。"""
+        items = list(getattr(self, "_mig_cloud_list", []) or [])
+        q = self._mig_cloud_acc_query().lower()
+        if not q:
+            return items
+        out = []
+        for m in items:
+            if not isinstance(m, dict):
+                continue
+            acc = str(m.get("account") or "").strip().lower()
+            if not acc:
+                acc = RoleCloudWorker._account_from_role(m.get("role") or "").lower()
+            if acc and q in acc:
+                out.append(m)
+        return out
+
+    def _mig_cloud_query(self, text=None):
+        """云端面板点「角色查询」/ 回车：按账号筛选云端角色列表。"""
+        p = getattr(self, "left", None)
+        ed = getattr(p, "ed_cloud_acc", None) if p is not None else None
+        if ed is not None and text is not None:
+            try:
+                if ed.text().strip() != str(text).strip():
+                    ed.setText(str(text).strip())
+            except Exception:
+                pass
+        if getattr(self, "_mig_cloud_busy", False):
+            return
+        code = self._mig_cloud_code()
+        if code and getattr(self, "_mig_cloud_meta_code", "") != code:
+            # 还没读过云端（或同步码变了）：拉一次，回来后自动按当前账号渲染
+            self._mig_cloud_refresh(force=True)
+            return
+        self._mig_cloud_render_list()
+        if getattr(self, "_mig_cloud_list", None):
+            self._mig_cloud_set_status(self._mig_cloud_sel_text())
+        else:
+            self._mig_cloud_set_status(self._mig_cloud_empty_text())
+
+    def _mig_cloud_sel_text(self):
+        items = self._mig_cloud_filtered()
+        meta = self._mig_cloud_sel_meta()
+        q = self._mig_cloud_acc_query()
+        if meta is None:
+            return self._mig_cloud_empty_text()
+        if q:
+            return f"账号「{q}」下 {len(items)} 个角色备份 · 已选：{self._mig_cloud_meta_text(meta, '')}"
+        return f"云端共 {len(items)} 个角色备份 · 已选：{self._mig_cloud_meta_text(meta, '')}"
+
+    def _mig_cloud_render_list(self):
+        p = getattr(self, "left", None)
+        if p is None or getattr(p, "cloud_list", None) is None:
+            return
+        lst = p.cloud_list
+        items = self._mig_cloud_filtered()
+        sel = getattr(self, "_mig_cloud_sel", "")
+        slots = [str(m.get("slot") or "") for m in items]
+        if sel not in slots:
+            sel = slots[0] if slots else ""
+        self._mig_cloud_sel = sel
+        show_acc = not self._mig_cloud_acc_query()   # 未过滤时在行内标出账号，避免多账号同名混淆
+        lst.blockSignals(True)
+        lst.clear()
+        for m in items:
+            slot = str(m.get("slot") or "")
+            it = QListWidgetItem(self._mig_cloud_item_text(m, show_acc))
+            it.setData(Qt.UserRole, slot)
+            it.setToolTip(self._mig_cloud_meta_text(m, ""))
+            lst.addItem(it)
+            if slot == sel:
+                lst.setCurrentItem(it)
+        lst.blockSignals(False)
+        lst.setVisible(bool(items))
+
+    def _mig_cloud_sel_changed(self):
+        p = getattr(self, "left", None)
+        if p is None or getattr(p, "cloud_list", None) is None:
+            return
+        it = p.cloud_list.currentItem()
+        if it is not None:
+            self._mig_cloud_sel = str(it.data(Qt.UserRole) or "")
+        if getattr(self, "_mig_cloud_list", None):
+            self._mig_cloud_set_status(self._mig_cloud_sel_text())
+
+    def _mig_cloud_empty_text(self):
+        all_items = getattr(self, "_mig_cloud_list", []) or []
+        q = self._mig_cloud_acc_query()
+        if all_items and q:
+            return f"账号「{q}」下云端没有存档 · 换个账号，或清空账号框查看全部"
+        return "云端还没有存档 · 选好左侧来源角色后点「备份到云端」上传"
+
+    def _mig_cloud_refresh(self, force=False):
+        if getattr(self, "_mig_cloud_busy", False):
+            return
+        if CloudSync is None:
+            self._mig_cloud_set_status("同步模块未就绪")
+            return
+        code = self._mig_cloud_code()
+        if not code:
+            self._mig_cloud_list = []
+            self._mig_cloud_meta_code = ""
+            self._mig_cloud_render_list()
+            self._mig_cloud_set_status("未设置同步码：先到「软件设置 → 云端同步」设一个")
+            return
+        if (not force and getattr(self, "_mig_cloud_meta_code", "") == code):
+            self._mig_cloud_render_list()
+            if getattr(self, "_mig_cloud_list", None):
+                self._mig_cloud_set_status(self._mig_cloud_sel_text())
+            else:
+                self._mig_cloud_set_status(self._mig_cloud_empty_text())
+            return
+        self._mig_cloud_busy_ui(True, "读取云端存档…")
+        w = RoleCloudWorker("info", code)
+        self._mig_cloud_worker = w
+        w.done.connect(self._mig_cloud_info_done)
+        w.start()
+
+    def _mig_cloud_info_done(self, ok, msg, tmp, meta):
+        w = self.sender()
+        _retire_slot(self, "_mig_cloud_worker", w)
+        self._mig_cloud_busy_ui(False)
+        code = self._mig_cloud_code()
+        if not ok:
+            self._mig_cloud_list = []
+            self._mig_cloud_meta_code = ""
+            self._mig_cloud_render_list()
+            self._mig_cloud_set_status("读取云端失败：" + (msg or "未知错误"))
+            return
+        items = list(meta) if isinstance(meta, list) else []
+        self._mig_cloud_list = items
+        self._mig_cloud_meta_code = code
+        self._mig_cloud_render_list()
+        note = getattr(self, "_mig_cloud_note", "")
+        self._mig_cloud_note = ""
+        if note:
+            self._mig_cloud_set_status(note)
+        elif items:
+            self._mig_cloud_set_status(self._mig_cloud_sel_text())
+        else:
+            self._mig_cloud_set_status(self._mig_cloud_empty_text())
+
+    def _mig_cloud_upload(self):
+        if getattr(self, "_mig_cloud_busy", False):
+            return
+        code = self._mig_cloud_code()
+        if not code:
+            _m = "未设置同步码：先到「软件设置 → 云端同步」设一个"
+            self._mig_cloud_set_status(_m)
+            self.log("✕ " + _m)
+            notify(self, "未设置同步码", "先到「软件设置 → 云端同步」设置一个同步码，再点「备份到云端」。", "info")
+            return
+        l = self.left.role_dir
+        if not l:
+            self._mig_cloud_set_status("请先在左侧「来源角色」选好本机角色")
+            return
+        picked = self.picked_groups()
+        if not picked:
+            self._mig_cloud_set_status("请至少勾选一类要上传的内容")
+            self.log("✕ 未勾选任何要备份的内容")
+            return
+        lines = [f"来源：{self.left.summary()}",
+                 "把已勾选的内容打包、用同步码加密后上传；同一角色再备份会更新自己的云端备份，其他角色的备份保留。",
+                 f"上传内容：{self.pick_labels() or '全部已勾选类别'}"]
+        dlg = ConfirmDialog(self, "备份角色设置到云端？", lines, "上传", accent=C_WARN)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.log("──────── 备份角色设置到云端 ────────")
+        self._mig_cloud_busy_ui(True, "打包加密上传中…")
+        st = self._sync_state_load()
+        _acc_name = ""
+        try:
+            _acc_name = self.left.account_dir.name if self.left.account_dir else ""
+        except Exception:
+            _acc_name = ""
+        w = RoleCloudWorker("upload", code, src=l, groups=picked,
+                            role=self.left.summary(), device=str(st.get("device") or ""),
+                            account=_acc_name)
+        self._mig_cloud_worker = w
+        w.done.connect(self._mig_cloud_upload_done)
+        w.start()
+
+    def _mig_cloud_upload_done(self, ok, msg, tmp, meta):
+        w = self.sender()
+        _retire_slot(self, "_mig_cloud_worker", w)
+        self._mig_cloud_busy_ui(False)
+        if not ok:
+            self._mig_cloud_set_status("上传失败：" + (msg or "未知错误"))
+            self.log("✕ 云端上传失败：" + str(msg or ""))
+            notify(self, "备份到云端失败", str(msg or "未知错误"), "error")
+            return
+        meta = meta or {}
+        self._mig_cloud_meta = meta
+        self._mig_cloud_meta_code = self._mig_cloud_code()
+        self._mig_cloud_sel = str(meta.get("slot") or "")
+        # 账号框对齐到刚上传的账号，刷新后保证这条备份在筛选结果里可见
+        _acc = str(meta.get("account") or "").strip()
+        try:
+            if _acc and getattr(self.left, "ed_cloud_acc", None) is not None:
+                self.left.ed_cloud_acc.setText(_acc)
+        except Exception:
+            pass
+        _txt = self._mig_cloud_meta_text(meta, "")
+        self.log("✓ 已备份到云端：" + _txt)
+        self._mig_cloud_note = "已备份 · " + _txt
+        self._mig_cloud_refresh(force=True)
+        notify(self, "已备份到云端",
+               _txt + "\n\n同一角色再备份会更新这一条，其他角色的备份会保留。"
+               "换机时把左侧「来源角色」切到「云端」，点选要恢复的角色，"
+               "选好目标角色点「开始替换」即可恢复。",
+               "ok")
+
+    def _mig_cloud_restore(self):
+        if getattr(self, "_mig_cloud_busy", False):
+            return
+        code = self._mig_cloud_code()
+        if not code:
+            _m = "未设置同步码：先到「软件设置 → 云端同步」设一个"
+            self._mig_cloud_set_status(_m)
+            self.log("✕ " + _m)
+            notify(self, "未设置同步码", "先到「软件设置 → 云端同步」设置同步码，才能从云端恢复。", "info")
+            return
+        r = self.right.role_dir
+        if not r:
+            self._mig_cloud_set_status("请先在右侧「目标角色」选好本机角色")
+            return
+        picked = self.picked_groups()
+        if not picked:
+            self._mig_cloud_set_status("请至少勾选一类要恢复的内容")
+            return
+        meta = self._mig_cloud_sel_meta()
+        if meta is None:
+            self._mig_cloud_set_status(self._mig_cloud_empty_text())
+            notify(self, "云端还没有存档",
+                   "先把左侧来源角色备份到云端，或点「刷新云端存档」后再试。", "info")
+            return
+        slot = str(meta.get("slot") or "")
+        if not self._offline_sync_ok():
+            if not self._ask_sync_off():
+                self.log("已取消：请先在游戏内取消勾选「服务器同步设置」后再试")
+                return
+        lines = [f"存档：{self._mig_cloud_meta_text(meta, '')}",
+                 f"目标：{self.right.summary()}",
+                 "会用云端存档覆盖目标角色已勾选的内容；覆盖前自动打包「日期备份.zip」，可点「撤销替换」还原。",
+                 f"恢复内容：{self.pick_labels() or '全部已勾选类别'}",
+                 "建议退出角色登录，避免文件被占用。"]
+        dlg = ConfirmDialog(self, "从云端恢复到目标角色？", lines, "恢复", accent=C_ACCENT)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self.log("──────── 从云端恢复角色设置 ────────")
+        self._mig_cloud_busy_ui(True, "正在从云端下载…")
+        w = RoleCloudWorker("pull", code, slot=slot)
+        self._mig_cloud_worker = w
+        w.done.connect(self._mig_cloud_restore_done)
+        w.start()
+
+    def _mig_cloud_restore_done(self, ok, msg, tmp, meta):
+        w = self.sender()
+        _retire_slot(self, "_mig_cloud_worker", w)
+        self._mig_cloud_busy_ui(False)
+        if not ok:
+            self._mig_cloud_set_status("恢复失败：" + (msg or "未知错误"))
+            self.log("✕ 云端恢复失败：" + str(msg or ""))
+            return
+        self._mig_cloud_meta = meta or {}
+        self._mig_cloud_meta_code = self._mig_cloud_code()
+        dst = self.right.role_dir
+        if not dst:
+            shutil.rmtree(tmp, ignore_errors=True)
+            self._mig_cloud_set_status("目标角色已取消选择，已中止恢复")
+            return
+        self._mig_cloud_set_status("云端存档已下载，正在写入目标角色…")
+        self.log("云端存档：" + self._mig_cloud_meta_text(meta, ""))
+        self._role_cloud_tmp = tmp
+        self._role_cloud_restoring = True
+        self.btn_go.setEnabled(False)
+        if getattr(self, "lb_result", None) is not None:
+            self.lb_result.setVisible(False)
+        self.worker = MigrateWorker(Path(tmp), Path(dst), False, groups=self.picked_groups())
+        self.worker.log.connect(self.log)
+        self.worker.done.connect(self._on_done)
+        self.worker.start()
+
     def run_migrate(self):
         l, r = self.left.role_dir, self.right.role_dir
+        l_cloud = getattr(self.left, "mode", "") == "cloud"
+        if l_cloud:
+            if not r:
+                notify(self, "未选目标角色", "请在右侧「目标角色」选好本机角色。", "info")
+                return
+            self._mig_cloud_restore()
+            return
         if not (l and r):
             return
         if Path(l) == Path(r):
@@ -39983,8 +44030,16 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def _on_done(self, ok, msg, zip_path):
+        _tmp = getattr(self, "_role_cloud_tmp", "")
+        _was_cloud = bool(getattr(self, "_role_cloud_restoring", False))
+        if _tmp:
+            self._role_cloud_tmp = ""
+            self._role_cloud_restoring = False
+            shutil.rmtree(_tmp, ignore_errors=True)
         self.btn_go.setText("⇄   开始替换")
         self._refresh_state()
+        if ok and _was_cloud:
+            self._mig_cloud_set_status("已从云端恢复到目标角色 · " + time.strftime("%H:%M:%S"))
         if ok:
             self.last_backup = zip_path
             self.lb_backup.setText("备份：" + Path(zip_path).name)
@@ -40006,6 +44061,9 @@ class MainWindow(QMainWindow):
                    "%s\n\n备份：%s\n\n如效果不满意，可点右侧「撤销替换」还原。"
                    % (msg, Path(zip_path).name), "ok")
         else:
+            if _was_cloud:
+                self._mig_cloud_set_status(
+                    "云端恢复失败：" + msg.replace("迁移失败：", "").replace("\n", " | ")[:80])
             if getattr(self, "lb_result", None) is not None:
                 self.lb_result.setVisible(True)
                 self.lb_result.setText(
@@ -40153,6 +44211,12 @@ class MainWindow(QMainWindow):
             p.setPen(QPen(QColor(255, 255, 255, 30), 1))
         p.drawPath(path)
 
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton and e.position().y() < (36 if INK_UI["on"] else 52):
+            self.toggle_maximize()
+            return
+        super().mouseDoubleClickEvent(e)
+
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and e.position().y() < 92:
             self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -40161,7 +44225,16 @@ class MainWindow(QMainWindow):
 
     def mouseMoveEvent(self, e):
         if self._drag and e.buttons() & Qt.LeftButton:
-            self.move(e.globalPosition().toPoint() - self._drag)
+            if getattr(self, "_is_maximized", False):
+                gp = e.globalPosition().toPoint()
+                ratio = max(0.1, min(0.9, e.position().x() / max(1.0, float(self.width()))))
+                self.toggle_maximize()
+                nx = gp.x() - int(self.width() * ratio)
+                ny = gp.y() - min(20, max(6, int(e.position().y())))
+                self.move(nx, ny)
+                self._drag = gp - self.frameGeometry().topLeft()
+            else:
+                self.move(e.globalPosition().toPoint() - self._drag)
         else:
             super().mouseMoveEvent(e)
 
@@ -40179,13 +44252,56 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(600, lambda: force_taskbar_icon(self))
             QTimer.singleShot(2000, lambda: force_taskbar_icon(self))
         # 布局要等第一次 show 才有真实尺寸，这里排一次卡片高度适配
-        QTimer.singleShot(0, self._char_fit_cards)
-        QTimer.singleShot(0, self._align_all_logs)
-        QTimer.singleShot(0, self._snap_fit_columns)
+        QTimer.singleShot(0, self._on_content_area_resized)
+
+    def _on_content_area_resized(self):
+        """窗口缩放 / 最大化 / 侧栏收起展开后，统一触发各依赖宽度的页面重排。"""
+        if not _qt_alive(self):
+            return
+        for fn in (self._char_fit_cards, self._align_all_logs, self._snap_fit_columns):
+            try:
+                fn()
+            except Exception:
+                pass
+        # 宠物大全 / 隐元秘鉴 / 秘境特殊表头跟随新宽度重排
+        try:
+            pv = getattr(self, "pet_view", None)
+            if pv is not None and _qt_alive(pv):
+                pv.doItemsLayout()
+                pv.viewport().update()
+        except Exception:
+            pass
+        try:
+            pt = getattr(self, "pd_table", None)
+            if pt is not None and _qt_alive(pt):
+                self._pd_fit_columns()
+        except Exception:
+            pass
+        for attr in ("box_cards", "wj_cards", "rew_cards"):
+            try:
+                lv = getattr(self, attr, None)
+                if lv is not None and _qt_alive(lv):
+                    lv.doItemsLayout()
+                    lv.viewport().update()
+            except Exception:
+                pass
+        # 记账小本：右侧记一笔卡片宽度随内容区弹性缩放，折线图同步重绘
+        try:
+            ec = getattr(self, "ledger_entry_card", None)
+            if ec is not None and _qt_alive(ec):
+                cw = self.stack.width() if getattr(self, "stack", None) is not None else self.width()
+                target_w = min(340, max(260, int(cw * 0.27)))
+                if ec.width() != target_w:
+                    ec.setFixedWidth(target_w)
+            lc = getattr(self, "ledger_chart", None)
+            if lc is not None and _qt_alive(lc):
+                lc.update()
+        except Exception:
+            pass
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self._snap_fit_columns()
+        self._on_content_area_resized()
 
     def _enable_taskbar_minimize(self):
         """补上原生 WS_MINIMIZEBOX 样式（Qt 兜底）。
@@ -41476,6 +45592,135 @@ QAbstractItemView {{
     selection-background-color: {C_ACCENT};
     selection-color: white;
 }}
+
+/* ── 记账小本 ── */
+QFrame#ledgerCard {{
+    background: {C_FIELD};
+    border: 1px solid {C_LINE};
+    border-radius: 12px;
+}}
+QFrame#ledgerDay {{ background: transparent; border: none; }}
+QFrame#ledgerRow {{
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+}}
+QFrame#ledgerRow:hover {{ background: rgba(255,255,255,0.05); }}
+QLabel#ledgerTitle {{ color: {C_TEXT}; font-size: 13px; font-weight: 700; }}
+QLabel#ledgerK {{ color: {C_SUB}; font-size: 11px; }}
+QLabel#ledgerVal {{ font-size: 20px; font-weight: 800; }}
+QLabel#ledgerSub {{ color: {C_SUB}; font-size: 10.5px; }}
+QLabel#ledgerDay {{ color: {C_TEXT}; font-size: 12.5px; font-weight: 700; }}
+QLabel#ledgerWeek {{ color: {C_SUB}; font-size: 11px; }}
+QLabel#ledgerSum {{ color: {C_SUB}; font-size: 11px; }}
+QLabel#ledgerBal {{ color: {C_SUB}; font-size: 11px; }}
+QLabel#ledgerNote {{ color: {C_TEXT}; font-size: 12.5px; }}
+QLabel#ledgerAmt {{ font-size: 12.5px; font-weight: 700; }}
+QLabel#ledgerEmpty {{ color: {C_SUB}; font-size: 12px; }}
+QLabel#ledgerMonth {{ color: {C_TEXT}; font-size: 13px; font-weight: 700; }}
+QPushButton#ledgerSeg, QPushButton#ledgerRange {{
+    background: transparent;
+    border: 1px solid {C_LINE};
+    border-radius: 7px;
+    color: {C_SUB};
+    font-size: 11px;
+    padding: 0 9px;
+}}
+QPushButton#ledgerSeg:hover, QPushButton#ledgerRange:hover {{ color: {C_TEXT}; background: rgba(255,255,255,0.05); }}
+QPushButton#ledgerSeg:checked, QPushButton#ledgerRange:checked {{
+    background: rgba(255,255,255,0.10);
+    border: 1px solid {C_LINE};
+    color: {C_TEXT};
+    font-weight: 700;
+}}
+QPushButton#ledgerKindBtn {{
+    background: transparent;
+    border: 1px solid {C_LINE};
+    border-radius: 8px;
+    color: {C_SUB};
+    font-size: 12.5px;
+    font-weight: 700;
+}}
+QPushButton#ledgerKindBtn:hover {{ background: rgba(255,255,255,0.05); }}
+QPushButton#ledgerKindBtn:checked[kind="in"] {{
+    background: {C_OK_BG};
+    border: 1px solid {C_OK};
+    color: {C_OK};
+}}
+QPushButton#ledgerKindBtn:checked[kind="out"] {{
+    background: {C_ERR_BG};
+    border: 1px solid {C_ERR};
+    color: {C_ERR};
+}}
+QPushButton#ledgerOp {{
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: {C_SUB};
+    font-size: 12px;
+    padding: 0;
+}}
+QPushButton#ledgerOp:hover {{ color: {C_TEXT}; background: rgba(255,255,255,0.10); }}
+
+/* 管理云端数据（仿 TNT「管理云数据」） */
+QPushButton#cloudNav {{
+    text-align: left;
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: {C_SUB};
+    font-size: 12.5px;
+}}
+QPushButton#cloudNav:hover {{ background: rgba(255,255,255,0.06); color: {C_TEXT}; }}
+QPushButton#cloudNav:checked {{
+    background: rgba(10,132,255,0.16);
+    border: 1px solid rgba(10,132,255,0.48);
+    color: {C_TEXT};
+    font-weight: 700;
+}}
+QFrame#cloudRow {{
+    background: rgba(255,255,255,0.035);
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 8px;
+}}
+QListWidget#cloudBackupList {{
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 8px;
+    padding: 4px;
+    color: {C_TEXT};
+    font-size: 12px;
+    outline: none;
+}}
+QListWidget#cloudBackupList::item {{
+    padding: 6px 8px;
+    border-radius: 6px;
+    color: {C_SUB};
+}}
+QListWidget#cloudBackupList::item:hover {{ background: rgba(255,255,255,0.06); color: {C_TEXT}; }}
+QListWidget#cloudBackupList::item:selected {{
+    background: rgba(10,132,255,0.18);
+    border: 1px solid rgba(10,132,255,0.45);
+    color: {C_TEXT};
+    font-weight: 600;
+}}
+QPushButton#dangerBtn {{
+    background: rgba(255,69,58,0.10);
+    border: 1px solid rgba(255,69,58,0.42);
+    border-radius: 10px;
+    color: {C_ERR};
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 0 16px;
+}}
+QPushButton#dangerBtn:hover {{ background: rgba(255,69,58,0.20); }}
+QPushButton#dangerBtn:pressed {{ background: rgba(255,69,58,0.30); }}
+QPushButton#dangerBtn:disabled {{
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.07);
+    color: #566079;
+}}
 """
 
 
@@ -41509,6 +45754,11 @@ def _qss_pal(skin=None):
     pal.setdefault("C_JJC_ON_BG", sk.get("accent_solid")
                    or ("#5B554C" if light else "#C6A66C"))
     pal.setdefault("C_JJC_ON_FG", "#21180A" if not light else "#F7F4ED")
+    # 记账小本：收入/支出按钮的浅色底（浅色墨白用墨绿/朱红淡底，玄夜用提亮版淡底）
+    pal.setdefault("C_OK_BG", "rgba(47,107,79,0.13)" if light
+                   else "rgba(143,183,154,0.15)")
+    pal.setdefault("C_ERR_BG", "rgba(166,57,42,0.11)" if light
+                   else "rgba(196,102,90,0.16)")
     return pal
 
 
@@ -42044,7 +46294,7 @@ def _selftest():
                 if _k:
                     _bag[_k][0] += 1
                     _bag[_k][1] += _p
-            _want = {"normal": (7877, 213915), "wujia": (621, 15320),
+            _want = {"normal": (7882, 214065), "wujia": (623, 15320),
                      "hidden": (398, 10235), "retired": (322, 2165)}
             _all_ok = True
             for _k, _w in _want.items():
