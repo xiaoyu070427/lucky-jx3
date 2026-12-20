@@ -74,6 +74,25 @@ def _clean_book(b):
         if ce is not None:
             out["entries"].append(ce)
     out["entries"].sort(key=lambda x: (x["date"], x["ts"], x["id"]))
+    snaps = b.get("snapshots")
+    if isinstance(snaps, dict):
+        clean_snaps = {}
+        for d, v in snaps.items():
+            pd = parse_date(d)
+            if pd is None:
+                continue
+            try:
+                clean_snaps["%04d-%02d-%02d" % pd] = int(v)
+            except (TypeError, ValueError):
+                continue
+        if clean_snaps:
+            out["snapshots"] = clean_snaps
+    ov = b.get("sys_overrides")
+    if isinstance(ov, dict) and ov:
+        out["sys_overrides"] = {str(k): str(v) for k, v in ov.items() if str(k).strip()}
+    hd = b.get("sys_hidden")
+    if isinstance(hd, list) and hd:
+        out["sys_hidden"] = sorted({str(x).strip() for x in hd if str(x).strip()})
     return out
 
 
@@ -206,6 +225,53 @@ def snapshot_points(data, role_key, start, end):
     return [(d, snaps[d]) for d in sorted(snaps) if s <= d <= e]
 
 
+def auto_comp_entries(data, role_key, base_entries, start, end):
+    """当相邻两天茗伊实际余额差值与当日明细净变动对不上时，自动生成「差值补偿」记录。"""
+    s, e = str(start or ""), str(end or "")
+    if parse_date(s) is None or parse_date(e) is None:
+        return []
+    snaps = snapshots_of(data, role_key)
+    dates = sorted(snaps)
+    if len(dates) < 2:
+        return []
+    net_by_day = {}
+    for row in (base_entries or []):
+        d = str(row.get("date") or "")
+        net_by_day[d] = net_by_day.get(d, 0) + signed_copper(row)
+    out = []
+    for i in range(1, len(dates)):
+        d_prev, d_cur = dates[i - 1], dates[i]
+        if not (s <= d_cur <= e):
+            continue
+        p_prev, p_cur = parse_date(d_prev), parse_date(d_cur)
+        if p_prev is None or p_cur is None:
+            continue
+        # 严格只补偿相邻两天（如 15 号 → 16 号）都有茗伊真实余额快照的情况
+        if (datetime.date(*p_cur) - datetime.date(*p_prev)).days != 1:
+            continue
+        actual_diff = int(snaps[d_cur]) - int(snaps[d_prev])
+        recorded_net = int(net_by_day.get(d_cur, 0))
+        delta = actual_diff - recorded_net
+        if delta == 0:
+            continue
+        kind = "in" if delta > 0 else "out"
+        tip = "自动差值补偿：%s(%d金) → %s(%d金) 实际差值与当日明细相差" % (
+            d_prev, snaps[d_prev] // 10000,
+            d_cur, snaps[d_cur] // 10000)
+        out.append({
+            "id": "comp:%s" % d_cur,
+            "date": d_cur,
+            "kind": kind,
+            "copper": abs(delta),
+            "note": "差值补偿",
+            "tip": tip,
+            "ts": 0.0,
+            "system": True,
+            "comp": True,
+        })
+    return out
+
+
 def ensure_role(data, role_key, name="", server=""):
     """确保账本里有这个角色槽位；返回该角色 book。"""
     books = data.setdefault("books", {})
@@ -236,7 +302,7 @@ def add_entry(data, role_key, date, kind, copper, note="", ts=None,
 
 
 def update_entry(data, role_key, entry_id, date=None, kind=None,
-                 copper=None, note=None):
+                 copper=None, note=None, ts=None):
     """改一笔（只改传入的字段）；找不到返回 False。"""
     book = (data.get("books") or {}).get(str(role_key))
     if not isinstance(book, dict):
@@ -261,6 +327,8 @@ def update_entry(data, role_key, entry_id, date=None, kind=None,
             e["copper"] = c
         if note is not None:
             e["note"] = str(note)
+        if ts is not None:
+            e["ts"] = float(ts)
         book["entries"].sort(key=lambda x: (x["date"], x["ts"], x["id"]))
         return True
     return False

@@ -52,7 +52,7 @@ PREF_KEYS = (
     "close_action", "auto_locate", "auto_update",
     "acc_left", "acc_right",
     # 秘境 / 快照页的列与排序
-    "dg_visible", "dg_base_vis", "dg_order", "dg_sort_key", "dg_sort_desc",
+    "dg_visible", "dg_base_vis", "dg_order", "dg_sort_key", "dg_sort_desc", "dg_checked", "dg_all_checked",
     "snap_visible", "snap_sort_key", "snap_sort_desc", "snap_checked", "snap_all_checked",
     # 科举 / 跨服迁移
     "exam_history", "exam_region", "exam_auto", "mig_favs",
@@ -65,8 +65,8 @@ PREF_KEYS = (
     "piano", "piano_builtin",
     # 首次提示类
     "pd_hint_off", "tray_tip_done", "skin_mig_202",
-    # 记账小本偏好（系统记录开关与时间范围）
-    "ledger_sys_log", "ledger_sys_range", "ledger_sys_start", "ledger_sys_end",
+    # 记账小本偏好（系统记录开关、时间范围与自动补偿）
+    "ledger_sys_log", "ledger_sys_range", "ledger_sys_start", "ledger_sys_end", "ledger_auto_comp",
 )
 
 # 整文件同步的数据（文件名 → key）

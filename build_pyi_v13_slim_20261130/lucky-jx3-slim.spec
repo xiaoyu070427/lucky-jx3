@@ -181,6 +181,8 @@ a = Analysis(
         'winrt.windows.storage.streams',
         'winrt.windows.media',
         'winrt.windows.media.ocr',
+        'pet_ocr',
+        'money_source_infer',
     ],
     hookspath=[],
     hooksconfig={},

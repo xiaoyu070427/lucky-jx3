@@ -260,7 +260,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.16"
+APP_VER = "1.17"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -685,9 +685,32 @@ QPushButton#fpsApply:disabled { background: #E6E0D6; border-color: #E6E0D6; colo
 QPushButton#fpsRevert { background: transparent; border: 1px solid #D2C6B5;
     border-radius: 11px; font-size: 13px; color: #5B554C; }
 QPushButton#fpsRevert:hover { background: rgba(22,19,15,0.06); }
-/* 页签选中：原来的金色渐变被平铺皮肤塌成墨底，字还留着深棕 → 反白 */
-QPushButton#boxTab:checked, QPushButton#subTab:checked {
-    background: #5B554C; border: 1px solid #5B554C; color: #F7F4ED; }
+/* 统一全站顶部功能选择框（按茗伊快照胶囊样式，选中底色统一暖墨灰 #5B554C） */
+QPushButton#snapSeg, QPushButton#boxTab, QPushButton#subTab {
+    background: #EFEBE3; border: 1px solid rgba(22,19,15,0.12);
+    border-radius: 9px; color: #4E473E;
+    font-size: 13px; font-weight: 600;
+    padding: 0 14px; height: 30px; min-height: 30px; max-height: 30px;
+}
+QPushButton#snapSeg:hover, QPushButton#boxTab:hover, QPushButton#subTab:hover {
+    background: #E6E0D5; border-color: rgba(22,19,15,0.22); color: #16130F;
+}
+QPushButton#snapSeg:checked, QPushButton#boxTab:checked, QPushButton#subTab:checked {
+    background: #5B554C; border: 1px solid #5B554C; color: #F7F4ED; font-weight: 600;
+}
+/* 统一全站顶部下拉选择框（按宠物大全 SelectBox 风格：30px 高、9px 圆角、纸白底） */
+QComboBox#qiyuCombo {
+    background: #FCFBF8; border: 1px solid rgba(22,19,15,0.12);
+    border-radius: 9px; color: #26221C; font-size: 13px;
+    padding: 0 26px 0 10px; height: 30px; min-height: 30px; max-height: 30px;
+}
+QComboBox#qiyuCombo:hover {
+    background: #F2EEE4; border-color: rgba(22,19,15,0.22);
+}
+QComboBox#qiyuCombo::drop-down {
+    subcontrol-origin: padding; subcontrol-position: top right;
+    width: 24px; border: none; background: transparent;
+}
 /* 秘境特殊工具条按钮 & 搜索框：与 SelectBox 统一 30px 高度、9px 圆角、纸白轻边框 */
 QPushButton#pdBtn {
     background: #FCFBF8; border: 1px solid rgba(22,19,15,0.12);
@@ -21168,6 +21191,8 @@ class _PetGridModel(QAbstractListModel):
         if role == Qt.UserRole:
             return (p, pid in self._owned, pid in self._lucky)
         if role == Qt.ToolTipRole:
+            return None
+        if False:
             nm = str(p.get("name") or "")
             sc = int(p.get("score") or 0)
             st = "已拥有" if pid in self._owned else "未拥有"
@@ -23045,15 +23070,12 @@ class MainWindow(QMainWindow):
             h.addWidget(self.btn_update)
 
         self._win_max_btns = []
-        for txt, slot, name in (
-            ("—", self.showMinimized, "winBtn"),
-            ("□", self.toggle_maximize, "winBtn"),
-            ("✕", self.close, "closeBtn"),
+        for kind, slot, name in (
+            ("min", self.showMinimized, "winBtn"),
+            ("max", self.toggle_maximize, "winBtn"),
+            ("close", self.close, "closeBtn"),
         ):
-            b = QPushButton(txt)
-            b.setObjectName(name)
-            b.setFixedSize(34, 34)
-            b.setCursor(Qt.PointingHandCursor)
+            b = self._make_win_glyph_btn(kind, name, 32, 26)
             b.clicked.connect(slot)
             if slot == self.toggle_maximize:
                 b.setToolTip("最大化")
@@ -23061,6 +23083,56 @@ class MainWindow(QMainWindow):
             if not INK_UI["on"]:
                 h.addWidget(b)
         return w
+
+    def _make_win_glyph_btn(self, kind, obj_name, bw=32, bh=26):
+        """自绘圆润矢量标题栏三按钮（最小化 / 圆角最大化 / 关闭，对齐反重力风格）。"""
+        class _WinGlyphBtn(QPushButton):
+            def __init__(self, k):
+                super().__init__("")
+                self._kind = k
+
+            def set_kind(self, k):
+                self._kind = k
+                self.update()
+
+            def paintEvent(self, _ev):
+                p = QPainter(self)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                is_dark = (CUR_SKIN.get("key") == "noir")
+                hov = self.underMouse()
+                is_close = (self._kind == "close")
+                if hov:
+                    bg = (QColor("#E04F5F") if is_close
+                          else (QColor(255, 255, 255, 28) if is_dark else QColor(0, 0, 0, 20)))
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(bg)
+                    p.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 7, 7)
+                fg = (QColor("#FFFFFF") if (hov and is_close)
+                      else (QColor("#EAEFF7" if hov else "#C2CAD6") if is_dark
+                            else QColor("#16130F" if hov else "#3A3630")))
+                pen = QPen(fg, 1.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+                p.setPen(pen)
+                p.setBrush(Qt.NoBrush)
+                cx, cy = self.width() / 2.0, self.height() / 2.0
+                if self._kind == "min":
+                    p.drawLine(QPointF(cx - 5.2, cy + 0.5), QPointF(cx + 5.2, cy + 0.5))
+                elif self._kind == "max":
+                    p.drawRoundedRect(QRectF(cx - 5.0, cy - 4.4, 10.0, 8.8), 2.2, 2.2)
+                elif self._kind == "restore":
+                    p.drawRoundedRect(QRectF(cx - 5.2, cy - 3.0, 8.2, 7.6), 1.8, 1.8)
+                    p.drawLine(QPointF(cx - 2.6, cy - 5.0), QPointF(cx + 3.4, cy - 5.0))
+                    p.drawLine(QPointF(cx + 5.0, cy - 3.4), QPointF(cx + 5.0, cy + 2.2))
+                elif self._kind == "close":
+                    p.drawLine(QPointF(cx - 4.6, cy - 4.6), QPointF(cx + 4.6, cy + 4.6))
+                    p.drawLine(QPointF(cx + 4.6, cy - 4.6), QPointF(cx - 4.6, cy + 4.6))
+                p.end()
+
+        b = _WinGlyphBtn(kind)
+        b.setObjectName(obj_name)
+        b.setFixedSize(bw, bh)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setStyleSheet("QPushButton{background:transparent;border:none;padding:0;}")
+        return b
 
     # ── 在线更新 ────────────────────────────────────
     # 四个状态：idle 灰（已最新 / 还没查）· new 绿（有新版）· busy 下载中 · ready 可重启
@@ -23097,15 +23169,12 @@ class MainWindow(QMainWindow):
         h.addStretch(1)
 
         h.addWidget(self.btn_update)
-        for txt, slot, nm in (
-            ("—", self.showMinimized, "inkWinBtn"),
-            ("□", self.toggle_maximize, "inkWinBtn"),
-            ("✕", self.close, "inkWinClose"),
+        for kind, slot, nm in (
+            ("min", self.showMinimized, "inkWinBtn"),
+            ("max", self.toggle_maximize, "inkWinBtn"),
+            ("close", self.close, "inkWinClose"),
         ):
-            b = QPushButton(txt)
-            b.setObjectName(nm)
-            b.setFixedSize(26, 22)
-            b.setCursor(Qt.PointingHandCursor)
+            b = self._make_win_glyph_btn(kind, nm, 32, 26)
             b.clicked.connect(slot)
             if slot == self.toggle_maximize:
                 b.setToolTip("最大化")
@@ -23118,11 +23187,13 @@ class MainWindow(QMainWindow):
 
     def _sync_max_btns(self):
         is_max = bool(getattr(self, "_is_maximized", False))
-        txt = "❐" if is_max else "□"
         tip = "还原" if is_max else "最大化"
         for b in getattr(self, "_win_max_btns", []):
             if _qt_alive(b):
-                b.setText(txt)
+                if hasattr(b, "set_kind"):
+                    b.set_kind("restore" if is_max else "max")
+                else:
+                    b.setText("❐" if is_max else "□")
                 b.setToolTip(tip)
 
     def toggle_maximize(self):
@@ -23461,6 +23532,16 @@ class MainWindow(QMainWindow):
                 h = int(h)
                 w.setMinimumHeight(h)
                 w.setMaximumHeight(h)
+                oname = w.objectName()
+                if oname and isinstance(w, (QPushButton, QLineEdit, QComboBox)):
+                    cls = ("QPushButton" if isinstance(w, QPushButton)
+                           else ("QLineEdit" if isinstance(w, QLineEdit) else "QComboBox"))
+                    ch = max(18, h - 2)
+                    rule = ("%s#%s{height:%dpx;min-height:%dpx;max-height:%dpx;"
+                            "padding-top:0px;padding-bottom:0px;}" % (cls, oname, ch, ch, ch))
+                    cur_ss = w.styleSheet() or ""
+                    if rule not in cur_ss:
+                        w.setStyleSheet((cur_ss + "\n" + rule) if cur_ss else rule)
 
     def _restart_app(self):
         """换皮要换版式：重启自己（配置已写盘，起来就是新皮肤）"""
@@ -28505,10 +28586,42 @@ class MainWindow(QMainWindow):
         v2.addWidget(h2)
         v2.addSpacing(6)
 
+        # 开机自动启动（HKCU Run 注册表，无需管理员权限）
+        self.sw_startup = ToggleSwitch(self._is_startup_enabled())
+        self.sw_startup.toggled.connect(self._on_startup_toggle)
+        v2.addLayout(self._set_row("开机自动启动", self.sw_startup))
+
         # 启动时自动定位客户端：从「外观设置」挪到这里，和高级项放一起
         self.sw_auto = ToggleSwitch(bool(self.cfg.get("auto_locate", True)))
         self.sw_auto.toggled.connect(self._on_auto_locate_toggle)
         v2.addLayout(self._set_row("启动时自动定位客户端", self.sw_auto))
+
+        # 手动定位客户端：开启后所有依赖客户端位置的功能优先使用此处路径
+        self.sw_manual_client = ToggleSwitch(bool(self.cfg.get("client_path_manual_on", False)))
+        self.sw_manual_client.toggled.connect(self._on_manual_client_toggle)
+        v2.addLayout(self._set_row("手动定位客户端（优先使用）", self.sw_manual_client))
+
+        m_box = QWidget(c2)
+        m_box.setMinimumHeight(34)
+        mh = QHBoxLayout(m_box)
+        mh.setContentsMargins(0, 2, 0, 2)
+        mh.setSpacing(6)
+        cur_mp = str(self.cfg.get("client_path_manual") or "").strip()
+        self.lb_manual_client = QLabel(cur_mp or "未选择（点击右侧选择游戏目录或 userdata）")
+        self.lb_manual_client.setObjectName("hint")
+        self.lb_manual_client.setToolTip(cur_mp or "选择剑网3安装目录、zhcn_hd 或 userdata 目录")
+        self.lb_manual_client.setMaximumWidth(280)
+        mh.addWidget(self.lb_manual_client, 1)
+        btn_pick_mc = QPushButton("选择目录")
+        btn_pick_mc.setObjectName("ghostBtn")
+        btn_pick_mc.setCursor(Qt.PointingHandCursor)
+        btn_pick_mc.setFixedHeight(30)
+        btn_pick_mc.setStyleSheet(
+            "QPushButton#ghostBtn{height:28px;min-height:28px;max-height:28px;padding:0 12px;}")
+        btn_pick_mc.clicked.connect(self._pick_manual_client_dir)
+        mh.addWidget(btn_pick_mc, 0, Qt.AlignVCenter)
+        self.manual_client_row_widget = m_box
+        v2.addLayout(self._set_row("手动客户端路径", m_box))
 
         btn_dir = QPushButton(" 打开目录")
         btn_dir.setObjectName("linkBtn")
@@ -29294,9 +29407,9 @@ class MainWindow(QMainWindow):
             win = HwTaskbarBar(self)
             win.set_items(self._hw_items())
             self.hw_taskbar_win = win
+        win.start()
         if self.hw_last:
             win.set_data(self.hw_last)
-        win.start()
         # 启动恢复时任务栏可能还没完全就绪，第一下 follow 拿不到矩形就 hide 了，
         # 之后定时器虽在跑但按钮已是选中态、看着像"条没出来"。延迟再强制定位两次。
         # defer_follow 带代次，关掉再开时上一轮回调不会插进来抢 show。
@@ -30053,6 +30166,9 @@ class MainWindow(QMainWindow):
         self.rank_sel_srv = SelectBox([('', '全部服务器', None)], width=132)
         self.rank_sel_force = SelectBox([(-1, '全部门派', None)], width=104)
         for w in (self.rank_sel_zone, self.rank_sel_srv, self.rank_sel_force):
+            w.setFixedHeight(30)
+            w.setStyleSheet(
+                "QPushButton#selectBox{padding:0;height:28px;min-height:28px;max-height:28px;}")
             bh.addWidget(w)
             if w is self.rank_sel_zone:
                 w.changed.connect(self._rank_on_zone)
@@ -30389,30 +30505,39 @@ class MainWindow(QMainWindow):
         bar = QFrame(); bar.setObjectName('setCard'); bar.setFixedHeight(44)
         bh = QHBoxLayout(bar); bh.setContentsMargins(12, 0, 12, 0); bh.setSpacing(6)
         cap = QLabel('名剑大会'); cap.setObjectName('setCardTitle'); bh.addWidget(cap)
-        self.jjc_sel_role = SelectBox([], width=170); bh.addWidget(self.jjc_sel_role)
+        self.jjc_sel_role = SelectBox([], width=170)
+        self.jjc_sel_role.setFixedHeight(30)
+        self.jjc_sel_role.setStyleSheet(
+            "QPushButton#selectBox{padding:0;height:28px;min-height:28px;max-height:28px;}")
+        bh.addWidget(self.jjc_sel_role)
         self.jjc_sel_role.changed.connect(lambda _k: self._jjc_reload())
         btn_add = SolidPillButton('添加角色') if INK_UI['on'] else QPushButton('添加角色')
-        btn_add.setObjectName('pzBtn'); btn_add.setFixedHeight(28)
+        btn_add.setObjectName('pzBtn'); btn_add.setFixedHeight(30)
         btn_add.setToolTip('本机存档 / 角色名 / 推栏名添加，不用连接魔盒')
         btn_add.clicked.connect(lambda: self._jjc_add_role())
         bh.addWidget(btn_add)
         self.jjc_sel_mode = SelectBox([(3, '3V3', None), (5, '5V5', None),
                                        (2, '2V2', None)], width=80)
+        self.jjc_sel_mode.setFixedHeight(30)
+        self.jjc_sel_mode.setStyleSheet(
+            "QPushButton#selectBox{padding:0;height:28px;min-height:28px;max-height:28px;}")
         bh.addWidget(self.jjc_sel_mode)
         self.jjc_sel_mode.changed.connect(lambda _k: self._jjc_reload())
         # 战绩 / 排行榜 紧跟 3V3；刷新统一放到最右边。
         self.jjr_view_btns = []
         for _key, _label in (('stat', '我的战绩'), ('rank', '排行榜')):
             _b = QPushButton(_label); _b.setCheckable(True)
-            _b.setObjectName('jjcViewTab'); _b.setFixedHeight(26)
+            _b.setObjectName('jjcViewTab'); _b.setFixedHeight(30)
             _b.setCursor(Qt.PointingHandCursor)
             _b.clicked.connect(lambda _c=False, k=_key: self._jjcrank_switch_view(k))
             bh.addWidget(_b); self.jjr_view_btns.append((_key, _b))
+        if self.jjr_view_btns:
+            self.jjr_view_btns[0][1].setChecked(True)
         bh.addStretch(1)
         self.jjc_lb_state = QLabel(''); self.jjc_lb_state.setObjectName('hint')
         bh.addWidget(self.jjc_lb_state)
         btn = SolidPillButton('刷新') if INK_UI['on'] else QPushButton('刷新')
-        btn.setObjectName('pzBtn'); btn.setFixedHeight(28)
+        btn.setObjectName('pzBtn'); btn.setFixedHeight(30)
         btn.clicked.connect(lambda: self._jjc_refresh_current())
         bh.addWidget(btn)
         v.addWidget(bar)
@@ -31627,16 +31752,24 @@ class MainWindow(QMainWindow):
         self.snap_search = QLineEdit()
         self.snap_search.setPlaceholderText('输入回车键搜索…')
         self.snap_search.setClearButtonEnabled(True)
+        self.snap_search.setFixedWidth(220)
+        self.snap_search.setFixedHeight(28)
+        self.snap_search.setStyleSheet("height:26px;min-height:26px;max-height:26px;")
         self.snap_search.returnPressed.connect(self._snap_apply)
-        bh.addWidget(self.snap_search, 1)
+        bh.addWidget(self.snap_search)
+        bh.addStretch(1)
         self.snap_cols_btn = QPushButton('显示列 ▾')
         self.snap_cols_btn.setObjectName("snapDrop")
+        self.snap_cols_btn.setFixedHeight(28)
+        self.snap_cols_btn.setStyleSheet(
+            "QPushButton#snapDrop{height:26px;min-height:26px;max-height:26px;padding:0 12px;}")
         self.snap_cols_btn.setCursor(Qt.PointingHandCursor)
         self.snap_cols_btn.clicked.connect(self._snap_cols_menu)
         bh.addWidget(self.snap_cols_btn)
         self.snap_btn = QPushButton('刷新')
         self.snap_btn.setObjectName('pzBtn')
         self.snap_btn.setFixedHeight(28)
+        self.snap_btn.setStyleSheet("height:26px;min-height:26px;max-height:26px;padding:0 14px;")
         self.snap_btn.setCursor(Qt.PointingHandCursor)
         self.snap_btn.clicked.connect(self._snap_refresh)
         bh.addWidget(self.snap_btn)
@@ -31671,8 +31804,8 @@ class MainWindow(QMainWindow):
         self.snap_total.setFocusPolicy(Qt.NoFocus)
         self.snap_total.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.snap_total.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.snap_total.verticalHeader().setDefaultSectionSize(30)
-        self.snap_total.setFixedHeight(30)
+        self.snap_total.verticalHeader().setDefaultSectionSize(32)
+        self.snap_total.setFixedHeight(34)
         rv.addWidget(self.snap_total, 0)
         # 横向滚动双向同步：任一表格左右滚，合计条跟着对齐
         self.snap_table.horizontalScrollBar().valueChanged.connect(
@@ -31680,13 +31813,23 @@ class MainWindow(QMainWindow):
         self.snap_total.horizontalScrollBar().valueChanged.connect(
             lambda v: self.snap_table.horizontalScrollBar().setValue(v))
 
-        # ③ 底栏：左下角色筛选 + 状态 + 来源说明
+        # ③ 底栏：左下齿轮选择角色（与秘境统计页完全统一）+ 状态 + 来源说明
         fh = QHBoxLayout(); fh.setSpacing(8)
+        self.snap_gear_btn = QPushButton("⚙")
+        self.snap_gear_btn.setObjectName("miniBtn")
+        self.snap_gear_btn.setToolTip("勾选要显示和统计的角色")
+        self.snap_gear_btn.setCursor(Qt.PointingHandCursor)
+        self.snap_gear_btn.setFixedSize(22, 22)
+        self.snap_gear_btn.setStyleSheet(
+            "QPushButton#miniBtn{min-width:22px;max-width:22px;height:20px;"
+            "min-height:20px;max-height:20px;padding:0;margin:0;font-size:12px;}")
+        self.snap_gear_btn.clicked.connect(lambda: self._snap_role_menu(anchor=self.snap_gear_btn))
+        fh.addWidget(self.snap_gear_btn)
         self.snap_role_btn = QPushButton('总计 ▾')
         self.snap_role_btn.setObjectName("snapDrop")
         self.snap_role_btn.setCursor(Qt.PointingHandCursor)
         self.snap_role_btn.clicked.connect(self._snap_role_menu)
-        fh.addWidget(self.snap_role_btn)
+        self.snap_role_btn.setVisible(False)
         self.snap_state = QLabel('读取中…'); self.snap_state.setObjectName('hint')
         fh.addWidget(self.snap_state, 1)
         tip = QLabel('本机茗伊 role_stat.jx3dat，只读不联网；悬停任意行看该角色全部信息。')
@@ -31792,10 +31935,11 @@ class MainWindow(QMainWindow):
         seg_hover = _sk.get("card_hi") or _sk.get("panel") or "#FCFBF8"
         drop_bg = _sk.get("card") or seg_bg
         if CUR_SKIN.get("key") == "ink":
-            seg_sel = 'qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #1B6E63,stop:1 #2E8B7E)'
+            seg_sel = '#5B554C'
+            seg_sel_fg = '#F7F4ED'
         else:
             seg_sel = 'qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0A84FF,stop:1 #6E5BFF)'
-        seg_sel_fg = '#FFFFFF'
+            seg_sel_fg = '#FFFFFF'
         # 表格整块用 QFrame#setCard，框的底色/圆角/半透明全部继承全局 QSS 的
         # setCard 定义（build_qss 会按门派皮肤算好 alpha，跟名剑大会等界面同源）。
         # 这里不要再写死 setCard 实色——会盖掉全局的半透明规则，做成不透明。
@@ -32039,6 +32183,20 @@ class MainWindow(QMainWindow):
         self.pet_sel_src.setProperty("lockH", 30)
         self.pet_sel_src.changed.connect(lambda _k: self._pet_refresh())
         tb.addWidget(self.pet_sel_src)
+
+        # 宠物秘鉴实时识别：框选游戏内「已获得」宠物列表，边滚边识别并写入拥有记录
+        self.btn_pet_ocr = QPushButton("秘鉴识别")
+        self.btn_pet_ocr.setObjectName("pdBtn")
+        self.btn_pet_ocr.setCursor(Qt.PointingHandCursor)
+        self.btn_pet_ocr.setFixedSize(96, 30)
+        self.btn_pet_ocr.setProperty("lockH", 30)
+        self.btn_pet_ocr.setStyleSheet(
+            "QPushButton#pdBtn{height:28px;min-height:28px;max-height:28px;padding-top:0px;padding-bottom:0px;}")
+        self.btn_pet_ocr.setToolTip(
+            "框选游戏内宠物秘鉴的「已获得」列表区域，边滚动边实时识别；\n"
+            "识别到的宠物自动写入当前角色的「已拥有」记录")
+        self.btn_pet_ocr.clicked.connect(self._pet_ocr_start)
+        tb.addWidget(self.btn_pet_ocr)
 
         tb.addStretch(1)
         self.ed_pet_search = QLineEdit()
@@ -32305,6 +32463,659 @@ class MainWindow(QMainWindow):
             self._sync_schedule_push()
         self._pet_refresh()
 
+    # ── 宠物秘鉴实时识别（框选游戏界面 → 边滚边识别 → 写入已拥有）──────────
+    def _pet_ocr_restore_window(self):
+        try:
+            if getattr(self, "_pet_ocr_was_max", False):
+                self.showMaximized()
+            else:
+                self.show()
+            self.raise_()
+            self.activateWindow()
+        except Exception:
+            pass
+
+    def _pet_ocr_close_selector(self):
+        sel = getattr(self, "_pet_ocr_selector", None)
+        self._pet_ocr_selector = None
+        if sel is not None:
+            try:
+                sel.hide()
+                sel.close()
+                sel.deleteLater()
+            except Exception:
+                pass
+
+    def _pet_ocr_cleanup_ui(self):
+        tm = getattr(self, "_pet_ocr_timer", None)
+        self._pet_ocr_timer = None
+        if tm is not None:
+            try:
+                tm.stop()
+                tm.deleteLater()
+            except Exception:
+                pass
+        hud = getattr(self, "_pet_ocr_hud", None)
+        self._pet_ocr_hud = None
+        if hud is not None:
+            try:
+                hud.force_close()
+                hud.deleteLater()
+            except Exception:
+                pass
+        self._pet_ocr_close_selector()
+
+    def _pet_ocr_abort(self):
+        """停掉识别线程与浮窗/遮罩（关窗退出或异常时调用，不改窗口可见性）。"""
+        self._pet_ocr_cleanup_ui()
+        w = getattr(self, "_pet_ocr_worker", None)
+        if w is not None:
+            try:
+                w.stop()
+                if w.isRunning():
+                    w.wait(3000)
+            except Exception:
+                pass
+            self._pet_ocr_worker = None
+        self._pet_ocr_busy = False
+        self._pet_ocr_finishing = False
+        self._pet_ocr_running = False
+        self._pet_ocr_has_region = False
+        self._pet_ocr_resume_after_select = False
+
+    def _pet_ocr_pack_dir(self):
+        return Path(os.environ.get("APPDATA") or os.path.expanduser("~")) / "JX3KeyMover" / "pet_ocr_pack"
+
+    def _pet_ocr_inject_pack(self):
+        pack_dir = self._pet_ocr_pack_dir()
+        if not pack_dir.is_dir():
+            return
+        sp = str(pack_dir)
+        if sp not in sys.path:
+            sys.path.insert(0, sp)
+        if hasattr(os, "add_dll_directory"):
+            for sub in (pack_dir / "onnxruntime" / "capi", pack_dir / "numpy.libs"):
+                if sub.is_dir():
+                    try:
+                        os.add_dll_directory(str(sub))
+                    except Exception:
+                        pass
+
+    def _pet_ocr_ensure_pack(self):
+        """确保宠物 OCR 扩展包（numpy + onnxruntime + 模型）就绪；缺失时按需从 GitHub 下载。"""
+        self._pet_ocr_inject_pack()
+        try:
+            import numpy  # noqa: F401
+            import onnxruntime  # noqa: F401
+            import pet_ocr
+            pet_ocr.find_model()
+            return pet_ocr
+        except Exception:
+            pass
+
+        ans = QMessageBox.question(
+            self, "下载宠物识别扩展包",
+            "首次使用「秘鉴识别」需要下载离线 OCR 扩展包（约 37 MB，含模型与运行库）。\n"
+            "仅需下载一次，后续软件升级无需重复下载。是否立即下载？")
+        if ans != QMessageBox.Yes:
+            return None
+
+        urls = [
+            "https://gh-proxy.com/https://github.com/xiaoyu070427/lucky-jx3/releases/download/assets-pet-ocr/pet-ocr-pack-win64.zip",
+            "https://github.com/xiaoyu070427/lucky-jx3/releases/download/assets-pet-ocr/pet-ocr-pack-win64.zip",
+        ]
+        pack_dir = self._pet_ocr_pack_dir()
+        pack_dir.mkdir(parents=True, exist_ok=True)
+        tmp_zip = pack_dir / "pet-ocr-pack-win64.zip.tmp"
+
+        from PySide6.QtWidgets import QProgressDialog
+        prog = QProgressDialog("正在下载宠物识别扩展包…", "取消", 0, 100, self)
+        prog.setWindowTitle("下载宠物识别扩展包")
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+
+        state = {"done": False, "ok": False, "err": "", "pct": 0, "msg": "正在连接下载源…"}
+
+        def _worker():
+            last_err = ""
+            for u in urls:
+                if prog.wasCanceled():
+                    state["err"] = "已取消下载"
+                    state["done"] = True
+                    return
+                try:
+                    req = urllib.request.Request(u, headers={"User-Agent": "lucky-jx3/%s" % APP_VER})
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        total = int(resp.headers.get("Content-Length") or 0)
+                        got = 0
+                        with open(tmp_zip, "wb") as fp:
+                            while True:
+                                if prog.wasCanceled():
+                                    state["err"] = "已取消下载"
+                                    state["done"] = True
+                                    return
+                                chunk = resp.read(131072)
+                                if not chunk:
+                                    break
+                                fp.write(chunk)
+                                got += len(chunk)
+                                if total > 0:
+                                    state["pct"] = min(95, int(got * 95 / total))
+                                    state["msg"] = "正在下载扩展包… %.1f / %.1f MB" % (
+                                        got / 1048576.0, total / 1048576.0)
+                                else:
+                                    state["msg"] = "正在下载扩展包… %.1f MB" % (got / 1048576.0)
+                    state["pct"] = 96
+                    state["msg"] = "正在解压扩展包…"
+                    with zipfile.ZipFile(tmp_zip, "r") as zf:
+                        zf.extractall(pack_dir)
+                    try:
+                        tmp_zip.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    state["pct"] = 100
+                    state["ok"] = True
+                    state["done"] = True
+                    return
+                except Exception as e:
+                    last_err = str(e)
+            state["err"] = last_err or "下载失败"
+            state["done"] = True
+
+        th = threading.Thread(target=_worker, daemon=True)
+        th.start()
+        while not state["done"]:
+            prog.setLabelText(state["msg"])
+            prog.setValue(state["pct"])
+            QApplication.processEvents()
+            time.sleep(0.05)
+        prog.close()
+
+        if not state["ok"]:
+            try:
+                tmp_zip.unlink(missing_ok=True)
+            except Exception:
+                pass
+            if state["err"] != "已取消下载":
+                QMessageBox.warning(
+                    self, "下载失败",
+                    "宠物识别扩展包下载失败：%s\n请检查网络后重试。" % state["err"])
+            return None
+
+        self._pet_ocr_inject_pack()
+        try:
+            import importlib
+            import pet_ocr
+            importlib.reload(pet_ocr)
+            pet_ocr.find_model()
+            return pet_ocr
+        except Exception as e:
+            QMessageBox.warning(self, "宠物识别不可用", "扩展包解压后加载失败：%s" % e)
+            return None
+
+    def _pet_ocr_start(self):
+        if not pet_tool or not hasattr(self, "pet_model"):
+            return
+        if getattr(self, "_pet_ocr_busy", False):
+            return
+        rk = self._pet_role_key()
+        if not rk or rk == "__none__":
+            QMessageBox.information(self, "宠物识别", "请先在宠物页顶部选择要写入拥有记录的角色。")
+            return
+        pet_ocr = self._pet_ocr_ensure_pack()
+        if pet_ocr is None:
+            return
+        self._pet_ocr_mod = pet_ocr
+        # 先出操作提示框；点「知道了」才进入识别浮窗
+        box = QMessageBox(self)
+        box.setWindowTitle("宠物秘鉴识别")
+        box.setIcon(QMessageBox.Information)
+        box.setText("请在游戏内打开宠物秘鉴，选择已获得，点击框选按钮框选宠物秘鉴的中间部分，"
+                    "注意不要框选喜爱宠物。")
+        btn_know = box.addButton("知道了", QMessageBox.AcceptRole)
+        box.setDefaultButton(btn_know)
+        box.exec()
+        try:
+            go = box.clickedButton() is btn_know
+        except Exception:
+            go = False
+        if not go:
+            return
+        self._pet_ocr_busy = True
+        self._pet_ocr_finishing = False
+        self._pet_ocr_running = False
+        self._pet_ocr_has_region = False
+        self._pet_ocr_resume_after_select = False
+        self._pet_ocr_selector = None
+        self._pet_ocr_hud = None
+        self._pet_ocr_was_max = self.isMaximized()
+        self._pet_ocr_role = rk
+        self._pet_ocr_rect = pet_ocr.SharedRect()
+        self._pet_ocr_bbox = None
+        # 主窗口让开，露出游戏；等它消失后再弹识别浮窗
+        try:
+            self.hide()
+        except Exception:
+            pass
+        QTimer.singleShot(220, self._pet_ocr_open_hud)
+
+    def _pet_ocr_open_hud(self):
+        mod = getattr(self, "_pet_ocr_mod", None)
+        if not getattr(self, "_pet_ocr_busy", False) or mod is None:
+            return
+        try:
+            hud = mod.PetOcrHud(
+                on_finish=self._pet_ocr_finish,
+                on_select=self._pet_ocr_request_select,
+                on_toggle_start=self._pet_ocr_toggle_start,
+            )
+            self._pet_ocr_hud = hud
+            hud.rect_hook = self._pet_ocr_rect.set
+            self._pet_ocr_place_hud_initial(hud)
+            hud.show()
+            hud._report_rect()
+        except Exception as e:                      # noqa: BLE001
+            self._pet_ocr_fail("无法创建识别浮窗：%s" % e)
+
+    def _pet_ocr_place_hud_initial(self, hud):
+        """刚进入识别界面（尚未框选）：先放到主屏右上角，用户可拖动。"""
+        scr = QApplication.primaryScreen()
+        vg = scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+        x = max(vg.left() + 8, vg.right() - hud.width() - 40)
+        y = max(vg.top() + 8, vg.top() + 70)
+        hud.move(int(x), int(y))
+
+    def _pet_ocr_fail(self, msg):
+        try:
+            self._pet_ocr_abort()
+        except Exception:
+            pass
+        self._pet_ocr_busy = False
+        self._pet_ocr_finishing = False
+        self._pet_ocr_restore_window()
+        try:
+            QMessageBox.warning(self, "宠物识别", str(msg))
+        except Exception:
+            pass
+
+    def _pet_ocr_request_select(self):
+        """浮窗「框选」：隐藏浮窗 → 打开全屏框选遮罩；正在识别时先暂停，框完自动继续。"""
+        mod = getattr(self, "_pet_ocr_mod", None)
+        if mod is None or not getattr(self, "_pet_ocr_busy", False):
+            return
+        if getattr(self, "_pet_ocr_finishing", False):
+            return
+        if getattr(self, "_pet_ocr_selector", None) is not None:
+            return
+        w = getattr(self, "_pet_ocr_worker", None)
+        self._pet_ocr_resume_after_select = False
+        if w is not None and w.isRunning() and not w.is_paused():
+            try:
+                w.pause()
+                self._pet_ocr_resume_after_select = True
+                self._pet_ocr_set_running(False)
+            except Exception:
+                pass
+        hud = getattr(self, "_pet_ocr_hud", None)
+        if hud is not None:
+            try:
+                hud.hide()
+            except Exception:
+                pass
+        try:
+            sel = mod.RegionSelector(self._pet_ocr_on_region, self._pet_ocr_select_cancelled)
+            self._pet_ocr_selector = sel
+            sel.start()
+        except Exception as e:                      # noqa: BLE001
+            self._pet_ocr_fail("无法显示框选遮罩：%s" % e)
+
+    def _pet_ocr_select_cancelled(self):
+        """框选时右键/Esc：回到浮窗（不结束整个识别流程）。"""
+        self._pet_ocr_close_selector()
+        if not getattr(self, "_pet_ocr_busy", False):
+            self._pet_ocr_resume_after_select = False
+            return
+        QTimer.singleShot(90, self._pet_ocr_reselect_done)
+
+    def _pet_ocr_on_region(self, bbox):
+        mod = getattr(self, "_pet_ocr_mod", None)
+        if mod is None or not getattr(self, "_pet_ocr_busy", False):
+            return
+        self._pet_ocr_close_selector()
+        self._pet_ocr_bbox = tuple(int(v) for v in bbox)
+        self._pet_ocr_has_region = True
+        w = getattr(self, "_pet_ocr_worker", None)
+        if w is not None:
+            try:
+                w.set_bbox(self._pet_ocr_bbox)
+            except Exception:
+                pass
+        hud = getattr(self, "_pet_ocr_hud", None)
+        if hud is not None:
+            try:
+                hud.set_region(True)
+                if w is None:
+                    bw = self._pet_ocr_bbox[2] - self._pet_ocr_bbox[0]
+                    bh = self._pet_ocr_bbox[3] - self._pet_ocr_bbox[1]
+                    hud.set_status("已框选区域 %d×%d px\n在游戏内筛选「已获得」，点击「开始」后滚动列表"
+                                   % (bw, bh))
+                self._pet_ocr_place_hud(hud)
+            except Exception:
+                pass
+        # 遮罩消失留一点时间，避免重新开始时第一帧抓到压暗遮罩
+        QTimer.singleShot(100, self._pet_ocr_reselect_done)
+
+    def _pet_ocr_reselect_done(self):
+        if not getattr(self, "_pet_ocr_busy", False) or getattr(self, "_pet_ocr_finishing", False):
+            return
+        hud = getattr(self, "_pet_ocr_hud", None)
+        if hud is not None:
+            try:
+                hud.show()
+                hud._report_rect()
+            except Exception:
+                pass
+        if getattr(self, "_pet_ocr_resume_after_select", False):
+            self._pet_ocr_resume_after_select = False
+            w = getattr(self, "_pet_ocr_worker", None)
+            if w is not None and w.isRunning():
+                try:
+                    w.resume()
+                except Exception:
+                    pass
+                self._pet_ocr_set_running(True)
+
+    def _pet_ocr_set_running(self, on):
+        self._pet_ocr_running = bool(on)
+        hud = getattr(self, "_pet_ocr_hud", None)
+        if hud is not None:
+            try:
+                hud.set_running(on)
+            except Exception:
+                pass
+
+    def _pet_ocr_start_timer(self):
+        tm = getattr(self, "_pet_ocr_timer", None)
+        if tm is not None:
+            try:
+                tm.start()
+            except Exception:
+                pass
+            return
+        tm = QTimer()
+        tm.setInterval(160)
+        tm.timeout.connect(self._pet_ocr_tick)
+        tm.start()
+        self._pet_ocr_timer = tm
+
+    def _pet_ocr_place_hud(self, hud):
+        """把浮窗放到框选区域外侧（优先右边/左边/上边），不挡住宠物卡片。"""
+        l, t, r, b = self._pet_ocr_bbox
+        scr = QApplication.primaryScreen()
+        dpr = float(scr.devicePixelRatio() or 1.0) if scr is not None else 1.0
+        vg = scr.geometry() if scr is not None else QRect(0, 0, 1920, 1080)
+        # 抓屏 bbox 是物理像素；Qt 窗口坐标是逻辑像素（除以屏幕缩放）
+        L, T, R, B = l / dpr, t / dpr, r / dpr, b / dpr
+        W, H = hud.width(), hud.height()
+        gap = 14
+        cands = []
+        if R + gap + W <= vg.right() + 1:
+            cands.append((R + gap, T))
+        if L - gap - W >= vg.left():
+            cands.append((L - gap - W, T))
+        if T - gap - H >= vg.top():
+            cands.append((L, T - gap - H))
+        if B + gap + H <= vg.bottom() + 1:
+            cands.append((L, B + gap))
+        if not cands:
+            cands.append((vg.right() - W - 24, vg.top() + 60))
+        x, y = cands[0]
+        x = max(vg.left() + 8, min(int(round(x)), vg.right() - W - 8))
+        y = max(vg.top() + 8, min(int(round(y)), vg.bottom() - H - 8))
+        hud.move(x, y)
+
+    def _pet_ocr_toggle_start(self):
+        """浮窗「开始/暂停」：未启动则创建识别线程；运行中则暂停/继续。"""
+        mod = getattr(self, "_pet_ocr_mod", None)
+        if (mod is None or not getattr(self, "_pet_ocr_busy", False)
+                or getattr(self, "_pet_ocr_finishing", False)):
+            return
+        hud = getattr(self, "_pet_ocr_hud", None)
+        if hud is None:
+            return
+        w = getattr(self, "_pet_ocr_worker", None)
+        if w is not None and w.isRunning():
+            try:
+                if w.is_paused():
+                    w.resume()
+                    self._pet_ocr_set_running(True)
+                else:
+                    w.pause()
+                    self._pet_ocr_set_running(False)
+            except Exception:
+                pass
+            return
+        if w is not None:
+            return                                   # 线程已退出、槽位待回收
+        if not getattr(self, "_pet_ocr_has_region", False) or not self._pet_ocr_bbox:
+            hud.set_status("请先点击「框选」选择游戏内宠物秘鉴的识别区域")
+            return
+        try:
+            debug_dir = str(pet_tool.pet_owned_path().parent)
+            w = mod.PetOcrWorker(
+                self._pet_ocr_bbox,
+                exclude_fn=self._pet_ocr_rect.get,
+                debug_dir=debug_dir,
+                interval=0.12,
+            )
+            self._pet_ocr_worker = w
+            # 先接「异常退出」处理，再接线程回收（两者都在主线程排队执行，顺序按连接先后）
+            w.finished.connect(functools.partial(self._pet_ocr_worker_done, w))
+            w.finished.connect(functools.partial(_retire_slot, self, "_pet_ocr_worker", w))
+            hud.set_snapshot(None)
+            hud.set_status("正在加载识别模型…")
+            w.start()
+        except Exception as e:                      # noqa: BLE001
+            self._pet_ocr_worker = None
+            hud.set_status("启动识别失败：%s" % e)
+            return
+        self._pet_ocr_set_running(True)
+        self._pet_ocr_start_timer()
+
+    def _pet_ocr_worker_done(self, w):
+        """识别线程非预期退出（模型/依赖加载失败等）：停在浮窗里提示，不直接写结果。"""
+        if getattr(self, "_pet_ocr_finishing", False) or not getattr(self, "_pet_ocr_busy", False):
+            return
+        cur = getattr(self, "_pet_ocr_worker", None)
+        if cur is not None and cur is not w:
+            return
+        err = getattr(w, "error", "") or "识别线程已退出"
+        self._pet_ocr_worker = None
+        tm = getattr(self, "_pet_ocr_timer", None)
+        if tm is not None:
+            try:
+                tm.stop()
+            except Exception:
+                pass
+        self._pet_ocr_set_running(False)
+        hud = getattr(self, "_pet_ocr_hud", None)
+        if hud is not None:
+            try:
+                hud.set_snapshot(None)
+                hud.set_status("识别启动失败：%s\n请检查模型文件后点「开始」重试，或点「完成」退出。" % err)
+            except Exception:
+                pass
+
+    def _pet_ocr_tick(self):
+        hud = getattr(self, "_pet_ocr_hud", None)
+        w = getattr(self, "_pet_ocr_worker", None)
+        if hud is None or w is None:
+            return
+        if not getattr(self, "_pet_ocr_finishing", False):
+            if w.isFinished() and not w.isRunning():
+                return                               # 交给 _pet_ocr_worker_done 提示
+        sc = getattr(w, "scanner", None)
+        if sc is None:
+            return
+        try:
+            snap = sc.snapshot()
+        except Exception:
+            return
+        hud.set_snapshot(snap)
+
+    def _pet_ocr_finish(self):
+        if not getattr(self, "_pet_ocr_busy", False) or getattr(self, "_pet_ocr_finishing", False):
+            return
+        self._pet_ocr_finishing = True
+        hud = getattr(self, "_pet_ocr_hud", None)
+        if hud is not None:
+            try:
+                hud.set_status("正在结束并写入…")
+            except Exception:
+                pass
+        tm = getattr(self, "_pet_ocr_timer", None)
+        if tm is not None:
+            try:
+                tm.stop()
+            except Exception:
+                pass
+        w = getattr(self, "_pet_ocr_worker", None)
+        had_worker = w is not None
+        payload = {"ok": True, "error": "", "owned": [], "stats": {}, "counts": {}, "pets": {}}
+        if w is not None:
+            try:
+                w.stop()
+                if w.isRunning():
+                    w.wait(3000)
+                payload = w.collect()
+            except Exception as e:                  # noqa: BLE001
+                payload = {"ok": False, "error": "结束识别失败：%s" % e}
+        self._pet_ocr_worker = None
+        self._pet_ocr_cleanup_ui()
+        self._pet_ocr_busy = False
+        self._pet_ocr_finishing = False
+        self._pet_ocr_running = False
+        self._pet_ocr_has_region = False
+        self._pet_ocr_resume_after_select = False
+        self._pet_ocr_bbox = None
+        self._pet_ocr_restore_window()
+        if not payload.get("ok"):
+            QMessageBox.warning(self, "宠物识别", payload.get("error") or "识别异常结束")
+            return
+        if not had_worker:
+            return                                  # 没开始识别就点完成：直接退出即可
+        self._pet_ocr_apply(payload)
+
+    def _pet_ocr_apply(self, payload):
+        """把识别到的已获得宠物名字写入当前角色的手动拥有记录，并刷新图鉴。"""
+        names = list(payload.get("owned") or [])
+        stats = payload.get("stats") or {}
+        rk = getattr(self, "_pet_ocr_role", "") or self._pet_role_key()
+        owned_before, _ach, _add, _no = self._pet_ownership()
+        pets = pet_tool.load_data().get("pets") or []
+        by_name = {}
+        for p in pets:
+            nm = str(p.get("name") or "").strip()
+            if nm:
+                by_name.setdefault(nm, []).append(p)
+
+        matched = already = 0
+        unmatched = []
+        new_ids = []
+        new_names = []
+        mp = self._pet_manual_map()
+        ent = mp.get(rk)
+        if ent is None:
+            ent = {"add": set(), "del": set()}
+        add = set(ent.get("add") or ())
+        dl = set(ent.get("del") or ())
+        for nm in names:
+            ps = by_name.get(nm) or []
+            if not ps:
+                unmatched.append(nm)
+                continue
+            matched += 1
+            ids = []
+            for p in ps:
+                try:
+                    ids.append(int(p.get("id")))
+                except Exception:
+                    pass
+            if any(i in owned_before for i in ids):
+                already += 1
+                continue
+            # 同名多条（库里历史重复条目）：优先正常条目（only_have=0）→ 积分高 → id 小
+            ps_sorted = sorted(ps, key=lambda p: (
+                0 if int(p.get("only_have") or 0) == 0 else 1,
+                -(int(p.get("score") or 0)),
+                int(p.get("id") or 0),
+            ))
+            try:
+                pid = int(ps_sorted[0].get("id") or 0)
+            except Exception:
+                pid = 0
+            if not pid:
+                continue
+            add.add(pid)
+            dl.discard(pid)
+            new_ids.append(pid)
+            new_names.append(nm)
+        changed = bool(new_ids)
+        if changed:
+            ent["add"] = add
+            ent["del"] = dl
+            mp[rk] = ent
+            if not getattr(self, "no_save", False):
+                try:
+                    pet_tool.save_manual_all(mp)
+                    self._sync_schedule_push()
+                except Exception:
+                    pass
+        self._pet_refresh()
+
+        # 保存最近一次识别结果，方便排查（不含截图）
+        try:
+            out_dir = pet_tool.pet_owned_path().parent
+            rec = {
+                "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "role_key": rk,
+                "recognized": len(names),
+                "new_marked": len(new_ids),
+                "new_names": new_names,
+                "already_owned": already,
+                "unmatched": unmatched,
+                "stats": stats,
+                "pets": payload.get("pets") or {},
+            }
+            q = getattr(self, "_pet_ocr_mod", None)
+            if q is not None:
+                q.write_json_atomic(out_dir / "pet_ocr_last.json", rec)
+        except Exception:
+            pass
+
+        # 结果提示
+        lines = ["识别到已获得宠物 %d 只。" % len(names)]
+        if names:
+            tail = "本次新标记拥有 %d 只，此前已拥有 %d 只。" % (len(new_ids), already)
+            if unmatched:
+                tail += "（未在宠物库匹配到 %d 条：%s）" % (
+                    len(unmatched), "、".join(unmatched[:8]))
+            lines.append(tail)
+        else:
+            lines.append("没有识别到已获得宠物：请确认游戏内宠物秘鉴已筛选「已获得」、"
+                         "框选区域包含图标和名字，识别期间滚动列表。")
+        if stats:
+            lines.append("处理 %d 帧 · 候选框 %d · 命中卡片 %d 次 · 跳过非已获得 %d 次" % (
+                stats.get("processed", 0), stats.get("cands", 0),
+                stats.get("cards", 0), stats.get("non_owned", 0)))
+        if stats.get("debug_saved"):
+            lines.append("调试画面已保存：%s" % (pet_tool.pet_owned_path().parent / "pet_ocr_debug.jpg"))
+        try:
+            QMessageBox.information(self, "宠物识别结果", "\n".join(lines))
+        except Exception:
+            pass
+
     # ── 记账小本（本地账本 + 每日净变动折线图）──────────────────────────
     def _ledger_pal(self):
         sk = skin_of(CUR_SKIN["key"])
@@ -32551,6 +33362,17 @@ class MainWindow(QMainWindow):
             "min-height:22px;max-height:22px;padding:0;font-size:13px;")
         self.ledger_btn_sys_cfg.clicked.connect(self._ledger_open_sys_manage)
         lhead.addWidget(self.ledger_btn_sys_cfg)
+        self.ledger_auto_comp = bool(self.cfg.get("ledger_auto_comp", True))
+        self.ledger_btn_comp = QPushButton("自动补偿")
+        self.ledger_btn_comp.setObjectName("ledgerSeg")
+        self.ledger_btn_comp.setCheckable(True)
+        self.ledger_btn_comp.setChecked(self.ledger_auto_comp)
+        self.ledger_btn_comp.setToolTip("当相邻两天茗伊实际金币差值与当日明细对不上时，自动补一条「差值补偿」")
+        self.ledger_btn_comp.setCursor(Qt.PointingHandCursor)
+        self.ledger_btn_comp.setFixedHeight(24)
+        self.ledger_btn_comp.setStyleSheet("min-height:24px;max-height:24px;")
+        self.ledger_btn_comp.toggled.connect(self._ledger_toggle_comp)
+        lhead.addWidget(self.ledger_btn_comp)
         lv.addLayout(lhead)
         self.ledger_scroll = QScrollArea()
         self.ledger_scroll.setWidgetResizable(True)
@@ -32567,11 +33389,18 @@ class MainWindow(QMainWindow):
         lv.addWidget(self.ledger_scroll, 1)
         main.addWidget(list_card, 1)
 
-        # 右：记一笔表单（随窗口宽度在 260~340px 之间自适应）
-        entry_card = QFrame()
+        # 记一笔弹窗（点右上角「＋ 记一笔」或单条「✎」弹出，释放底部每日明细全宽）
+        from PySide6.QtWidgets import QDialog
+        entry_dlg = QDialog(self)
+        entry_dlg.setWindowTitle("记一笔")
+        entry_dlg.setFixedWidth(368)
+        self.ledger_entry_dlg = entry_dlg
+        dlg_lay = QVBoxLayout(entry_dlg)
+        dlg_lay.setContentsMargins(10, 10, 10, 10)
+        entry_card = QFrame(entry_dlg)
         entry_card.setObjectName("ledgerCard")
-        entry_card.setFixedWidth(272)
         self.ledger_entry_card = entry_card
+        dlg_lay.addWidget(entry_card)
         ev = QVBoxLayout(entry_card)
         ev.setContentsMargins(16, 14, 16, 14)
         ev.setSpacing(12)
@@ -32604,6 +33433,14 @@ class MainWindow(QMainWindow):
 
         self.ledger_ed_date.mousePressEvent = _date_mp
         r.addWidget(self.ledger_ed_date, 1)
+        ev.addLayout(r)
+
+        r = _row("时间")
+        self.ledger_ed_time = QLineEdit()
+        self.ledger_ed_time.setPlaceholderText("HH:MM（例如 14:30）")
+        _pin_h(self.ledger_ed_time, 32)
+        self.ledger_ed_time.setText(time.strftime("%H:%M"))
+        r.addWidget(self.ledger_ed_time, 1)
         ev.addLayout(r)
 
         r = _row("类型")
@@ -32659,15 +33496,12 @@ class MainWindow(QMainWindow):
         self.ledger_btn_cancel.setCursor(Qt.PointingHandCursor)
         _pin_h(self.ledger_btn_cancel, 34)
         self.ledger_btn_cancel.clicked.connect(lambda: self._ledger_cancel_edit())
-        self.ledger_btn_cancel.setVisible(False)
         srow.addWidget(self.ledger_btn_cancel)
         ev.addLayout(srow)
         self.ledger_hint = QLabel("多笔自动合并成当日汇总。")
         self.ledger_hint.setObjectName("hint")
         self.ledger_hint.setWordWrap(True)
         ev.addWidget(self.ledger_hint)
-        ev.addStretch(1)
-        main.addWidget(entry_card)
         v.addLayout(main, 5)
 
         self.ledger_ready = True
@@ -32809,6 +33643,15 @@ class MainWindow(QMainWindow):
         self._ledger_sys_cache = {}
         self._ledger_refresh_all()
 
+    def _ledger_toggle_comp(self, checked):
+        self.ledger_auto_comp = bool(checked)
+        self.cfg["ledger_auto_comp"] = self.ledger_auto_comp
+        try:
+            self._save_cfg()
+        except Exception:
+            pass
+        self._ledger_refresh_all()
+
     def _ledger_open_calendar(self):
         """点击日期框弹出日历选择日期（类似 Excel 日期选择器）。"""
         from PySide6.QtCore import QDate
@@ -32872,26 +33715,30 @@ class MainWindow(QMainWindow):
         data = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
                 else self.ledger_data) or {"v": 1, "books": {}}
         manual = ledger_book.entries_of(data, key) if key else []
-        if not key or getattr(self, "_ledger_demo", False) or not getattr(self, "ledger_show_sys", False):
-            return manual
-        s_lo, s_hi = self._ledger_sys_date_window(rb)
-        ov, hd = ledger_book.sys_meta_of(data, key)
-        ck = (str(key), s_lo, s_hi, len(ov), len(hd))
-        cache = getattr(self, "_ledger_sys_cache", None)
-        if not isinstance(cache, dict):
-            cache = {}
-            self._ledger_sys_cache = cache
-        if ck not in cache:
+        merged = list(manual)
+        if key and not getattr(self, "_ledger_demo", False) and getattr(self, "ledger_show_sys", False):
+            s_lo, s_hi = self._ledger_sys_date_window(rb)
+            ov, hd = ledger_book.sys_meta_of(data, key)
+            ck = (str(key), s_lo, s_hi, len(ov), len(hd))
+            cache = getattr(self, "_ledger_sys_cache", None)
+            if not isinstance(cache, dict):
+                cache = {}
+                self._ledger_sys_cache = cache
+            if ck not in cache:
+                try:
+                    cache[ck] = ledger_book.load_system_entries(
+                        key, s_lo, s_hi, client_root=self._money_root(),
+                        overrides=ov, hidden=hd)
+                except Exception:
+                    cache[ck] = []
+            merged.extend(cache.get(ck) or [])
+        if key and not getattr(self, "_ledger_demo", False) and getattr(self, "ledger_auto_comp", True):
             try:
-                cache[ck] = ledger_book.load_system_entries(
-                    key, s_lo, s_hi, client_root=self._money_root(),
-                    overrides=ov, hidden=hd)
+                comps = ledger_book.auto_comp_entries(data, key, merged, rb["start"], rb["end"])
+                if comps:
+                    merged.extend(comps)
             except Exception:
-                cache[ck] = []
-        sys_rows = cache.get(ck) or []
-        if not sys_rows:
-            return manual
-        merged = list(manual) + list(sys_rows)
+                pass
         merged.sort(key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0.0)), reverse=True)
         return merged
 
@@ -32972,7 +33819,8 @@ class MainWindow(QMainWindow):
         ):
             b = QPushButton(txt)
             b.setObjectName("ghostBtn")
-            b.setFixedHeight(26)
+            b.setFixedHeight(28)
+            b.setStyleSheet("QPushButton#ghostBtn{height:26px;min-height:26px;max-height:26px;padding:0 10px;}")
             b.clicked.connect(fn)
             sel_bar.addWidget(b)
         sel_bar.addStretch(1)
@@ -33360,6 +34208,7 @@ class MainWindow(QMainWindow):
             it = lay.takeAt(0)
             w = it.widget()
             if w is not None:
+                w.hide()
                 w.setParent(None)
                 w.deleteLater()
         rb = self._ledger_range_bounds()
@@ -33423,6 +34272,20 @@ class MainWindow(QMainWindow):
             wk = "周" + "一二三四五六日"[dt.tm_wday]
         except Exception:
             d_txt, wk = str(date)[5:], ""
+        collapsed_set = getattr(self, "_ledger_collapsed_days", None)
+        if not isinstance(collapsed_set, set):
+            collapsed_set = set()
+            self._ledger_collapsed_days = collapsed_set
+        is_col = str(date) in collapsed_set
+        btn_fold = QPushButton("▸" if is_col else "▾")
+        btn_fold.setObjectName("miniBtn")
+        btn_fold.setCursor(Qt.PointingHandCursor)
+        btn_fold.setFixedSize(20, 20)
+        btn_fold.setStyleSheet(
+            "min-width:20px;max-width:20px;height:18px;"
+            "min-height:18px;max-height:18px;padding:0;font-size:11px;")
+        btn_fold.setToolTip("展开当天明细" if is_col else "折叠当天明细")
+        head.addWidget(btn_fold)
         lb_d = QLabel(d_txt)
         lb_d.setObjectName("ledgerDay")
         head.addWidget(lb_d)
@@ -33441,39 +34304,66 @@ class MainWindow(QMainWindow):
         def _sgn(v):
             return ("+" if v > 0 else ("\u2212" if v < 0 else "")) + _g(v)
 
-        sum_html = (
-            '收 <b style="color:%s">+%s 金</b>&nbsp;&nbsp;'
-            '支 <b style="color:%s">%s 金</b>&nbsp;&nbsp;'
-            '净 <b style="color:%s">%s 金</b>'
-            % (pal["ok"], _g(inc),
-               pal["err"], (("\u2212" + _g(exp)) if exp else "0"),
-               net_col, _sgn(net)))
-        lb_sum = QLabel(sum_html)
-        lb_sum.setObjectName("ledgerSum")
-        lb_sum.setTextFormat(Qt.RichText)
-        head.addWidget(lb_sum)
+        for lbl_html, w_col in (
+            ('收 <b style="color:%s">+%s 金</b>' % (pal["ok"], _g(inc)), 98),
+            ('支 <b style="color:%s">%s 金</b>' % (pal["err"], (("\u2212" + _g(exp)) if exp else "0")), 86),
+            ('净 <b style="color:%s">%s 金</b>' % (net_col, _sgn(net)), 98),
+        ):
+            lb_s = QLabel(lbl_html)
+            lb_s.setObjectName("ledgerSum")
+            lb_s.setTextFormat(Qt.RichText)
+            lb_s.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            lb_s.setFixedWidth(w_col)
+            head.addWidget(lb_s)
         if balance is not None:
             lb_b = QLabel("余 " + ledger_balance_text(balance))
             lb_b.setObjectName("ledgerBal")
             head.addWidget(lb_b)
         dv.addLayout(head)
+        rows_host = QWidget(box)
+        rv = QVBoxLayout(rows_host)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(2)
         for e in shown_day:
-            dv.addWidget(self._ledger_entry_row(e, pal))
+            rv.addWidget(self._ledger_entry_row(e, pal))
+        rows_host.setVisible(not is_col)
+        dv.addWidget(rows_host)
+
+        def _toggle_day(_=False, d=str(date), b=btn_fold, h=rows_host):
+            cs = getattr(self, "_ledger_collapsed_days", None)
+            if not isinstance(cs, set):
+                cs = set()
+                self._ledger_collapsed_days = cs
+            if d in cs:
+                cs.discard(d)
+                h.setVisible(True)
+                b.setText("▾")
+                b.setToolTip("折叠当天明细")
+            else:
+                cs.add(d)
+                h.setVisible(False)
+                b.setText("▸")
+                b.setToolTip("展开当天明细")
+
+        btn_fold.clicked.connect(_toggle_day)
         return box
 
     def _ledger_entry_row(self, e, pal):
+        is_comp = bool(e.get("comp"))
         is_sys = bool(e.get("system"))
         is_in = str(e.get("kind")) != "out"
         col = pal["ok"] if is_in else pal["err"]
         sys_col = "#6CA6DF" if CUR_SKIN.get("key") == "noir" else "#3B6EA5"
-        tag_col = sys_col if is_sys else col
+        comp_col = pal["gold"]
+        tag_col = comp_col if is_comp else (sys_col if is_sys else col)
         row = QFrame()
         row.setObjectName("ledgerRow")
         row.setFixedHeight(32)
         rh = QHBoxLayout(row)
         rh.setContentsMargins(6, 0, 4, 0)
         rh.setSpacing(8)
-        tag = QLabel("系统收" if is_sys else ("手动收" if is_in else "手动支"))
+        tag_txt = "自动补" if is_comp else ("系统收" if is_sys else ("手动收" if is_in else "手动支"))
+        tag = QLabel(tag_txt)
         tag.setFixedSize(48, 20)
         tag.setAlignment(Qt.AlignCenter)
         qc = QColor(tag_col)
@@ -33494,7 +34384,7 @@ class MainWindow(QMainWindow):
         amt.setStyleSheet("color:%s;" % col)
         amt.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         rh.addWidget(amt)
-        if not is_sys:
+        if not is_comp:
             eid = str(e.get("id") or "")
             b_edit = QPushButton("✎")
             b_del = QPushButton("✕")
@@ -33504,12 +34394,18 @@ class MainWindow(QMainWindow):
                 b.setFixedSize(22, 22)
                 b.setStyleSheet("min-width:22px;max-width:22px;min-height:22px;max-height:22px;")
                 rh.addWidget(b)
-            b_edit.setToolTip("编辑这一笔")
-            b_del.setToolTip("删除这一笔")
-            b_edit.clicked.connect(lambda _=False, i=eid: self._ledger_edit_entry(i))
-            b_del.clicked.connect(lambda _=False, i=eid: self._ledger_delete_entry(i))
+            if is_sys:
+                b_edit.setToolTip("编辑系统记录备注")
+                b_del.setToolTip("隐藏/删除这条系统记录（不改游戏文件，可在齿轮设置恢复）")
+                b_edit.clicked.connect(lambda _=False, row_e=dict(e): self._ledger_edit_sys_entry(row_e))
+                b_del.clicked.connect(lambda _=False, i=eid: self._ledger_delete_sys_entry(i))
+            else:
+                b_edit.setToolTip("编辑这一笔")
+                b_del.setToolTip("删除这一笔")
+                b_edit.clicked.connect(lambda _=False, i=eid: self._ledger_edit_entry(i))
+                b_del.clicked.connect(lambda _=False, i=eid: self._ledger_delete_entry(i))
         else:
-            auto_lb = QLabel("自动")
+            auto_lb = QLabel("补偿")
             auto_lb.setFixedSize(52, 20)
             auto_lb.setAlignment(Qt.AlignCenter)
             auto_lb.setStyleSheet("color:%s;font-size:11px;" % pal["sub"])
@@ -33534,29 +34430,52 @@ class MainWindow(QMainWindow):
             if ed is not None:
                 ed.setText("")
 
+    def _ledger_set_form_locked(self, locked):
+        """系统记录编辑时锁定日期/时间/类型/金额，仅允许修改备注。"""
+        en = not bool(locked)
+        for nm in ("ledger_ed_date", "ledger_ed_time", "ledger_btn_in", "ledger_btn_out",
+                   "ledger_ed_gold", "ledger_ed_silver", "ledger_ed_copper"):
+            w = getattr(self, nm, None)
+            if w is not None:
+                w.setEnabled(en)
+
     def _ledger_new_entry(self):
-        if getattr(self, "ledger_edit_id", ""):
-            self._ledger_cancel_edit(silent=True)
+        self.ledger_edit_id = ""
+        self.ledger_edit_sys_id = ""
+        self._ledger_set_form_locked(False)
+        if getattr(self, "ledger_entry_title", None) is not None:
+            self.ledger_entry_title.setText("记一笔")
+        if getattr(self, "ledger_btn_save", None) is not None:
+            self.ledger_btn_save.setText("保存这一笔")
         if getattr(self, "ledger_ed_date", None) is not None:
             self.ledger_ed_date.setText(time.strftime("%Y-%m-%d"))
+        if getattr(self, "ledger_ed_time", None) is not None:
+            self.ledger_ed_time.setText(time.strftime("%H:%M"))
         if getattr(self, "ledger_btn_in", None) is not None:
             self.ledger_btn_in.setChecked(True)
         self._ledger_clear_form(keep_date=True)
         if getattr(self, "ledger_ed_gold", None) is not None:
             self.ledger_ed_gold.setFocus()
-        self._ledger_set_state("在右侧填好金额和备注，点「保存这一笔」")
+        dlg = getattr(self, "ledger_entry_dlg", None)
+        if dlg is not None:
+            dlg.setWindowTitle("记一笔")
+            dlg.exec()
 
     def _ledger_cancel_edit(self, silent=False):
         self.ledger_edit_id = ""
-        if getattr(self, "ledger_btn_cancel", None) is not None:
-            self.ledger_btn_cancel.setVisible(False)
+        self.ledger_edit_sys_id = ""
+        self._ledger_set_form_locked(False)
+        if getattr(self, "ledger_entry_title", None) is not None:
             self.ledger_entry_title.setText("记一笔")
             self.ledger_btn_save.setText("保存这一笔")
         if getattr(self, "ledger_ed_date", None) is not None:
             self._ledger_clear_form(keep_date=False)
             self.ledger_btn_in.setChecked(True)
+        dlg = getattr(self, "ledger_entry_dlg", None)
+        if dlg is not None and dlg.isVisible():
+            dlg.reject()
         if not silent:
-            self._ledger_set_state("已取消编辑")
+            self._ledger_set_state("已取消")
 
     def _ledger_save_entry(self):
         if ledger_book is None or not getattr(self, "ledger_ready", False):
@@ -33565,10 +34484,50 @@ class MainWindow(QMainWindow):
         if not key:
             self._ledger_set_state("请先选择角色（未读取到本地角色）")
             return
+        edit_sys_id = getattr(self, "ledger_edit_sys_id", "")
+        if edit_sys_id:
+            note = str(self.ledger_ed_note.text() or "").strip()
+            role = self._ledger_role_meta(key) or {}
+            demo = bool(getattr(self, "_ledger_demo", False))
+            data = self._ledger_demo_data if demo else self.ledger_data
+            if not isinstance(data, dict):
+                data = {"v": 1, "books": {}}
+                if demo:
+                    self._ledger_demo_data = data
+                else:
+                    self.ledger_data = data
+            ledger_book.set_sys_note(
+                data, key, edit_sys_id, note,
+                name=role.get("name", ""), server=role.get("server", ""))
+            self.ledger_edit_sys_id = ""
+            self._ledger_set_form_locked(False)
+            if not demo and not getattr(self, "no_save", False):
+                ledger_book.save_book(data)
+                try:
+                    self._sync_schedule_push()
+                except Exception:
+                    pass
+            dlg = getattr(self, "ledger_entry_dlg", None)
+            if dlg is not None and dlg.isVisible():
+                dlg.accept()
+            self._ledger_sys_cache = {}
+            self._ledger_refresh_all()
+            self._ledger_set_state("已更新系统记录备注")
+            return
         date = str(self.ledger_ed_date.text() or "").strip()
-        if ledger_book.parse_date(date) is None:
+        pd = ledger_book.parse_date(date)
+        if pd is None:
             self._ledger_set_state("日期格式不对，请填 YYYY-MM-DD")
             return
+        tm_s = str(getattr(self, "ledger_ed_time", None).text() or "").strip() if getattr(self, "ledger_ed_time", None) is not None else ""
+        hh_m, mm_m = time.localtime().tm_hour, time.localtime().tm_min
+        if tm_s:
+            parts = tm_s.replace("：", ":").split(":")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                h0, m0 = int(parts[0]), int(parts[1])
+                if 0 <= h0 <= 23 and 0 <= m0 <= 59:
+                    hh_m, mm_m = h0, m0
+        ts_val = float(time.mktime((pd[0], pd[1], pd[2], hh_m, mm_m, 0, 0, 0, -1)))
         copper = self._ledger_parse_amount()
         if copper <= 0:
             self._ledger_set_state("请填写金额（金/银/铜至少填一个）")
@@ -33587,14 +34546,14 @@ class MainWindow(QMainWindow):
         edit_id = getattr(self, "ledger_edit_id", "")
         if edit_id:
             ok = ledger_book.update_entry(data, key, edit_id, date=date,
-                                          kind=kind, copper=copper, note=note)
+                                          kind=kind, copper=copper, note=note, ts=ts_val)
             if not ok:
                 self._ledger_set_state("没找到要修改的记录")
                 return
-            self._ledger_cancel_edit(silent=True)
+            self.ledger_edit_id = ""
             msg = "已保存修改"
         else:
-            entry = ledger_book.add_entry(data, key, date, kind, copper, note=note,
+            entry = ledger_book.add_entry(data, key, date, kind, copper, note=note, ts=ts_val,
                                           name=role.get("name", ""),
                                           server=role.get("server", ""))
             if entry is None:
@@ -33603,6 +34562,9 @@ class MainWindow(QMainWindow):
             self._ledger_clear_form(keep_date=True)
             msg = "已记一笔：%s%s" % ("+" if kind == "in" else "\u2212",
                                       ledger_gold_text(copper))
+        dlg = getattr(self, "ledger_entry_dlg", None)
+        if dlg is not None and dlg.isVisible():
+            dlg.accept()
         if not demo and not getattr(self, "no_save", False):
             ledger_book.save_book(data)
             try:
@@ -33617,9 +34579,69 @@ class MainWindow(QMainWindow):
         self._ledger_refresh()
         self._ledger_set_state(msg)
 
+    def _ledger_edit_sys_entry(self, e):
+        """编辑系统记录：锁定日期/时间/类型/金额，只允许修改备注。"""
+        if ledger_book is None or not isinstance(e, dict):
+            return
+        self.ledger_edit_id = ""
+        self.ledger_edit_sys_id = str(e.get("id") or "")
+        self.ledger_ed_date.setText(str(e.get("date") or ""))
+        if getattr(self, "ledger_ed_time", None) is not None:
+            try:
+                ets = float(e.get("ts") or 0)
+                self.ledger_ed_time.setText(
+                    time.strftime("%H:%M", time.localtime(ets)) if ets > 0 else "")
+            except Exception:
+                self.ledger_ed_time.setText("")
+        if str(e.get("kind")) == "out":
+            self.ledger_btn_out.setChecked(True)
+        else:
+            self.ledger_btn_in.setChecked(True)
+        b, g, s, c = ledger_book.split_copper(int(e.get("copper") or 0))
+        total_g = b * 10000 + g
+        self.ledger_ed_gold.setText(str(total_g) if total_g else "")
+        self.ledger_ed_silver.setText(str(s) if s else "")
+        self.ledger_ed_copper.setText(str(c) if c else "")
+        self.ledger_ed_note.setText(str(e.get("note") or ""))
+        self.ledger_entry_title.setText("编辑系统记录备注")
+        self.ledger_btn_save.setText("保存备注")
+        self.ledger_btn_cancel.setVisible(True)
+        self._ledger_set_form_locked(True)
+        self.ledger_ed_note.setFocus()
+        self.ledger_ed_note.selectAll()
+        dlg = getattr(self, "ledger_entry_dlg", None)
+        if dlg is not None:
+            dlg.setWindowTitle("编辑系统记录备注")
+            dlg.exec()
+
+    def _ledger_delete_sys_entry(self, sys_id):
+        """隐藏/删除单条系统记录（不改游戏原文件，可在齿轮设置恢复）。"""
+        if ledger_book is None:
+            return
+        key = getattr(self, "ledger_role_key", "")
+        if not key:
+            return
+        role = self._ledger_role_meta(key) or {}
+        demo = bool(getattr(self, "_ledger_demo", False))
+        data = (self._ledger_demo_data if demo else self.ledger_data) or {"v": 1, "books": {}}
+        ledger_book.hide_sys_entries(
+            data, key, [sys_id],
+            name=role.get("name", ""), server=role.get("server", ""))
+        if not demo and not getattr(self, "no_save", False):
+            ledger_book.save_book(data)
+            try:
+                self._sync_schedule_push()
+            except Exception:
+                pass
+        self._ledger_sys_cache = {}
+        self._ledger_refresh_all()
+        self._ledger_set_state("已隐藏该条系统记录（可在齿轮设置中恢复）")
+
     def _ledger_edit_entry(self, entry_id):
         if ledger_book is None:
             return
+        self.ledger_edit_sys_id = ""
+        self._ledger_set_form_locked(False)
         key = getattr(self, "ledger_role_key", "")
         data = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
                 else self.ledger_data) or {"v": 1, "books": {}}
@@ -33628,6 +34650,13 @@ class MainWindow(QMainWindow):
                 continue
             self.ledger_edit_id = str(entry_id)
             self.ledger_ed_date.setText(str(e.get("date") or ""))
+            if getattr(self, "ledger_ed_time", None) is not None:
+                try:
+                    ets = float(e.get("ts") or 0)
+                    self.ledger_ed_time.setText(
+                        time.strftime("%H:%M", time.localtime(ets)) if ets > 0 else time.strftime("%H:%M"))
+                except Exception:
+                    self.ledger_ed_time.setText(time.strftime("%H:%M"))
             if str(e.get("kind")) == "out":
                 self.ledger_btn_out.setChecked(True)
             else:
@@ -33641,8 +34670,10 @@ class MainWindow(QMainWindow):
             self.ledger_entry_title.setText("编辑记录")
             self.ledger_btn_save.setText("保存修改")
             self.ledger_btn_cancel.setVisible(True)
-            self._ledger_set_state("正在编辑 %s 的记录，改完点「保存修改」"
-                                   % str(e.get("date") or ""))
+            dlg = getattr(self, "ledger_entry_dlg", None)
+            if dlg is not None:
+                dlg.setWindowTitle("编辑记录")
+                dlg.exec()
             return
         self._ledger_set_state("没找到这条记录")
 
@@ -33745,16 +34776,24 @@ class MainWindow(QMainWindow):
         self.dg_search = QLineEdit()
         self.dg_search.setPlaceholderText('输入回车键搜索角色…')
         self.dg_search.setClearButtonEnabled(True)
+        self.dg_search.setFixedWidth(220)
+        self.dg_search.setFixedHeight(28)
+        self.dg_search.setStyleSheet("height:26px;min-height:26px;max-height:26px;")
         self.dg_search.returnPressed.connect(self._dg_apply)
-        bh.addWidget(self.dg_search, 1)
+        bh.addWidget(self.dg_search)
+        bh.addStretch(1)
         self.dg_cols_btn = QPushButton('显示列 ▾')
         self.dg_cols_btn.setObjectName("snapDrop")
+        self.dg_cols_btn.setFixedHeight(28)
+        self.dg_cols_btn.setStyleSheet(
+            "QPushButton#snapDrop{height:26px;min-height:26px;max-height:26px;padding:0 12px;}")
         self.dg_cols_btn.setCursor(Qt.PointingHandCursor)
         self.dg_cols_btn.clicked.connect(self._dg_cols_menu)
         bh.addWidget(self.dg_cols_btn)
         self.dg_btn = QPushButton('刷新')
         self.dg_btn.setObjectName('pzBtn')
         self.dg_btn.setFixedHeight(28)
+        self.dg_btn.setStyleSheet("height:26px;min-height:26px;max-height:26px;padding:0 14px;")
         self.dg_btn.setCursor(Qt.PointingHandCursor)
         self.dg_btn.clicked.connect(self._dg_refresh)
         bh.addWidget(self.dg_btn)
@@ -33776,7 +34815,20 @@ class MainWindow(QMainWindow):
         self.dg_table.verticalHeader().setDefaultSectionSize(30)
         v.addWidget(self.dg_table, 1)
 
+        self._dg_checked = dict(self.cfg.get("dg_checked") or {})
+        self._dg_all_checked = bool(self.cfg.get("dg_all_checked", True))
+
         fh = QHBoxLayout(); fh.setSpacing(8)
+        self.dg_role_btn = QPushButton("⚙")
+        self.dg_role_btn.setObjectName("miniBtn")
+        self.dg_role_btn.setToolTip("勾选要显示的角色")
+        self.dg_role_btn.setCursor(Qt.PointingHandCursor)
+        self.dg_role_btn.setFixedSize(22, 22)
+        self.dg_role_btn.setStyleSheet(
+            "min-width:22px;max-width:22px;height:20px;"
+            "min-height:20px;max-height:20px;padding:0;font-size:12px;")
+        self.dg_role_btn.clicked.connect(self._dg_role_menu)
+        fh.addWidget(self.dg_role_btn)
         lab = QLabel('秘境进度为茗伊快照里的周常/次数格（已完成/总格）；门派已按标准门派名归一。')
         lab.setObjectName('hint')
         fh.addWidget(lab, 1)
@@ -33886,6 +34938,7 @@ class MainWindow(QMainWindow):
             "border:none;border-bottom:1px solid %s;color:%s;"
             "font-size:11px;font-weight:700;padding:5px 4px;}"
             % (fg, fg, line, sel, fg, line, sub))
+        QTimer.singleShot(0, self._dg_fit_columns)
 
     def _dg_refresh(self):
         """重读本机 dungeon_stat.v3.db → 缓存 → 上屏。"""
@@ -34269,43 +35322,87 @@ class MainWindow(QMainWindow):
         if t is None or not vis or getattr(self, "_dg_filling", False):
             return
         natural = getattr(self, "_dg_col_w", {}) or {}
-        # 2026-12-14：非秘境列只留刚好装下内容/表头的宽度，剩余全给副本列。
-        # 上限按列语义给：门派/大区/服务器三个汉字列 ~50px，装分六位数 ~62px，
-        # 快照计时「87天16时」~70px；名字/快照时间可能长，单独放宽。
-        compact_base = {
-            "name": 96, "force": 66, "region": 66, "server": 66,
-            "level": 40, "equip_score": 62, "snap_ago": 70, "snap_time": 112,
-        }
         widths = []
         for k in vis:
             nat = int(natural.get(k, 0) or 0)
             if str(k).startswith("d:"):
-                widths.append(max(56, nat + 8))
+                widths.append(max(68, nat + 14))
             else:
-                widths.append(max(36, min(nat, compact_base.get(k, 88)) + 4))
+                # 不再用 compact_base 硬截断，保证装分、快照时间等完整显示不出省略号
+                widths.append(max(44, nat + 14))
         # 排序列多留一点给箭头
         sk = getattr(self, "_dg_sort_col", "")
         if sk in vis:
-            widths[vis.index(sk)] += 10
-        n_dung = sum(1 for k in vis if str(k).startswith("d:"))
-        if n_dung:
-            # 副本列永远在末尾（_dg_vis 保证），只动尾部这 n_dung 列
-            avail = max(0, t.viewport().width())
-            fixed_total = sum(widths[:-n_dung])
-            room = avail - fixed_total
-            MIN_DUNG = 56
-            if room >= n_dung * MIN_DUNG:
-                # 副本列平分剩余，余数逐列 +1 铺满
-                each, rest = divmod(room, n_dung)
-                for i in range(n_dung):
-                    widths[-n_dung + i] = each + (1 if i < rest else 0)
-            # 余量连最小可读宽度都不够时保持自然宽度，交给 QTableView 横向滚动
+            widths[vis.index(sk)] += 12
+        avail = max(0, t.viewport().width())
+        total = sum(widths)
+        if avail > 0 and total > 0 and total < avail:
+            extra = avail - total
+            # 按自然宽度比例分摊剩余空间，列少或最大化时整体舒展铺满
+            scaled = [int(w + extra * w / float(total)) for w in widths]
+            scaled[-1] += avail - sum(scaled)
+            widths = scaled
         self._dg_filling = True
         try:
             for i, w in enumerate(widths):
                 t.setColumnWidth(i, w)
         finally:
             self._dg_filling = False
+
+    def _dg_row_key(self, r):
+        return str(r.get("guid") or r.get("name") or "")
+
+    def _dg_is_checked(self, r):
+        key = self._dg_row_key(r)
+        return bool(getattr(self, "_dg_checked", {}).get(key, getattr(self, "_dg_all_checked", True)))
+
+    def _dg_set_checks(self, mode):
+        all_rows = getattr(self, "_dg_rows", []) or []
+        if mode == "all":
+            self._dg_all_checked = True
+            self._dg_checked = {}
+        elif mode == "none":
+            self._dg_all_checked = False
+            self._dg_checked = {}
+        else:
+            for r in all_rows:
+                k = self._dg_row_key(r)
+                self._dg_checked[k] = not self._dg_is_checked(r)
+            self._dg_all_checked = False
+        self.cfg["dg_checked"] = dict(self._dg_checked)
+        self.cfg["dg_all_checked"] = self._dg_all_checked
+        self._save_cfg()
+        self._dg_apply()
+
+    def _dg_toggle_role(self, r):
+        k = self._dg_row_key(r)
+        self._dg_checked[k] = not self._dg_is_checked(r)
+        self.cfg["dg_checked"] = dict(self._dg_checked)
+        self._save_cfg()
+        self._dg_apply()
+
+    def _dg_role_menu(self):
+        """秘境统计左下角齿轮：勾选要显示的角色。"""
+        m = KeepOpenMenu(self)
+        m.setStyleSheet(
+            "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
+        round_popup(m)
+        a = m.addAction('全选')
+        a.triggered.connect(lambda _=False: self._dg_set_checks("all"))
+        a = m.addAction('全不选')
+        a.triggered.connect(lambda _=False: self._dg_set_checks("none"))
+        a = m.addAction('反选')
+        a.triggered.connect(lambda _=False: self._dg_set_checks("invert"))
+        m.addSeparator()
+        rows = [r for r in (getattr(self, "_dg_rows", []) or []) if str(r.get("name") or "")]
+        for r in rows:
+            nm = str(r.get("name") or "")
+            where = " · ".join(x for x in (r.get("region"), r.get("server")) if x)
+            a = m.addAction((nm + "　" + where) if where else nm)
+            a.setCheckable(True)
+            a.setChecked(self._dg_is_checked(r))
+            a.triggered.connect(lambda _=False, x=r: self._dg_toggle_role(x))
+        m.exec(self.dg_role_btn.mapToGlobal(QPoint(0, self.dg_role_btn.height() + 4)))
 
     def _dg_apply(self):
         t = getattr(self, "dg_table", None)
@@ -34329,7 +35426,7 @@ class MainWindow(QMainWindow):
         hh.setStretchLastSection(False)
 
         kw = str(self.dg_search.text() or "").strip().lower() if hasattr(self, "dg_search") else ""
-        rows = list(getattr(self, "_dg_rows", []))
+        rows = [r for r in getattr(self, "_dg_rows", []) if self._dg_is_checked(r)]
         if kw:
             rows = [r for r in rows if kw in str(r.get("name") or "").lower()]
         sk = getattr(self, "_dg_sort_key", "snap_ago")
@@ -34355,15 +35452,77 @@ class MainWindow(QMainWindow):
                 head = titles.get(key, self._dg_dungeon_name(int(key[2:]))
                                   if str(key).startswith("d:") else str(key))
                 fm = t.fontMetrics()
-                col_w[key] = max(col_w[key], fm.horizontalAdvance(txt) + pad,
-                                 fm.horizontalAdvance(str(head)) + pad)
-                it = QTableWidgetItem(txt)
-                it.setTextAlignment((Qt.AlignLeft if key in text_keys
-                                     else Qt.AlignHCenter) | Qt.AlignVCenter)
-                color = gold if role == "gold" else (accent if role == "done" else base)
-                it.setForeground(QBrush(QColor(color)))
-                it.setToolTip(detail)
-                t.setItem(i, c0, it)
+                dots_pair = None
+                if str(key).startswith("d:") and "/" in str(txt):
+                    _ps = str(txt).split("/", 1)
+                    if _ps[0].isdigit() and _ps[1].isdigit():
+                        _dn, _tt = int(_ps[0]), int(_ps[1])
+                        if 1 <= _tt <= 12:
+                            dots_pair = (_dn, _tt)
+                need_w = (dots_pair[1] * 14 + 24) if dots_pair else (fm.horizontalAdvance(txt) + pad)
+                col_w[key] = max(col_w[key], need_w, fm.horizontalAdvance(str(head)) + pad)
+                if dots_pair is not None:
+                    _dn, _tt = dots_pair
+                    _is_dark = (CUR_SKIN.get("key") == "noir")
+
+                    class _DgDots(QWidget):
+                        def __init__(self, dn, tt, dark):
+                            super().__init__()
+                            self._dn, self._tt, self._dark = dn, tt, dark
+                            self.setAttribute(Qt.WA_TransparentForMouseEvents, False)
+
+                        def paintEvent(self, _ev):
+                            p = QPainter(self)
+                            p.setRenderHint(QPainter.Antialiasing, True)
+                            d, gap = 10.0, 4.0
+                            total_w = self._tt * d + max(0, self._tt - 1) * gap
+                            x0 = (self.width() - total_w) / 2.0
+                            y0 = (self.height() - d) / 2.0
+                            done_ring = QColor("#45B89E" if self._dark else "#2B8A78")
+                            done_fill = QColor(43, 138, 120, 90 if self._dark else 48)
+                            done_core = QColor("#7CE8CC" if self._dark else "#1F7A6A")
+                            todo_ring = QColor("#8D96A0" if self._dark else "#9AA0A6")
+                            for idx_d in range(self._tt):
+                                cx = x0 + idx_d * (d + gap)
+                                r_out = QRectF(cx, y0, d, d)
+                                # 与游戏内一致：没打的亮青绿实心，打过的灰空心
+                                if idx_d >= self._dn:
+                                    p.setPen(QPen(done_ring, 1.5))
+                                    p.setBrush(done_fill)
+                                    p.drawEllipse(r_out)
+                                    p.setPen(Qt.NoPen)
+                                    p.setBrush(done_core)
+                                    p.drawEllipse(QRectF(cx + 3.0, y0 + 3.0, 4.0, 4.0))
+                                else:
+                                    p.setPen(QPen(todo_ring, 1.8))
+                                    p.setBrush(Qt.NoBrush)
+                                    p.drawEllipse(r_out)
+                            p.end()
+
+                    w_dots = _DgDots(_dn, _tt, _is_dark)
+                    w_dots.setToolTip(detail)
+                    t.setCellWidget(i, c0, w_dots)
+                else:
+                    it = QTableWidgetItem(txt)
+                    it.setTextAlignment((Qt.AlignLeft if key in text_keys
+                                         else Qt.AlignHCenter) | Qt.AlignVCenter)
+                    if key == "name":
+                        fcol = self._snap_force_color(r)
+                        if fcol:
+                            lb_nm = QLabel(txt)
+                            lb_nm.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                            lb_nm.setStyleSheet(
+                                "QLabel{background:transparent;border:none;color:%s;"
+                                "font-weight:700;padding-left:6px;}" % fcol)
+                            lb_nm.setToolTip(detail)
+                            t.setCellWidget(i, c0, lb_nm)
+                            continue
+                        it.setForeground(QBrush(QColor(base)))
+                    else:
+                        color = gold if role == "gold" else (accent if role == "done" else base)
+                        it.setForeground(QBrush(QColor(color)))
+                    it.setToolTip(detail)
+                    t.setItem(i, c0, it)
         for key, w in col_w.items():
             if w:
                 t.setColumnWidth(vis.index(key), w)
@@ -34506,13 +35665,8 @@ class MainWindow(QMainWindow):
         self._save_cfg()
         self._snap_apply()
 
-    def _snap_role_menu(self):
-        """左下角「总计」：每个角色名前面一个勾选框（默认全选，可取消）。
-
-        勾选状态按 guid 记进配置、重启保持；按用户确认的语义只记状态，
-        不影响表格显示（和游戏内左下角统计的勾选一致）。
-        点角色名前的勾选框菜单不关闭，可连续勾多个；「全选/全不选/反选」点完关闭。
-        """
+    def _snap_role_menu(self, anchor=None):
+        """总计左侧齿轮：每个角色名前面一个勾选框（默认全选，勾选实时筛选表格）。"""
         m = KeepOpenMenu(self)
         m.setStyleSheet(
             "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
@@ -34539,18 +35693,16 @@ class MainWindow(QMainWindow):
             a.setCheckable(True)
             a.setChecked(self._snap_is_checked(r))
             a.triggered.connect(lambda _=False, x=r: self._snap_toggle_role(x))
-        m.exec(self.snap_role_btn.mapToGlobal(
-            QPoint(0, self.snap_role_btn.height() + 5)))
+        btn = anchor if (anchor is not None and _qt_alive(anchor)) else self.snap_total
+        m.exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))
 
     def _snap_toggle_role(self, r):
-        """菜单里勾选/取消某个角色：只记状态，不改表格显示。"""
+        """菜单里勾选/取消某个角色：保存状态并实时筛选表格显示。"""
         key = self._snap_row_key(r)
         self._snap_checked[key] = not self._snap_is_checked(r)
         self.cfg["snap_checked"] = dict(self._snap_checked)
         self._save_cfg()
-        self.snap_role_btn.setText(
-            '总计 %d/%d ▾' % (sum(1 for x in self._snap_rows
-                                if self._snap_is_checked(x)), len(self._snap_rows)))
+        self._snap_apply()
 
     def _snap_refresh(self):
         """重读本机 role_stat.jx3dat → 缓存全量 → 按当前筛选上屏。"""
@@ -34572,6 +35724,42 @@ class MainWindow(QMainWindow):
                 str(r.get("name") or "") for r in self._snap_rows}:
             self._snap_role_filter = ""
             self.snap_role_btn.setText('总计 ▾')
+
+    def _snap_force_color(self, r):
+        """按门派返回角色名着色（自动适配玄夜深底 / 墨白浅底高对比度）。"""
+        fc = str(self._snap_force_cn(r) or "").strip()
+        is_dark = (CUR_SKIN.get("key") == "noir")
+        # (深色皮肤色, 浅色皮肤压深色)
+        cmap = {
+            "丐帮": ("#CD853F", "#B26A20"),
+            "五毒": ("#3793FF", "#1F6AC2"),
+            "苍云": ("#CD5B1D", "#B5480E"),
+            "刀宗": ("#6BB3F7", "#2B72B5"),
+            "段氏": ("#76D1EA", "#1A82A0"),
+            "天策": ("#FF6F53", "#CC4228"),
+            "凌雪阁": ("#C81D37", "#A10922"),
+            "凌雪": ("#C81D37", "#A10922"),
+            "七秀": ("#FF81B0", "#C73D74"),
+            "万花": ("#C498FF", "#7C47BF"),
+            "明教": ("#F04660", "#C4253F"),
+            "长歌": ("#64FAB4", "#188A59"),
+            "衍天宗": ("#A653FB", "#7928C8"),
+            "衍天": ("#A653FB", "#7928C8"),
+            "纯阳": ("#5CE0FF", "#177E9E"),
+            "少林": ("#FFB25F", "#B86D14"),
+            "藏剑": ("#FFD740", "#A67F00"),
+            "唐门": ("#79B736", "#4E8218"),
+            "霸刀": ("#6A6CFF", "#494AC4"),
+            "蓬莱": ("#ABB4E5", "#556099"),
+            "北天药宗": ("#00AC99", "#007F70"),
+            "药宗": ("#00AC99", "#007F70"),
+            "万灵山庄": ("#EBD773", "#9C8418"),
+            "万灵": ("#EBD773", "#9C8418"),
+        }
+        pair = cmap.get(fc)
+        if not pair:
+            return None
+        return pair[0] if is_dark else pair[1]
 
     def _snap_apply(self):
         """按搜索词 + 角色筛选 + 可见列，把缓存的行画到表里。"""
@@ -34612,7 +35800,7 @@ class MainWindow(QMainWindow):
         hh.setStretchLastSection(False)
 
         kw = str(self.snap_search.text() or "").strip().lower() if hasattr(self, "snap_search") else ""
-        rows = self._snap_rows
+        rows = [r for r in self._snap_rows if self._snap_is_checked(r)]
         if self._snap_role_filter:
             rows = [r for r in rows if str(r.get("name") or "") == self._snap_role_filter]
         if kw:
@@ -34665,7 +35853,20 @@ class MainWindow(QMainWindow):
                 it.setTextAlignment(Qt.AlignHCenter | Qt.AlignVCenter
                                     if key not in text_keys
                                     else Qt.AlignLeft | Qt.AlignVCenter)
-                it.setForeground(QBrush(QColor(gold if is_gold else base)))
+                if key == "name":
+                    fcol = self._snap_force_color(r)
+                    if fcol:
+                        lb_nm = QLabel(txt)
+                        lb_nm.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                        lb_nm.setStyleSheet(
+                            "QLabel{background:transparent;border:none;color:%s;"
+                            "font-weight:700;padding-left:6px;}" % fcol)
+                        lb_nm.setToolTip(detail)
+                        t.setCellWidget(i, c, lb_nm)
+                        continue
+                    it.setForeground(QBrush(QColor(base)))
+                else:
+                    it.setForeground(QBrush(QColor(gold if is_gold else base)))
                 it.setToolTip(detail)     # 悬停整行 → 自绘气泡显示该角色全部信息
                 t.setItem(i, c, it)
 
@@ -34674,23 +35875,35 @@ class MainWindow(QMainWindow):
         if tt is not None:
             tt.setColumnCount(len(vis))
             tt.setRowCount(1 if rows else 0)
-        if rows and tt is not None:
+        if tt is not None and vis:
+            tt.setVisible(True)
+            tt.setRowCount(0)
+            tt.setRowCount(1)
+            tt.setColumnCount(len(vis))
             for c0, key in enumerate(vis):
                 c = c0
-                if key == "name":
-                    txt = "合计（%d人）" % len(rows)
+                if c0 == 0:
+                    it = QTableWidgetItem("总计")
+                    it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                    it.setForeground(QBrush(QColor(gold)))
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                    tt.setItem(0, c, it)
+                    if key in col_w:
+                        col_w[key] = max(col_w[key], 56)
+                    continue
+                if not rows:
+                    txt = "--"
                 elif key == "money":
-                    txt = None       # 金钱走图标 QLabel，下面单独填
+                    txt = None
                 else:
                     sm = self._snap_sum_num(rows, key)
-                    txt = ("%d" % sm) if sm is not None else ""
-                if key == "money":
+                    txt = ("%d" % sm) if sm is not None else "--"
+                if key == "money" and rows:
                     total_cu = self._snap_sum_num(rows, "money")
                     money_obj = (mingyi_money.copper_to_money(total_cu)
                                  if mingyi_money and hasattr(mingyi_money, "copper_to_money")
                                  else None)
                     if money_obj is None and mingyi_money:
-                        # 没有反向转换函数就手工拆金/银/铜
                         g, rem = divmod(int(total_cu or 0), 10000)
                         s, cp = divmod(rem, 100)
                         money_obj = {"nGold": g, "nSilver": s, "nCopper": cp}
@@ -34727,6 +35940,8 @@ class MainWindow(QMainWindow):
             t.setHorizontalHeaderItem(c, _hi)
             if sk in col_w:
                 t.setColumnWidth(c, col_w[sk] + 14)
+                if self.snap_total is not None:
+                    self.snap_total.setColumnWidth(c, col_w[sk] + 14)
 
         # 列宽自适应：内容宽作下限，剩余空间铺满，右侧不留白（对齐游戏原生）
         self._snap_col_w = dict(col_w)
@@ -34735,14 +35950,17 @@ class MainWindow(QMainWindow):
         self._snap_fit_columns()
 
         self._snap_filling = False
-        checked = sum(1 for r in rows if self._snap_is_checked(r))
+        all_rows = self._snap_rows or []
+        checked = sum(1 for r in all_rows if self._snap_is_checked(r))
         self.snap_role_btn.setText(
-            (self._snap_role_filter or '总计') + ' %d/%d ▾' % (checked, len(rows)))
+            (self._snap_role_filter or '总计') + ' %d/%d ▾' % (checked, len(all_rows)))
         if rows:
             newest = max(self._snap_num(r.get("time")) for r in rows)
             when = self._snap_stamp(newest) if newest else ''
             self.snap_state.setText('%d 个角色%s' % (
                 len(rows), (' · 快照 %s' % when) if when else ''))
+        elif all_rows:
+            self.snap_state.setText('当前未勾选角色（请在左下角勾选）' if checked == 0 else '无匹配角色')
         else:
             self.snap_state.setText('没读到数据' +
                                     (('：' + (mingyi_money.last_error() or ''))
@@ -34784,11 +36002,15 @@ class MainWindow(QMainWindow):
             widths[-1] += avail - sum(widths)
         else:
             widths = mins
-        if all(t.columnWidth(i) == widths[i] for i in range(len(widths))):
+        tt = getattr(self, "snap_total", None)
+        if (all(t.columnWidth(i) == widths[i] for i in range(len(widths)))
+                and (tt is None or all(tt.columnWidth(i) == widths[i] for i in range(len(widths))))):
             return
         self._snap_filling = True
         for i, w in enumerate(widths):
             t.setColumnWidth(i, w)
+            if tt is not None and i < tt.columnCount():
+                tt.setColumnWidth(i, w)
         self._snap_filling = False
 
     @staticmethod
@@ -34873,6 +36095,10 @@ class MainWindow(QMainWindow):
         items = [(k, (jcl_calc.MOUNT_NAMES.get(k,'x') if jcl_calc else 'x'), None)
                  for k in sorted((jcl_calc.MOUNT_NAMES if jcl_calc else {}))]
         self.pz_sel_mount = SelectBox(items, width=104); bh.addWidget(self.pz_sel_mount)
+        for _sb in (self.pz_sel_src, self.pz_sel_role, self.pz_sel_suit, self.pz_sel_mount):
+            _sb.setFixedHeight(30)
+            _sb.setStyleSheet(
+                "QPushButton#selectBox{padding:0;height:28px;min-height:28px;max-height:28px;}")
         # 信号用 lambda 转发，避免自定义 Signal 直接连 bound method 时
         # 在本机 PySide6 下触发 shiboken 的段错误（见 _pz_* 方法）
         self.pz_sel_role.changed.connect(lambda k: self._pz_on_role(k))
@@ -35107,6 +36333,11 @@ class MainWindow(QMainWindow):
         一直用死路径。返回 True = 该重定位。
         """
         get = getattr(self.cfg, "get", lambda *a, **k: "")
+        # 最高优先级：用户在高级设置开启了「手动定位客户端」
+        if bool(get("client_path_manual_on", False)):
+            mp = str(get("client_path_manual", "") or "").strip()
+            if mp and os.path.isdir(mp):
+                return mp
         mode = str(get("client_mode", "live") or "live")
         key = "client_path_test" if mode == "test" else "client_path_live"
         for k in (key, "userdata", "game_dir"):
@@ -35129,6 +36360,91 @@ class MainWindow(QMainWindow):
                 pass
         return True                     # 一条有效的都没有 → 需要重新定位
 
+    def _is_startup_enabled(self):
+        """检查 Windows 当前用户开机自启动注册表项是否存在。"""
+        if sys.platform != "win32":
+            return bool(self.cfg.get("auto_startup", False))
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ
+            ) as k:
+                val, _ = winreg.QueryValueEx(k, "LuckyJX3")
+                return bool(str(val or "").strip())
+        except Exception:
+            return False
+
+    def _on_startup_toggle(self, on):
+        """切换开机自动启动（写入/移除 HKCU Run 注册表项）。"""
+        on = bool(on)
+        self.cfg["auto_startup"] = on
+        self._save_cfg()
+        if sys.platform != "win32":
+            return
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE
+            ) as k:
+                if on:
+                    if getattr(sys, "frozen", False):
+                        cmd = '"%s"' % sys.executable
+                    else:
+                        cmd = '"%s" "%s"' % (sys.executable, os.path.abspath(__file__))
+                    winreg.SetValueEx(k, "LuckyJX3", 0, winreg.REG_SZ, cmd)
+                else:
+                    try:
+                        winreg.DeleteValue(k, "LuckyJX3")
+                    except FileNotFoundError:
+                        pass
+        except Exception as e:
+            QMessageBox.warning(self, "开机自启动", "设置开机自启动失败：%s" % e)
+
+    def _on_manual_client_toggle(self, on):
+        """开启/关闭手动定位客户端优先级。"""
+        on = bool(on)
+        self.cfg["client_path_manual_on"] = on
+        self._save_cfg()
+        self._money_root_cache = None
+        if on and not str(self.cfg.get("client_path_manual") or "").strip():
+            self._pick_manual_client_dir()
+            return
+        self._apply_manual_client_refresh()
+
+    def _pick_manual_client_dir(self):
+        """选择手动客户端目录（支持游戏根目录 / zhcn_hd / userdata）。"""
+        init_dir = str(self.cfg.get("client_path_manual") or self._money_root() or "")
+        d = QFileDialog.getExistingDirectory(self, "选择剑网3客户端目录（或 userdata 目录）", init_dir)
+        if not d:
+            return
+        d = os.path.normpath(d)
+        self.cfg["client_path_manual"] = d
+        self.cfg["client_path_manual_on"] = True
+        if hasattr(self, "sw_manual_client") and not self.sw_manual_client.isChecked():
+            self.sw_manual_client.blockSignals(True)
+            self.sw_manual_client.setChecked(True)
+            self.sw_manual_client.blockSignals(False)
+        if hasattr(self, "lb_manual_client"):
+            self.lb_manual_client.setText(d)
+            self.lb_manual_client.setToolTip(d)
+        self._save_cfg()
+        self._apply_manual_client_refresh()
+
+    def _apply_manual_client_refresh(self):
+        """手动客户端路径变更后，清缓存并同步刷新所有依赖客户端位置的数据。"""
+        self._money_root_cache = None
+        mp = str(self.cfg.get("client_path_manual") or "").strip()
+        if bool(self.cfg.get("client_path_manual_on")) and mp and os.path.isdir(mp):
+            ud = find_userdata(mp) if "find_userdata" in globals() else None
+            if ud:
+                self.userdata = str(ud)
+        try:
+            self._refresh_local_money()
+        except Exception:
+            pass
+
     def _money_root(self):
         """按当前服类型取客户端路径，供快照 / 配装 / 金钱读取共用。
 
@@ -35139,6 +36455,11 @@ class MainWindow(QMainWindow):
         退回本次会话自动/手动定位到的 self.userdata，避免一直拿死路径去读。
         """
         get = getattr(self.cfg, "get", lambda *a, **k: "")
+        # 最高优先级：用户在高级设置开启了「手动定位客户端」
+        if bool(get("client_path_manual_on", False)):
+            mp = str(get("client_path_manual", "") or "").strip()
+            if mp and os.path.isdir(mp):
+                return mp
         mode = str(get("client_mode", "live") or "live")
         # 几十张卡都会调这里，别每次都重复遍历账号目录（2026-12-09 本地修复）
         cache = getattr(self, "_money_root_cache", None) or {}
@@ -37951,10 +39272,11 @@ class MainWindow(QMainWindow):
         lc.addWidget(self.ink_count)
         h.addWidget(lw)
 
-        # ── 右：预览（可选中图片拖动 / 拉角 / 滚轮缩放） ──
+        # ── 右：预览（可选中图片拖动 / 拉角 / 滚轮缩放，最大化时在右侧画布居中） ──
         self.ink_preview = InkPreview()
         self.ink_preview.setObjectName("shareShot")
         self.ink_preview.changed.connect(self._ink_refresh)
+        h.addStretch(1)
         h.addWidget(self.ink_preview, 0, Qt.AlignVCenter | Qt.AlignHCenter)
         h.addStretch(1)
         return w
@@ -38677,9 +39999,9 @@ class MainWindow(QMainWindow):
         self.btn_qiyu_sync.setObjectName("charBtn")
         self.btn_qiyu_sync.setCursor(Qt.PointingHandCursor)
         self.btn_qiyu_sync.setFixedSize(112, 30)
-        # 11-26：charBtn 的 QSS min-height 会顶掉 setFixedSize，实测 36≠下拉的 30；
-        # lockH 由 MainWindow._relock_heights 在换肤后重钉，和前面两个下拉框齐平。
         self.btn_qiyu_sync.setProperty("lockH", 30)
+        self.btn_qiyu_sync.setStyleSheet(
+            "QPushButton#charBtn{height:28px;min-height:28px;max-height:28px;padding-top:0px;padding-bottom:0px;}")
         self.btn_qiyu_sync.setToolTip(
             "手动补齐奇遇触发时间：\n"
             "· 有 JX3API 令牌 → 走付费接口（1 次调用）\n"
@@ -38888,11 +40210,15 @@ class MainWindow(QMainWindow):
         avail = scroll.viewport().width() if scroll is not None else 0
         if avail <= 0:
             return 5, 176
+        # 宽屏/最大化时按理想卡片宽 176px 自动增加列数；窄屏时优先保住 5 列（最小 150px）
+        cols_wide = max(1, int((avail + gap) // (176 + gap)))
+        if cols_wide > 5:
+            cw = min(192, int((avail - (cols_wide - 1) * gap) // cols_wide))
+            return cols_wide, max(150, cw)
         w5 = (avail - 4 * gap) // 5
-        if w5 >= 150:                      # 还塞得下 5 列，就压卡片宽度
+        if w5 >= 150:
             return 5, min(176, int(w5))
-        cols = max(1, int((avail + gap) // (176 + gap)))
-        return min(5, cols), 176
+        return max(1, cols_wide), 176
 
     def _qiyu_render(self):
         grid = getattr(self, "qiyu_grid", None)
@@ -38904,8 +40230,8 @@ class MainWindow(QMainWindow):
             if w is not None:
                 # 必须立刻脱离父控件：只 deleteLater 的话旧卡片还会画一帧，
                 # 连续筛选 / 换肤时会和新的叠在一起
-                w.setParent(None)
                 w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
         rows = self._qiyu_load_data()
@@ -38925,6 +40251,7 @@ class MainWindow(QMainWindow):
         items.sort(key=lambda x: (0 if x[2] else 1, -x[2],
                                   str(x[0].get("name") or "")))
         cols, card_w = self._qiyu_layout()
+        self._qiyu_last_cols = cols
         for i, (r, st, ts) in enumerate(items):
             f = self._qiyu_res("qiyu_img/" + r["img"]) if r.get("img") else ""
             card = QiyuCard(r, st, ts, f, card_w)
@@ -42510,23 +43837,32 @@ class MainWindow(QMainWindow):
         等同于刚安装的全新状态。
         """
         keep_pd = ToggleCheck("保留秘境挂件的勾选记录")
+        keep_pet = ToggleCheck("保留宠物大全的拥有记录")
+        keep_ledger = ToggleCheck("保留记账小本的账本记录")
         d = ConfirmDialog(
             self, "恢复初始状态",
             ["将把本软件恢复到刚安装的初始状态，【所有本地数据都会被永久删除】：",
              keep_pd,
+             keep_pet,
+             keep_ledger,
              "删除后程序会自动重启，重启后等同于全新安装，需要重新配置。",
              "建议先确认没有需要保留的数据。"],
             ok_text="确认恢复", cancel_text="取消", note="此操作不可撤销")
         if d.exec() != QDialog.Accepted:
             return
         n = 0
-        keep_pendant = keep_pd.isChecked()
+        keep_files = set()
+        if keep_pd.isChecked():
+            keep_files.add("pendant_got.json")
+        if keep_pet.isChecked():
+            keep_files.add("pet_owned.json")
+        if keep_ledger.isChecked():
+            keep_files.add("ledger_book.json")
         try:
             root = BoxApi.data_dir()
             if root.is_dir():
                 for p in root.iterdir():
-                    # 手动勾选的秘境挂件记录不随「自动获取的数据」一起清掉
-                    if keep_pendant and p.name == "pendant_got.json":
+                    if p.name in keep_files:
                         continue
                     try:
                         if p.is_dir() and not p.is_symlink():
@@ -44285,14 +45621,30 @@ class MainWindow(QMainWindow):
                     lv.viewport().update()
             except Exception:
                 pass
-        # 记账小本：右侧记一笔卡片宽度随内容区弹性缩放，折线图同步重绘
+        # 茗伊快照（角色统计 / 秘境统计）：窗口缩放/最大化时自适应重排所有列宽
+        for _fn in ("_snap_fit_columns", "_dg_fit_columns"):
+            try:
+                fn = getattr(self, _fn, None)
+                if callable(fn):
+                    fn()
+            except Exception:
+                pass
+        # 奇遇信息：窗口缩放/最大化导致每行列数变化时防抖重排
         try:
-            ec = getattr(self, "ledger_entry_card", None)
-            if ec is not None and _qt_alive(ec):
-                cw = self.stack.width() if getattr(self, "stack", None) is not None else self.width()
-                target_w = min(340, max(260, int(cw * 0.27)))
-                if ec.width() != target_w:
-                    ec.setFixedWidth(target_w)
+            if getattr(self, "qiyu_grid", None) is not None and _qt_alive(self.qiyu_grid):
+                new_cols, _ = self._qiyu_layout()
+                if new_cols != getattr(self, "_qiyu_last_cols", 0):
+                    tm = getattr(self, "_qiyu_resize_tm", None)
+                    if tm is None:
+                        tm = QTimer(self)
+                        tm.setSingleShot(True)
+                        tm.timeout.connect(self._qiyu_render)
+                        self._qiyu_resize_tm = tm
+                    tm.start(120)
+        except Exception:
+            pass
+        # 记账小本：折线图同步重绘
+        try:
             lc = getattr(self, "ledger_chart", None)
             if lc is not None and _qt_alive(lc):
                 lc.update()
@@ -44424,6 +45776,10 @@ class MainWindow(QMainWindow):
                 self._to_tray()
                 return
             self._real_quit = True
+        try:
+            self._pet_ocr_abort()
+        except Exception:
+            pass
         if self.worker and self.worker.isRunning():
             self.worker.wait(5000)
         try:
@@ -47230,8 +48586,15 @@ class HwTaskbarBar(QWidget):
             self.hide()
             self.show()
             self.follow(force=True)
+            self.repaint()
         else:
             self.update()
+            try:
+                hwnd = int(self.winId())
+                if hwnd:
+                    _u32_tb.InvalidateRect(hwnd, None, False)
+            except Exception:
+                pass
 
     # ── 跟任务栏 ──
     def _rects(self):
