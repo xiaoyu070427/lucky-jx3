@@ -366,12 +366,14 @@ def _write_shortcut_fixer(old, new):
 
 
 def apply_update(new_exe, target=None, ver="", old_ver="", wait=2, run=True):
-    """写 bat：等本进程退出 → 旧程序改名成带版本号的备份 → 换上统一发布名的新 exe
+    """写 ps1：等本进程退出 → 旧程序改名成带版本号的备份 → 换上统一发布名的新 exe
 
     target 是当前运行中的 exe；ver 是新版本号，决定替换后的文件名
     （开心大侠v<ver>.exe，不再沿用旧名）；old_ver 是当前版本号，用来给备份命名
     （target 名里带了版本号时以名字为准）。
-    run=False 只生成 bat 不执行，给测试用。返回 bat 路径，调用方随后退出程序。
+    改用 UTF-8 BOM 的 PowerShell 脚本代替 .bat（cmd.exe 在 .bat 内切 chcp 65001
+    会错位文件指针，导致中文路径与标签被截断），全系统语言稳定支持中文文件名。
+    run=False 只生成脚本不执行，给测试用。返回脚本路径，调用方随后退出程序。
     """
     target = os.path.normpath(target or exe_path())
     new_exe = os.path.normpath(new_exe)
@@ -388,74 +390,111 @@ def apply_update(new_exe, target=None, ver="", old_ver="", wait=2, run=True):
     ov = version_of_name(target) or str(old_ver or "").strip().lstrip("vV") or "old"
     bak = os.path.join(d, "%s_v%s_backup%s"
                        % (tstem.strip(" _-") or RELEASE_BASENAME, ov, text or ".exe"))
-    bat = os.path.join(updates_dir(), "apply_update.bat")
+    ps1 = os.path.join(updates_dir(), "apply_update.ps1")
 
     pid = os.getpid()
-    wait_max = max(15, int(wait or 2) + 12)
-    lines = [
-        "@echo off",
-        "chcp 65001 >nul 2>nul",
-        # 等待旧进程彻底退出（用 ping 代替 timeout，避免无控制台/无 stdin 环境下 timeout 0秒跳过）
-        "set _n=0",
-        ":wait_pid",
-        'tasklist /FI "PID eq %d" /FO CSV /NH 2>nul | findstr /C:"\\"%d\\"" >nul 2>nul' % (pid, pid),
-        "if errorlevel 1 goto pid_gone",
-        "set /a _n+=1",
-        "if %%_n%% GEQ %d goto pid_gone" % wait_max,
-        "ping -n 2 127.0.0.1 >nul",
-        "goto wait_pid",
-        ":pid_gone",
-        "ping -n %d 127.0.0.1 >nul" % (max(1, int(wait or 1)) + 1),
-        # ① 当前程序先改名留底（带重试，等 PyInstaller onefile 父进程清理完 _MEI 释放文件锁）
-        "set _m=0",
-        ":move_old",
-        "move /y %s %s >nul 2>nul" % (_quote(target), _quote(bak)),
-        "if not exist %s goto old_moved" % _quote(target),
-        "set /a _m+=1",
-        "if %_m% GEQ 15 goto fail",
-        "ping -n 2 127.0.0.1 >nul",
-        "goto move_old",
-        ":old_moved",
+    wait_sec = max(1, int(wait or 2))
+    wait_max = max(15, wait_sec + 12)
+    fix_lnk = (os.path.normcase(target) != os.path.normcase(dst))
+    body = (
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n"
+        "$oldPid = %d\r\n"
+        "$target = %s\r\n"
+        "$bak    = %s\r\n"
+        "$newExe = %s\r\n"
+        "$dst    = %s\r\n"
+        # 等旧进程彻底退出
+        "for ($i = 0; $i -lt %d; $i++) {\r\n"
+        "  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }\r\n"
+        "  Start-Sleep -Seconds 1\r\n"
+        "}\r\n"
+        "Start-Sleep -Seconds %d\r\n"
+        # ① 当前程序先改名留底（带重试，等 PyInstaller onefile 父进程释放文件锁）
+        "$moved = $false\r\n"
+        "for ($m = 0; $m -lt 15; $m++) {\r\n"
+        "  if (-not (Test-Path -LiteralPath $target)) { $moved = $true; break }\r\n"
+        "  try {\r\n"
+        "    Move-Item -LiteralPath $target -Destination $bak -Force -ErrorAction Stop\r\n"
+        "    $moved = $true; break\r\n"
+        "  } catch {\r\n"
+        "    Start-Sleep -Seconds 1\r\n"
+        "  }\r\n"
+        "}\r\n"
+        "if (-not $moved) {\r\n"
+        "  if (Test-Path -LiteralPath $target) {\r\n"
+        "    Start-Process -FilePath $target\r\n"
+        "  }\r\n"
+        "  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n"
+        "  exit 1\r\n"
+        "}\r\n"
         # ② 新包放到位（统一发布名：开心大侠v<新版本>.exe）
-        "move /y %s %s >nul 2>nul" % (_quote(new_exe), _quote(dst)),
-        "if not exist %s copy /y %s %s >nul 2>nul"
-        % (_quote(dst), _quote(new_exe), _quote(dst)),
-        "if not exist %s goto fail" % _quote(dst),
-        'start "" %s' % _quote(dst),
-    ]
-    ps = _write_shortcut_fixer(target, dst)
-    if ps and os.path.normcase(target) != os.path.normcase(dst):
-        # 快捷方式还指着老文件名的，替换完顺手改到新名字
-        lines.append('powershell -NoProfile -ExecutionPolicy Bypass '
-                     '-WindowStyle Hidden -File %s >nul 2>nul' % _quote(ps))
-    lines += ['del "%~f0"', "exit /b", ":fail"]
-    # 失败：把备份挪回原名，用户至少还能打开旧版
-    if os.path.normcase(bak) != os.path.normcase(target):
-        lines.append("if not exist %s if exist %s move /y %s %s >nul 2>nul"
-                     % (_quote(target), _quote(bak), _quote(bak), _quote(target)))
-    lines += ['start "" %s' % _quote(target), 'del "%~f0"']
-    body = "\r\n".join(lines) + "\r\n"
+        "$placed = $false\r\n"
+        "try {\r\n"
+        "  Move-Item -LiteralPath $newExe -Destination $dst -Force -ErrorAction Stop\r\n"
+        "  $placed = $true\r\n"
+        "} catch {\r\n"
+        "  try {\r\n"
+        "    Copy-Item -LiteralPath $newExe -Destination $dst -Force -ErrorAction Stop\r\n"
+        "    Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue\r\n"
+        "    $placed = $true\r\n"
+        "  } catch {}\r\n"
+        "}\r\n"
+        "if ($placed -and (Test-Path -LiteralPath $dst)) {\r\n"
+        "  Start-Process -FilePath $dst\r\n"
+    ) % (pid, _psq(target), _psq(bak), _psq(new_exe), _psq(dst), wait_max, wait_sec)
 
-    # 前两行纯 ASCII（@echo off + chcp 65001），后续行用无 BOM UTF-8，
-    # 无论系统是中文 936 还是英文 1252，中文路径都能正确识别。
-    with open(bat, "w", encoding="utf-8", newline="") as f:
+    if fix_lnk:
+        body += (
+            "  $dirs = @(\"$env:USERPROFILE\\Desktop\",\"$env:PUBLIC\\Desktop\","
+            "\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\","
+            "\"$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\")\r\n"
+            "  $ws = New-Object -ComObject WScript.Shell\r\n"
+            "  foreach ($d in $dirs) {\r\n"
+            "    if (-not (Test-Path $d)) { continue }\r\n"
+            "    Get-ChildItem -Path $d -Filter *.lnk -Recurse | ForEach-Object {\r\n"
+            "      try {\r\n"
+            "        $s = $ws.CreateShortcut($_.FullName)\r\n"
+            "        if ($s.TargetPath -and ($s.TargetPath -ieq $target)) {\r\n"
+            "          $s.TargetPath = $dst\r\n"
+            "          $s.WorkingDirectory = (Split-Path $dst)\r\n"
+            "          $s.Save()\r\n"
+            "        }\r\n"
+            "      } catch {}\r\n"
+            "    }\r\n"
+            "  }\r\n"
+        )
+
+    body += (
+        "} else {\r\n"
+        "  if ((-not (Test-Path -LiteralPath $target)) -and (Test-Path -LiteralPath $bak)) {\r\n"
+        "    Move-Item -LiteralPath $bak -Destination $target -Force -ErrorAction SilentlyContinue\r\n"
+        "  }\r\n"
+        "  if (Test-Path -LiteralPath $target) {\r\n"
+        "    Start-Process -FilePath $target\r\n"
+        "  }\r\n"
+        "}\r\n"
+        "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n"
+    )
+
+    with open(ps1, "w", encoding="utf-8-sig", newline="") as f:
         f.write(body)
 
-    DETACHED = 0x00000008
+    CREATE_NO_WINDOW = 0x08000000
     if run:
-        # 与 jx3_keymover._restart_app() 同一个坑：bat 里的 `start "" exe` 会继承
-        # 我们的环境，包括 NUITKA_ONEFILE_PARENT（还活着的引导进程 PID）。
-        # 新 exe 会被 bootloader 误判成「子进程」→ 跳过解包直接跑 DLL → exit code 2
-        # 闪退，表现为「更新完打不开」。这里先清掉，让新进程按全新引导进程启动。
+        # 清掉 Nuitka / PyInstaller 的父进程环境变量，让新 exe 按全新进程启动
         env = dict(os.environ)
         for k in ("NUITKA_ONEFILE_PARENT", "NUITKA_ONEFILE_BINARY",
                   "NUITKA_ONEFILE_TEMP", "NUITKA_ONEFILE_START",
                   "NUITKA_ONEFILE_TIME_US", "NUITKA_ONEFILE_RANDOM",
                   "_MEIPASS2"):
             env.pop(k, None)
-        subprocess.Popen(["cmd", "/c", bat], creationflags=DETACHED,
-                         close_fds=True, env=env)
-    return bat
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-File", ps1],
+            creationflags=CREATE_NO_WINDOW,
+            close_fds=True, env=env,
+        )
+    return ps1
 
 
 def human_size(n):
