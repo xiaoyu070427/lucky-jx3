@@ -395,26 +395,25 @@ def apply_update(new_exe, target=None, ver="", old_ver="", wait=2, run=True):
     lines = [
         "@echo off",
         "chcp 65001 >nul 2>nul",
-        # 等待旧进程彻底退出：避免旧进程还在收尾（或占着单实例锁）时就启动新 exe，
-        # 导致新版本被 _single_instance_acquire 误判为重复启动而直接退出。
+        # 等待旧进程彻底退出（用 ping 代替 timeout，避免无控制台/无 stdin 环境下 timeout 0秒跳过）
         "set _n=0",
         ":wait_pid",
         'tasklist /FI "PID eq %d" /FO CSV /NH 2>nul | findstr /C:"\\"%d\\"" >nul 2>nul' % (pid, pid),
         "if errorlevel 1 goto pid_gone",
         "set /a _n+=1",
         "if %%_n%% GEQ %d goto pid_gone" % wait_max,
-        "timeout /t 1 /nobreak >nul",
+        "ping -n 2 127.0.0.1 >nul",
         "goto wait_pid",
         ":pid_gone",
-        "timeout /t %d /nobreak >nul" % max(1, int(wait or 1)),
-        # ① 当前程序先改名留底（带重试，避免杀软/系统短暂占锁导致替换失败）
+        "ping -n %d 127.0.0.1 >nul" % (max(1, int(wait or 1)) + 1),
+        # ① 当前程序先改名留底（带重试，等 PyInstaller onefile 父进程清理完 _MEI 释放文件锁）
         "set _m=0",
         ":move_old",
         "move /y %s %s >nul 2>nul" % (_quote(target), _quote(bak)),
         "if not exist %s goto old_moved" % _quote(target),
         "set /a _m+=1",
-        "if %_m% GEQ 10 goto fail",
-        "timeout /t 1 /nobreak >nul",
+        "if %_m% GEQ 15 goto fail",
+        "ping -n 2 127.0.0.1 >nul",
         "goto move_old",
         ":old_moved",
         # ② 新包放到位（统一发布名：开心大侠v<新版本>.exe）

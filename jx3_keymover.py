@@ -226,6 +226,14 @@ try:
 except Exception:
     mingyi_money = None
 try:
+    import bag_stat
+except Exception:
+    bag_stat = None
+try:
+    import task_stat
+except Exception:
+    task_stat = None
+try:
     import qiyu_time_community  # 奇遇触发时间兜底：无 JX3API 令牌时查社区公开流水
 except Exception:
     qiyu_time_community = None
@@ -260,7 +268,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.17"
+APP_VER = "1.18"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -21908,6 +21916,407 @@ class LedgerChart(QWidget):
 
 
 # ════════════════════════════════════════════════════════════════
+#  背包统计页控件（自绘勾选行 + 物品网格）
+# ════════════════════════════════════════════════════════════════
+class _BagCheckRow(QAbstractButton):
+    """背包统计页自绘勾选行：方形勾选框 + 名称，配色由外部按皮肤传入。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self.setText(str(text or ""))
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(28)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._colors = None
+
+    def set_colors(self, c):
+        self._colors = dict(c or {})
+        self.update()
+
+    def sizeHint(self):
+        return QSize(170, 28)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        c = self._colors or {}
+        if not c:
+            p.end()
+            return
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if self.isChecked() or self.underMouse():
+            p.setPen(Qt.NoPen)
+            p.setBrush(c["sel"])
+            p.drawRoundedRect(r, 6, 6)
+        bx = 9.0
+        by = (self.height() - 15) / 2.0
+        box = QRectF(bx, by, 15, 15)
+        p.setBrush(c["accent"] if self.isChecked() else Qt.NoBrush)
+        p.setPen(QPen(c["accent"], 1.3))
+        p.drawRoundedRect(box, 4, 4)
+        if self.isChecked():
+            p.setPen(QPen(QColor("#FFFFFF"), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawLine(QPointF(bx + 3.6, by + 7.6), QPointF(bx + 6.4, by + 10.4))
+            p.drawLine(QPointF(bx + 6.4, by + 10.4), QPointF(bx + 11.2, by + 4.8))
+        f = QFont("Microsoft YaHei")
+        f.setPixelSize(12)
+        p.setFont(f)
+        p.setPen(c["fg"] if self.isChecked() else c["sub"])
+        tx = 32
+        txt = p.fontMetrics().elidedText(self.text(), Qt.ElideRight,
+                                         max(10, self.width() - tx - 6))
+        p.drawText(QRectF(tx, 0, self.width() - tx - 4, self.height()),
+                   Qt.AlignVCenter | Qt.AlignLeft, txt)
+        p.end()
+
+
+# ── 背包统计：物品悬停详情（固定样式，不随皮肤变）──────────────────────────
+# 非装备 → 抄「秘境挂件」页物品详情卡（BoxItemDialog）：深青底 + 描边 + 6px 圆角 + 软阴影；
+# 装备   → 抄「配装属性」页装备详情浮层：黑底 #0b0c10 + 13px 微软雅黑 + QTextBrowser 富文本。
+# 纯展示气泡：鼠标穿透、不抢焦点、不拦截点击。
+class _BagHoverTip(QWidget):
+    PAD = 7                  # 挂件卡：给自绘阴影留的边
+    BOX_W = 400              # 挂件卡宽度（照 BoxItemDialog._W）
+    BOX_MX, BOX_MY = 10, 7   # 挂件卡内边距（照 BoxItemDialog wrap）
+    EQ_W = 420               # 配装详情浮层宽度（照 _pz_detail_open W）
+    EQ_MX, EQ_MY = 12, 10    # 配装详情内边距（照 pzDetailPop 布局）
+
+    def __init__(self):
+        super().__init__(None, Qt.ToolTip | Qt.FramelessWindowHint
+                         | Qt.WindowDoesNotAcceptFocus
+                         | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._mode = "box"
+        self.body = QTextBrowser(self)
+        self.body.setFrameShape(QFrame.NoFrame)
+        self.body.setOpenExternalLinks(False)
+        self.body.setFocusPolicy(Qt.NoFocus)
+        self.body.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.body.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.body.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.body.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.body.viewport().setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.body.viewport().setAutoFillBackground(False)
+        self.body.viewport().setStyleSheet("background:transparent;")
+        self.body.document().setDocumentMargin(0)
+        self._box_font = QFont("Microsoft YaHei UI")
+        self._box_font.setPixelSize(12)
+        self._eq_font = QFont("Microsoft YaHei")
+        self._eq_font.setPixelSize(13)
+
+    def set_content(self, html_text, mode="box", area=None):
+        mode = "equip" if mode == "equip" else "box"
+        self._mode = mode
+        doc = self.body.document()
+        doc.setDocumentMargin(0)
+        if mode == "equip":
+            w, mx, my, pad = self.EQ_W, self.EQ_MX, self.EQ_MY, 0
+            doc.setDefaultFont(self._eq_font)
+            color = "#eef0f3"
+            inner_w = w - mx * 2 - 2
+        else:
+            w, mx, my, pad = self.BOX_W, self.BOX_MX, self.BOX_MY, self.PAD
+            doc.setDefaultFont(self._box_font)
+            color = BOX_FG
+            inner_w = w - pad * 2 - mx * 2
+        self.body.setStyleSheet(
+            "QTextBrowser{background:transparent;border:0;color:%s;}" % color)
+        self.body.setHtml(html_text)
+        doc.setTextWidth(inner_w)
+        doc_h = int(math.ceil(doc.size().height())) + 2
+        if area is None:
+            area = QRect(0, 0, 1920, 1080)
+        chrome = pad * 2 + my * 2
+        max_total = max(180, min(area.height() - 12, int(area.height() * 0.94)))
+        content_h = max(20, min(doc_h, max_total - chrome))
+        self.body.setFixedWidth(inner_w)
+        self.body.setFixedHeight(content_h)
+        self.body.move(pad + mx, pad + my)
+        self.body.verticalScrollBar().setValue(0)
+        self.resize(w, content_h + chrome)
+        self.update()
+
+    def scroll_by(self, dy):
+        """内容高于视口时由网格滚轮驱动滚动；无需滚动返回 False。"""
+        sb = self.body.verticalScrollBar()
+        if sb is None or sb.maximum() <= sb.minimum():
+            return False
+        sb.setValue(max(sb.minimum(),
+                        min(sb.maximum(), sb.value() + int(dy))))
+        return True
+
+    def show_html_at(self, global_pos, html_text, mode="box"):
+        scr = QGuiApplication.screenAt(global_pos) or QGuiApplication.primaryScreen()
+        area = scr.availableGeometry() if scr is not None else QRect(0, 0, 1920, 1080)
+        self.set_content(html_text, mode, area)
+        x = global_pos.x() + 16
+        y = global_pos.y() + 20
+        if x + self.width() > area.right() - 4:
+            x = global_pos.x() - self.width() - 12
+        if y + self.height() > area.bottom() - 4:
+            y = global_pos.y() - self.height() - 12
+        x = max(area.left() + 4,
+                min(x, max(area.left() + 4, area.right() - self.width() - 4)))
+        y = max(area.top() + 4,
+                min(y, max(area.top() + 4, area.bottom() - self.height() - 4)))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        if self._mode == "equip":
+            r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+            p.setPen(QPen(QColor(255, 255, 255, 36), 1))
+            p.setBrush(QColor("#0b0c10"))
+            p.drawRect(r)
+        else:
+            pw = self.PAD
+            r = QRectF(self.rect()).adjusted(pw + 0.5, pw + 0.5,
+                                             -pw - 0.5, -pw - 0.5)
+            path = QPainterPath()
+            path.addRoundedRect(r, 6, 6)
+            for w, a in ((3.0, 20), (2.0, 30), (1.0, 44)):
+                p.setPen(QPen(QColor(0, 0, 0, a), w))
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(path)
+            p.setPen(QPen(QColor(BOX_BD), 1))
+            p.setBrush(QColor(BOX_BG))
+            p.drawPath(path)
+        p.end()
+
+
+_BAG_HOVER_TIP = None
+
+
+def bag_tip_show(global_pos, html_text, mode="box"):
+    """弹背包物品悬停详情（固定样式：box=挂件页风，equip=配装属性模板风）。"""
+    global _BAG_HOVER_TIP
+    if QApplication.instance() is None:
+        return
+    try:
+        tip = _BAG_HOVER_TIP
+        if tip is None or not _qt_alive(tip):
+            tip = _BagHoverTip()
+            _BAG_HOVER_TIP = tip
+        tip.show_html_at(global_pos, html_text, mode)
+    except Exception:
+        pass
+
+
+def bag_tip_scroll(dy):
+    """悬停详情内容超屏时，把网格上的滚轮转发给气泡正文。"""
+    tip = _BAG_HOVER_TIP
+    if tip is None:
+        return False
+    try:
+        if _qt_alive(tip) and tip.isVisible():
+            return tip.scroll_by(dy)
+    except Exception:
+        pass
+    return False
+
+
+def bag_tip_hide():
+    tip = _BAG_HOVER_TIP
+    if tip is not None:
+        try:
+            if _qt_alive(tip) and tip.isVisible():
+                tip.hide()
+        except Exception:
+            pass
+
+
+class _BagGrid(QWidget):
+    """背包统计物品网格（自绘）：魔盒图标 + 品质描边 + 数量角标，悬停弹详情。"""
+
+    TILE = 54
+    GAP = 8
+    PAD = 6
+    # 品质色：0 灰 / 1 白 / 2 绿 / 3 蓝 / 4 紫 / 5 橙 / 6 红
+    QCOL = ("#8A8F98", "#C9D0DA", "#3FB950", "#4C8DF6",
+            "#A45CE6", "#F0A02C", "#E5484D")
+
+    def __init__(self, pick_icon, tip_fn, colors_fn, parent=None):
+        super().__init__(parent)
+        self._pick_icon = pick_icon      # (item) -> QPixmap|None
+        self._tip_fn = tip_fn            # (item) -> html str
+        self._colors_fn = colors_fn      # () -> dict of QColor
+        self._items = []
+        self._hover = -1
+        self._hits = []
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumHeight(120)
+
+    def set_items(self, items):
+        self._items = list(items or [])
+        self._hover = -1
+        self._hits = []
+        try:
+            bag_tip_hide()
+        except Exception:
+            pass
+        self._fit_height()
+        self.update()
+
+    def _cols(self, width=None):
+        w = max(60, int(width if width is not None else self.width()))
+        return max(1, (w - self.PAD * 2 + self.GAP) // (self.TILE + self.GAP))
+
+    def _fit_height(self):
+        cols = self._cols()
+        rows = (len(self._items) + cols - 1) // cols if self._items else 1
+        need = max(120, self.PAD * 2 + rows * (self.TILE + self.GAP) - self.GAP)
+        if self.minimumHeight() != need:
+            self.setMinimumHeight(need)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_height()
+
+    def _idx_at(self, pos):
+        for rect, i in self._hits:
+            if rect.contains(pos):
+                return i
+        return -1
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        c = self._colors_fn()
+        cols = self._cols()
+        self._hits = []
+        if not self._items:
+            p.setPen(c["sub"])
+            f = QFont("Microsoft YaHei")
+            f.setPixelSize(11)
+            p.setFont(f)
+            p.drawText(self.rect(), Qt.AlignCenter, "没有匹配的物品")
+            p.end()
+            return
+        tile, gap, pad = self.TILE, self.GAP, self.PAD
+        for i, it in enumerate(self._items):
+            row, col = divmod(i, cols)
+            x = pad + col * (tile + gap)
+            y = pad + row * (tile + gap)
+            rect = QRect(x, y, tile, tile)
+            self._hits.append((rect, i))
+            q = max(0, min(6, int(it.get("quality") or 0)))
+            qc = QColor(self.QCOL[q])
+            p.setPen(Qt.NoPen)
+            p.setBrush(c["tile"])
+            p.drawRoundedRect(QRectF(rect), 7, 7)
+            pm = None
+            try:
+                pm = self._pick_icon(it) if self._pick_icon else None
+            except Exception:
+                pm = None
+            inner = rect.adjusted(2, 2, -2, -2)
+            if pm is not None and not pm.isNull():
+                p.save()
+                clip = QPainterPath()
+                clip.addRoundedRect(QRectF(inner), 5.5, 5.5)
+                p.setClipPath(clip)
+                p.drawPixmap(inner, pm)
+                p.restore()
+            else:
+                # 占位：品质淡底 + 首字（图标下载完自动替换）
+                bg = QColor(qc)
+                bg.setAlpha(44)
+                p.setPen(Qt.NoPen)
+                p.setBrush(bg)
+                p.drawRoundedRect(QRectF(inner), 5, 5)
+                p.setPen(qc)
+                f = QFont("Microsoft YaHei")
+                f.setPixelSize(18)
+                f.setBold(True)
+                p.setFont(f)
+                nm = str(it.get("name") or "?")
+                p.drawText(QRectF(inner), Qt.AlignCenter, nm[:1] or "?")
+            hover = (i == self._hover)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(c["accent"] if hover else qc, 2.2 if hover else 1.4))
+            p.drawRoundedRect(QRectF(rect).adjusted(1.0, 1.0, -1.0, -1.0), 7, 7)
+            total = int(it.get("total") or 0)
+            if total > 1:
+                f = QFont("Microsoft YaHei")
+                f.setPixelSize(11)
+                f.setBold(True)
+                p.setFont(f)
+                txt = str(total)
+                tw = p.fontMetrics().horizontalAdvance(txt)
+                tx = x + tile - tw - 5
+                ty = y + tile - 5
+                p.setPen(QColor(0, 0, 0, 190))
+                p.drawText(tx + 1, ty + 1, txt)
+                p.setPen(QColor(255, 255, 255))
+                p.drawText(tx, ty, txt)
+        p.end()
+
+    def mouseMoveEvent(self, e):
+        idx = self._idx_at(e.position().toPoint())
+        if idx != self._hover:
+            self._hover = idx
+            self.update()
+            if 0 <= idx < len(self._items) and self._tip_fn:
+                try:
+                    res = self._tip_fn(self._items[idx])
+                except Exception:
+                    res = None
+                if isinstance(res, tuple):
+                    tip, mode = res[0], (res[1] if len(res) > 1 else "box")
+                else:
+                    tip, mode = (res or ""), "box"
+                if tip:
+                    bag_tip_show(e.globalPosition().toPoint(), tip, mode)
+                else:
+                    bag_tip_hide()
+            else:
+                bag_tip_hide()
+
+    def leaveEvent(self, e):
+        if self._hover != -1:
+            self._hover = -1
+            self.update()
+        try:
+            bag_tip_hide()
+        except Exception:
+            pass
+        super().leaveEvent(e)
+
+    def wheelEvent(self, e):
+        d = 0
+        try:
+            ad = e.angleDelta().y()
+            d = int(ad * 0.8) if ad else int(e.pixelDelta().y())
+        except Exception:
+            d = 0
+        if d and bag_tip_scroll(-d):
+            e.accept()
+            return
+        bag_tip_hide()
+        super().wheelEvent(e)
+
+    def mousePressEvent(self, e):
+        bag_tip_hide()
+        super().mousePressEvent(e)
+
+    def hideEvent(self, e):
+        try:
+            bag_tip_hide()
+        except Exception:
+            pass
+        super().hideEvent(e)
+
+
+# ════════════════════════════════════════════════════════════════
+
 #  主窗口
 # ════════════════════════════════════════════════════════════════
 class MainWindow(QMainWindow):
@@ -23784,6 +24193,14 @@ class MainWindow(QMainWindow):
                         self._dg_fit_columns()
                     finally:
                         self._dg_resizing = False
+            if _t == QEvent.Resize and obj is getattr(self, "task_table", None):
+                # 任务统计表：同理，窗口/面板尺寸变化时列宽重新铺满
+                if not getattr(self, "_task_resizing", False):
+                    self._task_resizing = True
+                    try:
+                        self._task_fit_columns()
+                    finally:
+                        self._task_resizing = False
             if _t not in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease,
                           QEvent.Wheel):
                 return super().eventFilter(obj, ev)
@@ -31843,6 +32260,10 @@ class MainWindow(QMainWindow):
         for t in self.SNAP_TABS[1:]:
             if t == "秘境统计":
                 self.snap_stack.addWidget(self._build_page_dungeon())
+            elif t == "背包统计":
+                self.snap_stack.addWidget(self._build_page_bagstat())
+            elif t == "任务统计":
+                self.snap_stack.addWidget(self._build_page_taskstat())
             else:
                 ph = QLabel('「%s」先留空' % t)
                 ph.setObjectName('hint')
@@ -31966,6 +32387,1365 @@ class MainWindow(QMainWindow):
         self._snap_apply()
         self._dg_apply_style()
         self._dg_apply()
+        if getattr(self, "bagstat_page", None) is not None:
+            self._bagstat_apply_style()
+        if getattr(self, "taskstat_page", None) is not None:
+            self._task_apply_style()
+            self._task_apply()
+
+    # ── 任务统计页（读茗伊 task_stat.jx3dat；大战/武林通鉴走魔盒免费任务接口）──
+    TASK_TEXT_KEYS = ("name", "force", "region", "server")
+
+    def _task_all_keys(self):
+        if task_stat is not None:
+            return [k for k, _ in task_stat.COLS]
+        return ["name", "force", "snap_ago"]
+
+    def _task_titles(self):
+        if task_stat is None:
+            return {"name": "名字", "force": "门派", "snap_ago": "快照计时"}
+        t = dict(task_stat.COL_TITLE)
+        for d in (getattr(self, "_task_defs", None) or []):
+            if d.get("title"):
+                t[d["key"]] = d["title"]
+        return t
+
+    def _build_page_taskstat(self):
+        """游戏内「任务统计」页：全角色任务快照表 + 显示列菜单（复刻茗伊）。"""
+        self._task_loaded = False
+        self._task_rows = []
+        self._task_defs = []
+        self._task_activity = {}
+        self._task_col_w = {}
+        self._task_vis_keys = []
+        self._task_filling = False
+        self._task_resizing = False
+        self._task_sort_col = ""
+        self._task_checked = dict(self.cfg.get("task_checked") or {})
+        self._task_all_checked = bool(self.cfg.get("task_all_checked", True))
+
+        all_keys = self._task_all_keys()
+        order = [str(k) for k in (self.cfg.get("task_order") or [])
+                 if str(k) in all_keys]
+        for k in all_keys:
+            if k not in order:
+                order.append(k)
+        if "name" in order:
+            order.remove("name")
+            order.insert(0, "name")
+        self._task_order = order
+        vis = [str(k) for k in (self.cfg.get("task_visible") or [])
+               if str(k) in all_keys]
+        if not vis:
+            dflt = (task_stat.DEFAULT_VISIBLE if task_stat is not None
+                    else ("name", "force", "snap_ago"))
+            vis = [k for k in dflt if k in all_keys]
+        self._task_visible = [k for k in order if k in set(vis)] or ["name"]
+        if "name" not in self._task_visible:
+            self._task_visible.insert(0, "name")
+        self._task_sort_key = str(self.cfg.get("task_sort_key") or "snap_ago")
+        if self._task_sort_key not in all_keys:
+            self._task_sort_key = "snap_ago"
+        self._task_sort_desc = bool(self.cfg.get("task_sort_desc", True))
+
+        pg = QFrame()
+        pg.setObjectName('setCard')
+        self.taskstat_page = pg
+        v = QVBoxLayout(pg)
+        v.setContentsMargins(10, 8, 10, 8)
+        v.setSpacing(6)
+
+        bh = QHBoxLayout()
+        bh.setSpacing(8)
+        self.task_search = QLineEdit()
+        self.task_search.setPlaceholderText('输入回车键搜索角色…')
+        self.task_search.setClearButtonEnabled(True)
+        self.task_search.setFixedWidth(220)
+        self.task_search.setFixedHeight(28)
+        self.task_search.setStyleSheet("height:26px;min-height:26px;max-height:26px;")
+        self.task_search.returnPressed.connect(self._task_apply)
+        bh.addWidget(self.task_search)
+        bh.addStretch(1)
+        self.task_cols_btn = QPushButton('显示列 ▾')
+        self.task_cols_btn.setObjectName("snapDrop")
+        self.task_cols_btn.setFixedHeight(28)
+        self.task_cols_btn.setStyleSheet(
+            "QPushButton#snapDrop{height:26px;min-height:26px;max-height:26px;padding:0 12px;}")
+        self.task_cols_btn.setCursor(Qt.PointingHandCursor)
+        self.task_cols_btn.clicked.connect(self._task_cols_menu)
+        bh.addWidget(self.task_cols_btn)
+        self.task_btn = QPushButton('刷新')
+        self.task_btn.setObjectName('pzBtn')
+        self.task_btn.setFixedHeight(28)
+        self.task_btn.setStyleSheet(
+            "height:26px;min-height:26px;max-height:26px;padding:0 14px;")
+        self.task_btn.setCursor(Qt.PointingHandCursor)
+        self.task_btn.clicked.connect(self._task_refresh)
+        bh.addWidget(self.task_btn)
+        v.addLayout(bh)
+
+        self.task_table = QTableWidget(0, 0)
+        self.task_table.setObjectName('snapTable')
+        self.task_table.verticalHeader().setVisible(False)
+        self.task_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.task_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.task_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.task_table.setShowGrid(False)
+        self.task_table.setFocusPolicy(Qt.NoFocus)
+        hh = self.task_table.horizontalHeader()
+        hh.setSectionsMovable(False)
+        hh.setHighlightSections(False)
+        hh.setSortIndicatorShown(False)
+        hh.setFixedHeight(32)       # 11px 粗体 + 上下 7px 内边距，28px 在实机上会把中文表头上下裁掉
+        hh.sectionClicked.connect(self._task_sort_by_col)
+        self.task_table.verticalHeader().setDefaultSectionSize(30)
+        # 按整行滚动：不出现半行卡在表头下面的情况（滚轮 / 拖动都整行对齐）
+        self.task_table.setVerticalScrollMode(QAbstractItemView.ScrollPerItem)
+        v.addWidget(self.task_table, 1)
+
+        fh = QHBoxLayout()
+        fh.setSpacing(8)
+        # 左下角齿轮：勾选要显示的角色（与角色统计页同一套做法）
+        self.task_gear_btn = QPushButton("⚙")
+        self.task_gear_btn.setObjectName("miniBtn")
+        self.task_gear_btn.setToolTip("勾选要显示的角色")
+        self.task_gear_btn.setCursor(Qt.PointingHandCursor)
+        self.task_gear_btn.setFixedSize(22, 22)
+        self.task_gear_btn.setStyleSheet(
+            "QPushButton#miniBtn{min-width:22px;max-width:22px;height:20px;"
+            "min-height:20px;max-height:20px;padding:0;margin:0;font-size:12px;}")
+        self.task_gear_btn.clicked.connect(
+            lambda: self._task_role_menu(anchor=self.task_gear_btn))
+        fh.addWidget(self.task_gear_btn)
+        self.task_state = QLabel('读取中…')
+        self.task_state.setObjectName('hint')
+        fh.addWidget(self.task_state, 1)
+        tip = QLabel('本机茗伊 task_stat.jx3dat（全角色快照，只读）；可接/完成按快照相对当前日常/周常刷新判断。')
+        tip.setObjectName('hint')
+        fh.addWidget(tip)
+        v.addLayout(fh)
+        return pg
+
+    def _task_apply_style(self):
+        t = getattr(self, "task_table", None)
+        if t is None:
+            return
+        fg, sub, line, sel = (self._snap_fg, self._snap_sub,
+                              self._snap_line, self._snap_sel)
+        t.setStyleSheet(
+            "QTableWidget#snapTable{background:transparent;border:none;outline:none;"
+            "font-size:12.5px;color:%s;}"
+            "QTableWidget#snapTable::item{padding:2px 4px;color:%s;"
+            "border-bottom:1px solid %s;}"
+            "QTableWidget#snapTable::item:selected{background:%s;color:%s;}"
+            "QTableWidget#snapTable QHeaderView::section{background:transparent;"
+            "border:none;border-bottom:1px solid %s;color:%s;"
+            "font-size:11px;font-weight:700;padding:7px 4px;}"
+            % (fg, fg, line, sel, fg, line, sub))
+        QTimer.singleShot(0, self._task_fit_columns)
+
+    def _task_refresh(self):
+        """重读 task_stat.jx3dat → 计算状态 → 上屏。"""
+        self._task_loaded = True
+        data = {}
+        err = ""
+        try:
+            if task_stat is None:
+                raise RuntimeError("task_stat 模块未加载")
+            data = task_stat.load_stat(self._money_root(), allow_net=True)
+            if not data.get("ok"):
+                err = data.get("error") or ""
+        except Exception as e:                      # noqa: BLE001
+            err = str(e)
+        self._task_activity = data.get("activity") or {}
+        self._task_defs = data.get("defs") or []
+        self._task_rows = data.get("rows") or []
+        self._task_apply()
+        self.task_table.scrollToTop()
+        if not self._task_rows:
+            self.task_state.setText("没读到任务数据" + ("：" + err if err else ""))
+
+    @staticmethod
+    def _task_row_key(r):
+        """角色勾选的稳定标识：guid 优先，退化到名字+区服（同名角色不串）。"""
+        g = str(r.get("guid") or "").strip()
+        if g:
+            return "g:" + g
+        return "n:" + "|".join(str(r.get(k) or "") for k in ("name", "region", "server"))
+
+    def _task_is_checked(self, r):
+        key = self._task_row_key(r)
+        return bool(self._task_checked.get(key, self._task_all_checked))
+
+    def _task_toggle_role(self, r):
+        """菜单里勾选/取消某个角色：保存并实时筛选表格。"""
+        key = self._task_row_key(r)
+        self._task_checked[key] = not self._task_is_checked(r)
+        self.cfg["task_checked"] = dict(self._task_checked)
+        self._save_cfg()
+        self._task_apply()
+
+    def _task_set_checks(self, mode):
+        """全选 / 全不选 / 反选。"""
+        if mode == "all":
+            self._task_all_checked = True
+            self._task_checked = {}
+        elif mode == "none":
+            self._task_all_checked = False
+            self._task_checked = {}
+        else:
+            for r in self._task_rows:
+                key = self._task_row_key(r)
+                self._task_checked[key] = not self._task_is_checked(r)
+            self._task_all_checked = False
+        self.cfg["task_checked"] = dict(self._task_checked)
+        self.cfg["task_all_checked"] = self._task_all_checked
+        self._save_cfg()
+        self._task_apply()
+
+    def _task_role_menu(self, anchor=None):
+        """左下角齿轮：每个角色名前面一个勾选框（默认全选，勾选实时筛选表格）。"""
+        m = KeepOpenMenu(self)
+        m.setStyleSheet(
+            "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
+        round_popup(m)
+        a = m.addAction('全选')
+        a.triggered.connect(lambda _=False: self._task_set_checks("all"))
+        a = m.addAction('全不选')
+        a.triggered.connect(lambda _=False: self._task_set_checks("none"))
+        a = m.addAction('反选')
+        a.triggered.connect(lambda _=False: self._task_set_checks("invert"))
+        m.addSeparator()
+        rows = [r for r in self._task_rows if str(r.get("name") or "")]
+        for r in rows:
+            nm = str(r.get("name") or "")
+            where = " · ".join(x for x in (r.get("region"), r.get("server")) if x)
+            a = m.addAction((nm + "　" + where) if where else nm)
+            a.setCheckable(True)
+            a.setChecked(self._task_is_checked(r))
+            a.triggered.connect(lambda _=False, x=r: self._task_toggle_role(x))
+        btn = anchor if (anchor is not None and _qt_alive(anchor)) else self.task_table
+        m.exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))
+
+    def _task_vis(self):
+        """当前显示顺序：名字固定第一，其余按 _task_order 里的相对顺序。"""
+        order = list(getattr(self, "_task_order", []))
+        vis_set = set(getattr(self, "_task_visible", []))
+        out = [k for k in order if k in vis_set]
+        for k in getattr(self, "_task_visible", []):
+            if k not in out:
+                out.append(k)
+        if "name" in out:
+            out.remove("name")
+            out.insert(0, "name")
+        return out
+
+    def _task_toggle_col(self, key):
+        if key == "name":
+            return
+        vis = self._task_vis()
+        if key in vis:
+            vis.remove(key)
+        else:
+            vis.append(key)
+        hidden = [k for k in getattr(self, "_task_order", [])
+                  if k not in set(vis)]
+        self._task_order = vis + hidden
+        self._task_visible = vis
+        self.cfg["task_order"] = list(self._task_order)
+        self.cfg["task_visible"] = list(vis)
+        self._save_cfg()
+        self._task_apply()
+
+    def _task_move(self, key, delta):
+        if key == "name":
+            return
+        vis = self._task_vis()
+        if key not in vis:
+            return
+        i = vis.index(key)
+        j = i + delta
+        if j < 1 or j >= len(vis):
+            return
+        vis[i], vis[j] = vis[j], vis[i]
+        hidden = [k for k in getattr(self, "_task_order", [])
+                  if k not in set(vis)]
+        self._task_order = vis + hidden
+        self._task_visible = vis
+        self.cfg["task_order"] = list(self._task_order)
+        self.cfg["task_visible"] = list(vis)
+        self._save_cfg()
+        self._task_apply()
+
+    def _task_set_sort(self, key, desc=None):
+        if desc is None:
+            if key == getattr(self, "_task_sort_key", ""):
+                self._task_sort_desc = not getattr(self, "_task_sort_desc", True)
+            else:
+                self._task_sort_key = key
+                self._task_sort_desc = True
+        else:
+            self._task_sort_key = key
+            self._task_sort_desc = bool(desc)
+        self.cfg["task_sort_key"] = self._task_sort_key
+        self.cfg["task_sort_desc"] = self._task_sort_desc
+        self._save_cfg()
+        self._task_apply()
+
+    def _task_sort_by_col(self, col):
+        vis = self._task_vis()
+        if col < 0 or col >= len(vis):
+            return
+        key = vis[col]
+        if key == self._task_sort_key:
+            self._task_sort_desc = not self._task_sort_desc
+        else:
+            self._task_sort_key = key
+            self._task_sort_desc = True
+        self.cfg["task_sort_key"] = self._task_sort_key
+        self.cfg["task_sort_desc"] = self._task_sort_desc
+        self._save_cfg()
+        self._task_apply()
+
+    def _task_cols_menu(self):
+        """显示列菜单：可见列有排序列/升降序/上移下移/隐藏，隐藏列在下面勾回来。"""
+        m = KeepOpenMenu(self)
+        m.setStyleSheet(
+            "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
+        round_popup(m)
+        vis = self._task_vis()
+        titles = self._task_titles()
+        skip = getattr(self, "_task_sort_key", "snap_ago")
+        for c0, key in enumerate(vis):
+            mark = ("  ↓" if key == skip and self._task_sort_desc
+                    else ("  ↑" if key == skip else ""))
+            sub = m.ko_add_menu(titles.get(key, key) + mark)
+            round_popup(sub)
+            a = sub.addAction("排序列")
+            a.triggered.connect(lambda _=False, x=key: self._task_set_sort(x))
+            ag = QActionGroup(sub)
+            ag.setExclusive(True)
+            a = sub.addAction("升序")
+            a.setCheckable(True)
+            a.setChecked(key == skip and not self._task_sort_desc)
+            ag.addAction(a)
+            a.triggered.connect(lambda _=False, x=key: self._task_set_sort(x, False))
+            a = sub.addAction("降序")
+            a.setCheckable(True)
+            a.setChecked(key == skip and self._task_sort_desc)
+            ag.addAction(a)
+            a.triggered.connect(lambda _=False, x=key: self._task_set_sort(x, True))
+            sub.addSeparator()
+            a = sub.addAction("上移")
+            a.setEnabled(key != "name" and c0 > 1)
+            a.triggered.connect(lambda _=False, x=key: self._task_move(x, -1))
+            a = sub.addAction("下移")
+            a.setEnabled(key != "name" and c0 < len(vis) - 1)
+            a.triggered.connect(lambda _=False, x=key: self._task_move(x, 1))
+            sub.addSeparator()
+            a = sub.addAction("隐藏此列")
+            a.setEnabled(key != "name")
+            a.triggered.connect(lambda _=False, x=key: self._task_toggle_col(x))
+        m.addSeparator()
+        shown = set(vis)
+        for key in self._task_order:
+            if key in shown:
+                continue
+            a = m.addAction(titles.get(key, key))
+            a.setCheckable(True)
+            a.triggered.connect(lambda _=False, x=key: self._task_toggle_col(x))
+        m.exec(self.task_cols_btn.mapToGlobal(
+            QPoint(0, self.task_cols_btn.height() + 5)))
+
+    def _task_cell(self, r, key):
+        """(文本, 颜色角色) —— 颜色角色：done/gold/accent/free/muted。"""
+        if key == "name":
+            return str(r.get("name") or "—"), "free"
+        if key == "force":
+            return str(r.get("force_cn") or self._snap_force_cn(r)), "free"
+        if key == "region":
+            return str(r.get("region") or "—"), "free"
+        if key == "server":
+            return str(r.get("server") or "—"), "free"
+        if key == "camp":
+            return str(r.get("camp_cn") or "—"), "free"
+        if key == "level":
+            lv = self._snap_num(r.get("level"))
+            return (str(lv) if lv else "—"), "free"
+        if key == "snap_ago":
+            return task_stat.format_ago(r.get("time")), "free"
+        if key == "snap_time":
+            return self._snap_stamp(r.get("time")), "muted"
+        stt = (r.get("status") or {}).get(key) or ("--", "muted")
+        return stt[0], stt[1]
+
+    def _task_sort_value(self, r, key):
+        if key in ("snap_ago", "snap_time"):
+            return (1, int(r.get("time") or 0))
+        if key == "level":
+            return (1, int(r.get("level") or 0))
+        if key == "camp":
+            return (1, int(r.get("camp") or -1))
+        txt, role = self._task_cell(r, key)
+        txt = str(txt).strip()
+        task_keys = set(task_stat.TASK_KEYS) if task_stat is not None else set()
+        task_keys.update(d["key"] for d in (getattr(self, "_task_defs", None) or []))
+        if key in task_keys:
+            rank = {"完成": 5, "可交": 4, "已接": 3, "可接": 2, "无": 1}
+            return (1, rank.get(txt, 0))
+        try:
+            return (1, float(txt)) if txt and txt != "—" else (0, "")
+        except (TypeError, ValueError):
+            return (0, txt.lower())
+
+    def _task_fit_columns(self):
+        """按自然宽度铺满表格：列少时按比例分摊剩余宽度，列多时保留横向滚动。"""
+        t = getattr(self, "task_table", None)
+        vis = list(getattr(self, "_task_vis_keys", []))
+        if t is None or not vis or getattr(self, "_task_filling", False):
+            return
+        natural = getattr(self, "_task_col_w", {}) or {}
+        # col_w 存的是纯文本像素宽；名字粗体左缩进 6px 给 22，其余给 14
+        widths = [max(40, int(natural.get(k, 0) or 0) + (18 if k == "name" else 12))
+                  for k in vis]
+        sk = getattr(self, "_task_sort_col", "")
+        if sk in vis:
+            widths[vis.index(sk)] += 8
+        avail = max(0, t.viewport().width())
+        total = sum(widths)
+        if avail > 0 and total > 0 and total < avail:
+            extra = avail - total
+            scaled = [int(w + extra * w / float(total)) for w in widths]
+            scaled[-1] += avail - sum(scaled)
+            widths = scaled
+        self._task_filling = True
+        try:
+            for i, w in enumerate(widths):
+                t.setColumnWidth(i, w)
+        finally:
+            self._task_filling = False
+
+    def _task_apply(self):
+        """按当前显示列 + 搜索词 + 排序，把任务快照画到表格。"""
+        t = getattr(self, "task_table", None)
+        if t is None:
+            return
+        if task_stat is None:
+            self.task_state.setText("task_stat 模块未加载")
+            return
+        try:
+            task_stat.decorate(self._task_rows, self._task_defs or [],
+                               self._task_activity, now=None)
+        except Exception:                           # noqa: BLE001
+            pass
+        vis = self._task_vis()
+        titles = self._task_titles()
+        text_keys = self.TASK_TEXT_KEYS
+        t.setColumnCount(len(vis))
+        t.setHorizontalHeaderLabels([titles.get(k, k) for k in vis])
+        for c0, key in enumerate(vis):
+            it = t.horizontalHeaderItem(c0)
+            if it is not None:
+                it.setTextAlignment(
+                    (Qt.AlignLeft if key in text_keys else Qt.AlignHCenter)
+                    | Qt.AlignVCenter)
+        hh = t.horizontalHeader()
+        for c in range(len(vis)):
+            hh.setSectionResizeMode(c, QHeaderView.Fixed)
+        hh.setStretchLastSection(False)
+
+        kw = str(self.task_search.text() or "").strip().lower() \
+            if hasattr(self, "task_search") else ""
+        all_rows = list(getattr(self, "_task_rows", []))
+        rows = [r for r in all_rows if self._task_is_checked(r)]
+        if kw:
+            def _hit(r):
+                fields = (r.get("name"), r.get("force_cn") or self._snap_force_cn(r),
+                          r.get("server"), r.get("region"))
+                return any(kw in str(x or "").lower() for x in fields)
+            rows = [r for r in rows if _hit(r)]
+        sk = getattr(self, "_task_sort_key", "snap_ago")
+        if sk not in vis:
+            sk = "snap_ago" if "snap_ago" in vis else (vis[0] if vis else "name")
+        rows.sort(key=lambda r: self._task_sort_value(r, sk),
+                  reverse=bool(getattr(self, "_task_sort_desc", True)))
+
+        base = getattr(self, "_snap_fg", "#EAF0FA")
+        sub = getattr(self, "_snap_sub", "#8C97AB")
+        gold = getattr(self, "_snap_gold", "#D3B25C")
+        accent = getattr(self, "_snap_accent", "#69CEB0")
+        done_col = "#4FCB8E" if CUR_SKIN.get("key") != "ink" else "#1E8A5C"
+
+        col_w = {k: 0 for k in vis}
+        t.setRowCount(0)
+        self._task_filling = True
+        t.setRowCount(len(rows))
+        fm = t.fontMetrics()
+        fnt_b = QFont(t.font())
+        fnt_b.setBold(True)
+        fm_name = QFontMetrics(fnt_b)
+        for i, r in enumerate(rows):
+            for c0, key in enumerate(vis):
+                txt, role = self._task_cell(r, key)
+                head = titles.get(key, key)
+                fmx = fm_name if key == "name" else fm
+                col_w[key] = max(col_w[key],
+                                 fmx.horizontalAdvance(str(txt)),
+                                 fm.horizontalAdvance(str(head)))
+                if key == "name":
+                    fcol = self._snap_force_color(r)
+                    if fcol:
+                        lb_nm = QLabel(str(txt))
+                        lb_nm.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                        lb_nm.setStyleSheet(
+                            "QLabel{background:transparent;border:none;color:%s;"
+                            "font-weight:700;padding-left:6px;}" % fcol)
+                        t.setCellWidget(i, c0, lb_nm)
+                        continue
+                    it = QTableWidgetItem(str(txt))
+                    it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+                    it.setForeground(QBrush(QColor(base)))
+                else:
+                    it = QTableWidgetItem(str(txt))
+                    it.setTextAlignment(
+                        (Qt.AlignLeft if key in text_keys else Qt.AlignHCenter)
+                        | Qt.AlignVCenter)
+                    color = {"done": done_col, "gold": gold,
+                             "accent": accent, "muted": sub}.get(role, base)
+                    it.setForeground(QBrush(QColor(color)))
+                t.setItem(i, c0, it)
+        for key, w in col_w.items():
+            if w:
+                t.setColumnWidth(vis.index(key), w)
+        if vis and sk in vis:
+            c = vis.index(sk)
+            hi = QTableWidgetItem(titles.get(sk, sk)
+                                  + (' ↓' if self._task_sort_desc else ' ↑'))
+            hi.setTextAlignment(
+                (Qt.AlignLeft if sk in text_keys else Qt.AlignHCenter)
+                | Qt.AlignVCenter)
+            t.setHorizontalHeaderItem(c, hi)
+            t.setColumnWidth(c, col_w.get(sk, 60) + 18)
+        self._task_vis_keys = list(vis)
+        self._task_col_w = dict(col_w)
+        self._task_sort_col = sk
+        self._task_filling = False
+        self._task_fit_columns()
+        # 行数变化会带出/收起纵向滚动条，viewport 宽度晚一拍才定；再铺一次防横向挤 1px
+        QTimer.singleShot(0, self._task_fit_columns)
+        if len(rows) != len(all_rows):
+            self.task_state.setText(
+                "%d/%d 个角色 · 数据来自本机茗伊 task_stat.jx3dat" % (len(rows), len(all_rows)))
+        else:
+            self.task_state.setText(
+                "%d 个角色 · 数据来自本机茗伊 task_stat.jx3dat" % len(rows))
+
+
+    # ── 背包统计页（读茗伊 bag_stat.v4.db；物品图标走魔盒懒加载）────────────
+    BAG_CATS = ("全部", "任务", "装备", "药品", "材料", "书籍", "家具", "灰色", "限时")
+    BAG_SCOPES = (("all", "全部"), ("bag", "背包"), ("bank", "仓库"))
+    BAG_PAGE_SIZE = 160
+
+    def _bag_grid_colors(self):
+        """网格 / 勾选行自绘配色（QColor，按当前皮肤取，换肤跟着变）。"""
+        if CUR_SKIN.get("key") == "ink":
+            return {"fg": QColor("#16130F"), "sub": QColor("#6B6259"),
+                    "line": QColor(22, 19, 15, 40), "sel": QColor(22, 19, 15, 20),
+                    "accent": QColor("#1B6E63"), "tile": QColor("#EFE8DE")}
+        return {"fg": QColor("#EAF0FA"), "sub": QColor("#8C97AB"),
+                "line": QColor(255, 255, 255, 30), "sel": QColor(255, 255, 255, 26),
+                "accent": QColor("#69CEB0"), "tile": QColor("#252B36")}
+
+    def _build_page_bagstat(self):
+        """游戏内「背包统计」页：左角色勾选栏 + 右物品网格（分类/搜索/分页）。"""
+        self._bag_loaded = False
+        self._bag_data = None
+        self._bag_path = ""
+        self._bag_sel = set()
+        self._bag_off = set()
+        self._bag_rows = {}
+        self._bag_owner_names = {}
+        self._bag_owner_srv = {}
+        self._bag_cat = "全部"
+        self._bag_scope = str(self.cfg.get("bag_scope") or "all")
+        if self._bag_scope not in ("all", "bag", "bank"):
+            self._bag_scope = "all"
+        self._bag_hide_wear = bool(self.cfg.get("bag_hide_wear", True))
+        self._bag_page = 0
+        self._bag_entries = []
+        self._bag_desc_cache = {}
+        self._bag_equip_names_cache = None
+        self._bag_icons_connected = False
+        self._bag_page_btns = []
+
+        pg = QFrame()
+        pg.setObjectName('setCard')
+        self.bagstat_page = pg
+        h = QHBoxLayout(pg)
+        h.setContentsMargins(10, 8, 10, 8)
+        h.setSpacing(10)
+
+        # 左栏：角色搜索 + 勾选列表 + 全选
+        left = QFrame()
+        left.setObjectName('bagLeft')
+        left.setFixedWidth(214)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(8, 8, 8, 8)
+        lv.setSpacing(6)
+        self.bag_role_search = QLineEdit()
+        self.bag_role_search.setPlaceholderText('搜索角色…')
+        self.bag_role_search.setClearButtonEnabled(True)
+        self.bag_role_search.textChanged.connect(self._bag_role_filter_changed)
+        lv.addWidget(self.bag_role_search)
+        self.bag_role_scroll = QScrollArea()
+        self.bag_role_scroll.setWidgetResizable(True)
+        self.bag_role_scroll.setFrameShape(QFrame.NoFrame)
+        self.bag_role_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # 纵向 Ignored：28 个角色的列表再长也不许把左栏撑高（否则底部「全选」被挤出卡片）
+        self.bag_role_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.bag_role_box = QWidget()
+        self.bag_role_lay = QVBoxLayout(self.bag_role_box)
+        self.bag_role_lay.setContentsMargins(0, 0, 0, 0)
+        self.bag_role_lay.setSpacing(3)
+        self.bag_role_lay.addStretch(1)
+        self.bag_role_scroll.setWidget(self.bag_role_box)
+        lv.addWidget(self.bag_role_scroll, 1)
+        self.bag_all_chk = _BagCheckRow("全选")
+        self.bag_all_chk.clicked.connect(self._bag_toggle_all)
+        lv.addWidget(self.bag_all_chk)
+        h.addWidget(left)
+
+        # 右栏：搜索 + 分类 + 网格 + 分页
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(6)
+
+        qh = QHBoxLayout()
+        qh.setSpacing(6)
+        self.bag_search = QLineEdit()
+        self.bag_search.setPlaceholderText('输入回车键搜索物品…')
+        self.bag_search.setClearButtonEnabled(True)
+        self.bag_search.returnPressed.connect(self._bag_search_go)
+        self.bag_search.textChanged.connect(self._bag_search_changed)
+        qh.addWidget(self.bag_search, 1)
+        self.bag_refresh_btn = QPushButton('刷新')
+        self.bag_refresh_btn.setObjectName('pzBtn')
+        self.bag_refresh_btn.setFixedHeight(28)
+        self.bag_refresh_btn.setCursor(Qt.PointingHandCursor)
+        self.bag_refresh_btn.clicked.connect(self._bag_refresh)
+        qh.addWidget(self.bag_refresh_btn)
+        rv.addLayout(qh)
+
+        ch = QHBoxLayout()
+        ch.setSpacing(4)
+        self.bag_cat_group = QButtonGroup(self)
+        self.bag_cat_group.setExclusive(True)
+        self.bag_cat_btns = {}
+        for cname in self.BAG_CATS:
+            b = QPushButton(cname)
+            b.setObjectName('bagCat')
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(26)
+            b.clicked.connect(lambda _=False, x=cname: self._bag_pick_cat(x))
+            ch.addWidget(b)
+            self.bag_cat_group.addButton(b)
+            self.bag_cat_btns[cname] = b
+        ch.addStretch(1)
+        self.bag_cat_btns["全部"].setChecked(True)
+        rv.addLayout(ch)
+
+        # 位置口径（全部/背包/仓库）+ 隐藏身上装备
+        sh = QHBoxLayout()
+        sh.setSpacing(4)
+        self.bag_scope_group = QButtonGroup(self)
+        self.bag_scope_group.setExclusive(True)
+        self.bag_scope_btns = {}
+        for skey, slabel in self.BAG_SCOPES:
+            b = QPushButton(slabel)
+            b.setObjectName('bagScope')
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(24)
+            b.clicked.connect(lambda _=False, x=skey: self._bag_pick_scope(x))
+            sh.addWidget(b)
+            self.bag_scope_group.addButton(b)
+            self.bag_scope_btns[skey] = b
+        self.bag_scope_btns[self._bag_scope].setChecked(True)
+        sh.addStretch(1)
+        self.bag_hide_wear_chk = _BagCheckRow("隐藏身上装备")
+        self.bag_hide_wear_chk.setFixedWidth(124)
+        self.bag_hide_wear_chk.setChecked(bool(self._bag_hide_wear))
+        self.bag_hide_wear_chk.clicked.connect(self._bag_toggle_hide_wear)
+        sh.addWidget(self.bag_hide_wear_chk)
+        rv.addLayout(sh)
+
+        self.bag_scroll = QScrollArea()
+        self.bag_scroll.setWidgetResizable(True)
+        self.bag_scroll.setFrameShape(QFrame.NoFrame)
+        self.bag_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.bag_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.bag_grid = _BagGrid(self._bag_pick_icon, self._bag_tip_build,
+                                 self._bag_grid_colors)
+        self.bag_scroll.setWidget(self.bag_grid)
+        rv.addWidget(self.bag_scroll, 1)
+
+        fh = QHBoxLayout()
+        fh.setSpacing(6)
+        self.bag_state = QLabel('共 0 个结果')
+        self.bag_state.setObjectName('hint')
+        fh.addWidget(self.bag_state)
+        fh.addStretch(1)
+        self.bag_pager = QHBoxLayout()
+        self.bag_pager.setSpacing(4)
+        fh.addLayout(self.bag_pager)
+        rv.addLayout(fh)
+
+        h.addWidget(right, 1)
+        self._bagstat_apply_style()
+        return pg
+
+    def _bagstat_apply_style(self):
+        """背包统计页 QSS + 自绘控件配色（换肤时由 _snap_reskin 重调）。"""
+        pg = getattr(self, "bagstat_page", None)
+        if pg is None:
+            return
+        fg, sub, line, sel = (self._snap_fg, self._snap_sub,
+                              self._snap_line, self._snap_sel)
+        accent = self._snap_accent
+        qss = (
+            "QFrame#bagLeft{border:1px solid %(line)s;border-radius:10px;background:transparent;}"
+            # 全局 QSS 给 QLineEdit 钉了 height:38px，页面局部只写 padding 会把搜索框撑成 48px；
+            # 这里显式压回 26+2 边框，与其它统计页的搜索框同高。
+            "QLineEdit{background:transparent;border:1px solid %(line)s;border-radius:8px;"
+            "padding:0 8px;color:%(fg)s;font-size:12px;"
+            "height:26px;min-height:26px;max-height:26px;}"
+            "QLineEdit:focus{border-color:%(accent)s;}"
+            "QScrollArea{background:transparent;border:none;}"
+            "QScrollArea > QWidget > QWidget{background:transparent;}"
+            "QScrollBar:vertical{width:7px;background:transparent;margin:2px 1px;}"
+            "QScrollBar::handle:vertical{background:rgba(128,128,128,0.28);"
+            "border-radius:3px;min-height:30px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
+            "QPushButton#bagCat{background:transparent;border:1px solid transparent;"
+            "border-radius:13px;color:%(sub)s;font-size:12px;font-weight:600;padding:0 8px;}"
+            "QPushButton#bagCat:hover{color:%(fg)s;background:%(sel)s;}"
+            "QPushButton#bagCat:checked{background:%(accent)s;color:#FFFFFF;}"
+            "QPushButton#bagScope{background:transparent;border:1px solid %(line)s;"
+            "border-radius:12px;color:%(sub)s;font-size:11.5px;padding:0 10px;}"
+            "QPushButton#bagScope:hover{color:%(fg)s;border-color:%(accent)s;}"
+            "QPushButton#bagScope:checked{background:%(accent)s;border-color:%(accent)s;"
+            "color:#FFFFFF;font-weight:600;}"
+            "QPushButton#bagPage{background:transparent;border:1px solid %(line)s;"
+            "border-radius:6px;color:%(sub)s;font-size:11.5px;padding:0 9px;}"
+            "QPushButton#bagPage:hover{color:%(fg)s;border-color:%(accent)s;}"
+            "QPushButton#bagPage:disabled{color:%(line)s;border-color:%(line)s;}"
+            "QPushButton#bagPageOn{background:%(accent)s;border:1px solid %(accent)s;"
+            "border-radius:6px;color:#FFFFFF;font-size:11.5px;font-weight:700;padding:0 9px;}"
+        ) % {"fg": fg, "sub": sub, "line": line, "sel": sel, "accent": accent}
+        pg.setStyleSheet(qss)
+        colors = self._bag_grid_colors()
+        for chk in (getattr(self, "bag_all_chk", None),
+                    getattr(self, "bag_hide_wear_chk", None)):
+            if chk is not None:
+                try:
+                    chk.set_colors(colors)
+                except Exception:
+                    pass
+        for row in (getattr(self, "_bag_rows", None) or {}).values():
+            try:
+                row.set_colors(colors)
+            except Exception:
+                pass
+        g = getattr(self, "bag_grid", None)
+        if g is not None:
+            g.update()
+
+    def _bag_refresh(self):
+        """重读本机 bag_stat.v4.db → 角色栏 / 网格全刷新（切到该页或点刷新时）。"""
+        mod = bag_stat
+        if mod is None:
+            self.bag_state.setText('背包统计模块不可用')
+            return
+        try:
+            path = mod.find_db(self._money_root())
+        except Exception:
+            path = ""
+        data = mod.load_db(path) if path else {
+            "ok": False, "path": "", "mtime": 0.0,
+            "error": "未找到茗伊背包统计库 bag_stat.v4.db（先在游戏里打开茗伊并扫描背包）",
+            "owners": [], "items": {}, "hold": {}, "wear": {}}
+        self._bag_path = path
+        self._bag_data = data
+        self._bag_desc_cache = {}
+        self._bag_equip_names_cache = None
+        self._bag_loaded = True
+        owners = data.get("owners") or []
+        keys = [o["key"] for o in owners]
+        self._bag_off = {k for k in (self.cfg.get("bag_roles_off") or []) if k in keys}
+        self._bag_sel = set(keys) - self._bag_off
+        self._bag_owner_names = {o["key"]: o["name"] for o in owners}
+        self._bag_owner_srv = {o["key"]: str(o.get("server") or "") for o in owners}
+        self._rebuild_bag_roles()
+        ld = mod.get_loader()
+        if ld is not None and not self._bag_icons_connected:
+            try:
+                ld.got.connect(self._on_bag_icon_got)
+                self._bag_icons_connected = True
+            except Exception:
+                pass
+        if not data.get("ok"):
+            self._bag_entries = []
+            self.bag_grid.set_items([])
+            self._rebuild_bag_pager(1)
+            self.bag_state.setText(data.get("error") or '没读到背包统计数据')
+            return
+        self._bag_page = 0
+        self._bag_apply()
+
+    def _rebuild_bag_roles(self):
+        """按最新 OwnerInfo 重建左侧角色勾选栏（保留已有勾选状态）。"""
+        owners = (self._bag_data or {}).get("owners") or []
+        try:
+            while self.bag_role_lay.count() > 1:
+                item = self.bag_role_lay.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
+                    w.deleteLater()
+        except Exception:
+            pass
+        self._bag_rows = {}
+        colors = self._bag_grid_colors()
+        for o in owners:
+            k = str(o.get("key") or "")
+            if not k:
+                continue
+            nm = str(o.get("name") or k)
+            srv = str(o.get("server") or "")
+            row = _BagCheckRow(("%s（%s）" % (nm, srv)) if srv else nm)
+            row.set_colors(colors)
+            row.setChecked(k in self._bag_sel)
+            row.clicked.connect(lambda _=False, x=k: self._bag_role_clicked(x))
+            self.bag_role_lay.insertWidget(self.bag_role_lay.count() - 1, row)
+            self._bag_rows[k] = row
+        self._bag_role_filter_changed(self.bag_role_search.text())
+        self._bag_sync_all_chk()
+
+    def _bag_role_clicked(self, key):
+        row = (getattr(self, "_bag_rows", None) or {}).get(key)
+        if row is None:
+            return
+        if row.isChecked():
+            self._bag_sel.add(key)
+            self._bag_off.discard(key)
+        else:
+            self._bag_sel.discard(key)
+            self._bag_off.add(key)
+        self._bag_sync_all_chk()
+        self._bag_persist_sel()
+        self._bag_page = 0
+        self._bag_apply()
+
+    def _bag_sync_all_chk(self):
+        rows = getattr(self, "_bag_rows", None) or {}
+        all_on = bool(rows) and all(r.isChecked() for r in rows.values())
+        chk = getattr(self, "bag_all_chk", None)
+        if chk is not None:
+            chk.blockSignals(True)
+            chk.setChecked(all_on)
+            chk.blockSignals(False)
+
+    def _bag_toggle_all(self):
+        chk = getattr(self, "bag_all_chk", None)
+        on = bool(chk is not None and chk.isChecked())
+        rows = getattr(self, "_bag_rows", None) or {}
+        for k, row in rows.items():
+            row.blockSignals(True)
+            row.setChecked(on)
+            row.blockSignals(False)
+        if on:
+            self._bag_sel = set(rows)
+            self._bag_off = set()
+        else:
+            self._bag_sel = set()
+            self._bag_off = set(rows)
+        self._bag_persist_sel()
+        self._bag_page = 0
+        self._bag_apply()
+
+    def _bag_persist_sel(self):
+        try:
+            self.cfg["bag_roles_off"] = sorted(self._bag_off)
+            self._save_cfg()
+        except Exception:
+            pass
+
+    def _bag_role_filter_changed(self, text):
+        q = str(text or "").strip().lower()
+        for row in (getattr(self, "_bag_rows", None) or {}).values():
+            try:
+                row.setVisible(not q or q in row.text().lower())
+            except Exception:
+                pass
+
+    def _bag_search_go(self):
+        self._bag_page = 0
+        self._bag_apply()
+
+    def _bag_search_changed(self, text):
+        if not str(text or "").strip():
+            self._bag_page = 0
+            self._bag_apply()
+
+    def _bag_pick_cat(self, name):
+        if name not in self.BAG_CATS:
+            return
+        self._bag_cat = name
+        self._bag_page = 0
+        self._bag_apply()
+
+    def _bag_pick_scope(self, key):
+        if key not in ("all", "bag", "bank"):
+            return
+        self._bag_scope = key
+        self.cfg["bag_scope"] = key
+        try:
+            self._save_cfg()
+        except Exception:
+            pass
+        self._bag_page = 0
+        self._bag_apply()
+
+    def _bag_toggle_hide_wear(self):
+        chk = getattr(self, "bag_hide_wear_chk", None)
+        on = bool(chk is not None and chk.isChecked())
+        self._bag_hide_wear = on
+        self.cfg["bag_hide_wear"] = on
+        try:
+            self._save_cfg()
+        except Exception:
+            pass
+        self._bag_page = 0
+        self._bag_apply()
+
+    def _bag_apply(self):
+        """按选中角色 + 分类 + 搜索词聚合，渲染当前页网格与分页条。"""
+        mod = bag_stat
+        data = self._bag_data
+        if mod is None or not data or not data.get("ok"):
+            return
+        self._bag_equip_names_cache = None
+        q = (self.bag_search.text() or "").strip()
+        try:
+            entries = mod.aggregate(
+                data, self._bag_sel, cat=self._bag_cat, query=q,
+                scope=getattr(self, "_bag_scope", "all"),
+                hide_wear=bool(getattr(self, "_bag_hide_wear", True)))
+        except Exception:
+            entries = []
+        self._bag_entries = entries
+        ps = self.BAG_PAGE_SIZE
+        pages = max(1, (len(entries) + ps - 1) // ps)
+        self._bag_page = max(0, min(int(getattr(self, "_bag_page", 0) or 0), pages - 1))
+        start = self._bag_page * ps
+        self.bag_grid.set_items(entries[start:start + ps])
+        try:
+            self.bag_scroll.verticalScrollBar().setValue(0)
+        except Exception:
+            pass
+        self._rebuild_bag_pager(pages)
+        self.bag_state.setText('已选 %d/%d 角色 · 共 %d 个结果 · 共 %d 页'
+                               % (len(self._bag_sel), len(getattr(self, "_bag_rows", {}) or {}),
+                                  len(entries), pages))
+
+    def _bag_goto(self, page):
+        ps = self.BAG_PAGE_SIZE
+        pages = max(1, (len(self._bag_entries) + ps - 1) // ps)
+        page = max(0, min(int(page), pages - 1))
+        if page == getattr(self, "_bag_page", 0):
+            return
+        self._bag_page = page
+        self._bag_apply()
+
+    def _rebuild_bag_pager(self, pages):
+        lay = getattr(self, "bag_pager", None)
+        if lay is None:
+            return
+        for w in list(getattr(self, "_bag_page_btns", None) or []):
+            try:
+                lay.removeWidget(w)
+                w.setParent(None)
+                w.deleteLater()
+            except Exception:
+                pass
+        self._bag_page_btns = []
+        if pages <= 1:
+            return
+        cur = int(getattr(self, "_bag_page", 0) or 0)
+
+        def add_btn(text, page, enabled=True, checked=False):
+            b = QPushButton(text)
+            b.setObjectName('bagPageOn' if checked else 'bagPage')
+            b.setEnabled(enabled)
+            b.setFixedHeight(24)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, p=page: self._bag_goto(p))
+            lay.addWidget(b)
+            self._bag_page_btns.append(b)
+            return b
+
+        add_btn('上一页', cur - 1, cur > 0)
+        nums = sorted({0, pages - 1} | set(range(max(0, cur - 2), min(pages, cur + 3))))
+        last = None
+        for i in nums:
+            if last is not None and i - last > 1:
+                dots = QLabel('…')
+                dots.setObjectName('hint')
+                lay.addWidget(dots)
+                self._bag_page_btns.append(dots)
+            add_btn(str(i + 1), i, True, i == cur)
+            last = i
+        add_btn('下一页', cur + 1, cur < pages - 1)
+
+    def _on_bag_icon_got(self, _sid):
+        try:
+            g = getattr(self, "bag_grid", None)
+            if g is not None and _qt_alive(g):
+                g.update()
+        except Exception:
+            pass
+
+    def _bag_pick_icon(self, item):
+        mod = bag_stat
+        if mod is None or not isinstance(item, dict):
+            return None
+        sid = item.get("sid") or ""
+        if not sid:
+            return None
+        try:
+            return mod.get_loader().get_pixmap(sid)
+        except Exception:
+            return None
+
+    def _bag_desc_raw(self, key):
+        """取物品详情原文（带颜色标记的 BagItems.desc 优先），按 key 缓存。"""
+        cache = self._bag_desc_cache
+        if key in cache:
+            return cache[key]
+        try:
+            raw = bag_stat.read_rich(self._bag_path, key) if (bag_stat and self._bag_path) else ""
+        except Exception:
+            raw = ""
+        cache[key] = raw or ""
+        return cache[key]
+
+    def _bag_is_equipment(self, item, raw=""):
+        """是否装备类物品（走配装属性页的装备详情模板）。"""
+        mod = bag_stat
+        if mod is None or not isinstance(item, dict):
+            return False
+        try:
+            if int(item.get("genre") or 0) not in (0, 7):
+                return False
+        except Exception:
+            return False
+        if not raw:
+            raw = self._bag_desc_raw(item.get("key"))
+        return "装备分数" in mod.desc_plain(raw)
+
+    def _bag_equip_names(self):
+        """当前已选角色持有/装备中的物品名集合（配装模板判套装件是否已穿）。"""
+        cache = getattr(self, "_bag_equip_names_cache", None)
+        if cache is not None:
+            return cache
+        names = set()
+        try:
+            data = self._bag_data or {}
+            hold = data.get("hold") or {}
+            wear = data.get("wear") or {}
+            items = data.get("items") or {}
+            sel = set(self._bag_sel or ())
+            for src in (hold, wear):
+                for ok, recs in src.items():
+                    if ok not in sel:
+                        continue
+                    for k, rec in (recs or {}).items():
+                        if src is hold:
+                            if not rec or not (int(rec[0] or 0) or int(rec[1] or 0)):
+                                continue
+                        elif not int(rec or 0):
+                            continue
+                        it = items.get(k) or {}
+                        try:
+                            if int(it.get("genre") or 0) not in (0, 7):
+                                continue
+                        except Exception:
+                            continue
+                        nm = str(it.get("name") or "").strip()
+                        if nm:
+                            names.add(nm)
+        except Exception:
+            names = set()
+        self._bag_equip_names_cache = names
+        return names
+
+    def _bag_tip_roles(self, key):
+        """该物品在已选角色中的分布：[(角色名, 区服, 背包数, 仓库数, 身上数)]，按总量降序。
+
+        数值跟随当前「全部/背包/仓库」口径与「隐藏身上装备」。
+        """
+        data = self._bag_data or {}
+        hold = data.get("hold") or {}
+        wear = data.get("wear") or {}
+        scope = getattr(self, "_bag_scope", "all")
+        hide = bool(getattr(self, "_bag_hide_wear", True))
+        parts = []
+        for ok in list(self._bag_sel or ()):
+            rec = (hold.get(ok) or {}).get(key) or (0, 0)
+            bg, bk = int(rec[0] or 0), int(rec[1] or 0)
+            wr = 0 if (hide or scope != "all") else int((wear.get(ok) or {}).get(key) or 0)
+            if scope == "bag":
+                bk, wr = 0, 0
+            elif scope == "bank":
+                bg, wr = 0, 0
+            if bg or bk or wr:
+                parts.append((str(self._bag_owner_names.get(ok) or ok),
+                              str((self._bag_owner_srv or {}).get(ok) or ""),
+                              bg, bk, wr))
+        parts.sort(key=lambda x: (-(x[2] + x[3] + x[4]), x[0]))
+        return parts
+
+    def _bag_role_cnt_text(self, bk, bg, wr):
+        """角色分布行里的数量文案，按当前位置口径与是否计身上装备。"""
+        scope = getattr(self, "_bag_scope", "all")
+        if scope == "bag":
+            return "背包x%d 总x%d" % (bg, bg)
+        if scope == "bank":
+            return "仓库x%d 总x%d" % (bk, bk)
+        s = "仓库x%d 背包x%d" % (bk, bg)
+        if wr:
+            s += " 身上x%d" % wr
+        return s + " 总x%d" % (bk + bg + wr)
+
+    def _bag_box_tip_html(self, item, raw):
+        """非装备物品悬停详情：固定深青卡片（照挂件页 BoxItemDialog，不随皮肤）。"""
+        q = 0
+        try:
+            q = max(0, min(6, int(item.get("quality") or 0)))
+        except Exception:
+            q = 0
+        nm = str(item.get("name") or "").strip()
+        qcol = {0: BOX_MUT, 1: "#FFFFFF", 2: "#00C848", 3: "#3BB8FF",
+                4: "#DB31DE", 5: "#FFA500", 6: "#FF5A5A"}.get(q, "#FFFFFF")
+
+        def _p(txt, color=BOX_FG, size=12, bold=False, mb=2, lh="135%"):
+            st = ("margin:0 0 %dpx 0;line-height:%s;color:%s;font-size:%dpx;"
+                  % (mb, lh, color, size))
+            if bold:
+                st += "font-weight:bold;"
+            return '<p style="%s">%s</p>' % (st, txt)
+
+        out = [_p(html.escape(nm), qcol, 14, True, mb=3)]
+
+        lines = bag_stat.rich_lines(raw) if (bag_stat and raw) else []
+        # 首行是游戏标题（物品名，可能带「精炼等级」同排）：去掉物品名，保留其余段
+        if lines:
+            head = lines[0]
+            head_txt = "".join(s[0] for s in head).strip()
+            if head_txt == nm:
+                lines = lines[1:]
+            elif head_txt.startswith(nm):
+                rest = []
+                removed = False
+                for t, rgb, font in head:
+                    if not removed:
+                        t2 = t.lstrip()
+                        if t2.startswith(nm):
+                            t2 = t2[len(nm):].lstrip(" \t：:")
+                            removed = True
+                        if t2.strip():
+                            rest.append((t2, rgb, font))
+                    elif t.strip():
+                        rest.append((t, rgb, font))
+                lines = ([rest] + lines[1:]) if rest else lines[1:]
+
+        def _seg(t, rgb, font):
+            e = html.escape(t)
+            if rgb:
+                try:
+                    r, g, b = [max(0, min(255, int(v))) for v in list(rgb)[:3]]
+                    if min(r, g, b) >= 240 or max(r, g, b) <= 12:
+                        return e                    # 纯白/纯黑：按正文色
+                    return '<span style="color:#%02X%02X%02X;">%s</span>' % (r, g, b, e)
+                except Exception:
+                    return e
+            if font == 105:
+                return '<span style="color:%s;">%s</span>' % (BOX_GRN, e)
+            if font in (100, 108, 163):
+                return '<span style="color:%s;">%s</span>' % (BOX_YEL, e)
+            if font == 101:
+                return '<span style="color:%s;">%s</span>' % (BOX_ORG, e)
+            if font in (102, 107, 165, 192):
+                return '<span style="color:%s;">%s</span>' % (BOX_MUT, e)
+            return e
+
+        bag_n = int(item.get("bag") or 0)
+        bank_n = int(item.get("bank") or 0)
+        wear_n = int(item.get("wear") or 0)
+        total_n = int(item.get("total") or 0)
+        scope = getattr(self, "_bag_scope", "all")
+        if scope == "bag":
+            _sp = "背包 <b>%d</b> · 合计 <b>%d</b>" % (bag_n, total_n)
+        elif scope == "bank":
+            _sp = "仓库 <b>%d</b> · 合计 <b>%d</b>" % (bank_n, total_n)
+        else:
+            _sp = "背包 <b>%d</b> · 仓库 <b>%d</b>" % (bag_n, bank_n)
+            if wear_n:
+                _sp += " · 身上 <b>%d</b>" % wear_n
+            _sp += " · 合计 <b>%d</b>" % total_n
+        summary = ('<span style="color:%s;">已选角色合计：</span>%s'
+                   % (BOX_MUT, _sp))
+        body = []
+        body_txt = []
+        put_summary = False
+        for ln in lines:
+            txt = "".join(s[0] for s in ln).strip()
+            if not txt:
+                continue
+            # 游戏操作提示行（按住Shift固定Tips…）不属于物品信息，不显示
+            if ("Shift" in txt and ("固定Tips" in txt or "快速获取" in txt
+                                    or "打开装备操作菜单" in txt)) \
+                    or txt.startswith("<Shift"):
+                continue
+            if txt.startswith("总数：") or txt.startswith("总数:"):
+                body.append(_p(summary))
+                body_txt.append("")
+                put_summary = True
+                continue
+            # 纯文本兜底（无字体标记）：按行首语义上色
+            if len(ln) == 1 and ln[0][1] is None and ln[0][2] is None:
+                if txt.startswith(("使用：", "使用:", "携带：", "携带:")):
+                    h = '<span style="color:%s;">%s</span>' % (BOX_GRN, html.escape(txt))
+                elif txt.startswith(("不可交易", "已绑定", "装备后绑定",
+                                     "拾取后绑定", "绑定后")):
+                    h = '<span style="color:%s;">%s</span>' % (BOX_MUT, html.escape(txt))
+                else:
+                    h = html.escape(txt)
+            else:
+                h = "".join(_seg(*s) for s in ln)
+            body.append(_p(h))
+            body_txt.append(txt)
+        if not put_summary:
+            pos = 0
+            while pos < len(body_txt) and body_txt[pos].startswith(
+                    ("不可交易", "已绑定", "装备后绑定", "拾取后绑定", "绑定")):
+                pos += 1
+            body.insert(min(pos, len(body)), _p(summary))
+        if len(body) > 64:
+            body = body[:64] + [_p("…", BOX_MUT)]
+        out.extend(body)
+
+        roles = self._bag_tip_roles(item.get("key"))
+        if roles:
+            out.append(_p("— 角色分布 —", BOX_MUT, 11, mb=2))
+            for name, srv, bg, bk, wr in roles[:12]:
+                disp = html.escape("%s（%s）" % (name, srv) if srv else name)
+                out.append(_p('%s&nbsp;&nbsp;<span style="color:%s;">%s</span>'
+                              % (disp, BOX_MUT,
+                                 self._bag_role_cnt_text(bk, bg, wr))))
+            if len(roles) > 12:
+                out.append(_p("… 等 %d 个角色" % len(roles), BOX_MUT))
+        out.append('<p style="margin:0;font-size:4px;">&nbsp;</p>')
+        return '<div style="color:%s;">%s</div>' % (BOX_FG, "".join(out))
+
+    def _bag_equip_tip_html(self, item, raw):
+        """装备物品悬停详情：照配装属性页装备详情模板（固定深色，不随皮肤）。"""
+        C = self._PZ_DT
+        key = item.get("key")
+        plain = bag_stat.desc_plain(raw) if (bag_stat and raw) else ""
+        mx = 0
+        m = re.search(r"(?:装备栏精炼|精炼等级)\s*[：:]?\s*(\d+)\s*/\s*(\d+)", plain)
+        if m:
+            try:
+                mx = int(m.group(2))
+            except Exception:
+                mx = 0
+        st = 0
+        try:
+            smap = (self._bag_data or {}).get("strength") or {}
+            for ok in list(self._bag_sel or ()):
+                try:
+                    st = max(st, int((smap.get(ok) or {}).get(key) or 0))
+                except Exception:
+                    continue
+        except Exception:
+            st = 0
+        s = {
+            "name": str(item.get("name") or ""),
+            "strength": st,
+            "max_strength": mx,
+            "desc": raw,
+            "quality": int(item.get("quality") or 0),
+            "stones": [], "small_ench": [], "big_ench": [],
+        }
+        h = self._pz_detail_html(s, self._bag_equip_names()) or ""
+        extra = []
+        bag_n = int(item.get("bag") or 0)
+        bank_n = int(item.get("bank") or 0)
+        wear_n = int(item.get("wear") or 0)
+        total_n = int(item.get("total") or 0)
+        scope = getattr(self, "_bag_scope", "all")
+        if scope == "bag":
+            _cnt = "背包 %d · 合计 %d" % (bag_n, total_n)
+        elif scope == "bank":
+            _cnt = "仓库 %d · 合计 %d" % (bank_n, total_n)
+        else:
+            _cnt = "背包 %d · 仓库 %d" % (bag_n, bank_n)
+            if wear_n:
+                _cnt += " · 身上 %d" % wear_n
+            _cnt += " · 合计 %d" % total_n
+        extra.append(
+            '<div style="margin:4px 0 0 0;line-height:150%%;font-size:13px;">'
+            '<span style="color:%s;">已选角色合计：</span>'
+            '<span style="color:%s;">%s</span></div>'
+            % (C["cyan"], C["white"], _cnt))
+        roles = self._bag_tip_roles(key)
+        if roles:
+            extra.append('<div style="margin:3px 0 0 0;line-height:150%%;'
+                         'font-size:12px;"><span style="color:%s;">'
+                         '— 角色分布 —</span></div>' % C["gray"])
+            for name, srv, bg, bk, wr in roles[:12]:
+                disp = html.escape("%s（%s）" % (name, srv) if srv else name)
+                extra.append(
+                    '<div style="margin:0;line-height:150%%;font-size:12px;">'
+                    '<span style="color:%s;">%s</span>'
+                    '<span style="color:%s;">　%s</span></div>'
+                    % (C["white"], disp, C["gray"],
+                       self._bag_role_cnt_text(bk, bg, wr)))
+            if len(roles) > 12:
+                extra.append('<div style="margin:0;line-height:150%;font-size:12px;">'
+                             '<span style="color:%s;">… 等 %d 个角色</span></div>'
+                             % (C["gray"], len(roles)))
+        if h:
+            h = h + "".join(extra)
+        return h
+
+    def _bag_tip_build(self, item):
+        """悬停物品格 → (html, mode)：装备走配装模板，其余走挂件卡片（均固定样式）。"""
+        if bag_stat is None or not isinstance(item, dict):
+            return ("", "box")
+        try:
+            raw = self._bag_desc_raw(item.get("key"))
+            if self._bag_is_equipment(item, raw):
+                return (self._bag_equip_tip_html(item, raw), "equip")
+            return (self._bag_box_tip_html(item, raw), "box")
+        except Exception:
+            return ("", "box")
+
 
     # ── 宠物大全页（离线图鉴 + 成就反推拥有 + 手动标记）─────────────────────
     def _pet_role_key(self):
@@ -35561,6 +37341,10 @@ class MainWindow(QMainWindow):
             self._dg_loaded = True
             self._dg_refresh()
             self._dg_apply_style()
+        if name == "背包统计" and not getattr(self, "_bag_loaded", False):
+            self._bag_refresh()
+        if name == "任务统计" and not getattr(self, "_task_loaded", False):
+            self._task_refresh()
 
     def _snap_menu_style(self):
         m = QMenu(self)
@@ -45594,7 +47378,7 @@ class MainWindow(QMainWindow):
         """窗口缩放 / 最大化 / 侧栏收起展开后，统一触发各依赖宽度的页面重排。"""
         if not _qt_alive(self):
             return
-        for fn in (self._char_fit_cards, self._align_all_logs, self._snap_fit_columns):
+        for fn in (self._char_fit_cards, self._align_all_logs, self._snap_fit_columns, self._task_fit_columns):
             try:
                 fn()
             except Exception:

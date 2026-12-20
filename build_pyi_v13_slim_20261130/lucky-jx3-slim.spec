@@ -183,6 +183,8 @@ a = Analysis(
         'winrt.windows.media.ocr',
         'pet_ocr',
         'money_source_infer',
+        'bag_stat',
+        'task_stat',
     ],
     hookspath=[],
     hooksconfig={},
