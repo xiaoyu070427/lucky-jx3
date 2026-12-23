@@ -238,8 +238,10 @@ class AchCard:
         f_head = _font(HEI_FAMILIES, 30)
         p.fillPath(_center_path(f_head, "隐元秘鉴", 428, 45), ink)
 
-        # 自定义图标（可选）
+        # 自定义图标（可选）：先把底图里烘焙的示例图标擦掉，否则它会在
+        # 自定义图标的上边/左边露出几像素蓝边，看着像图标和边框错位
         if icon_path:
+            AchCard._clear_base_icon(p, base)
             AchCard._draw_icon(p, icon_path)
 
         # 点数：原站固定 40、字号 39、最宽 55
@@ -276,6 +278,30 @@ class AchCard:
                 AchCard._fallback_stamp(p)
         p.end()
         return img
+
+    @staticmethod
+    def _clear_base_icon(p, base):
+        """擦掉底图里烘焙的示例图标（输出坐标 x119..221, y69..171）。
+
+        自定义图标画在 (121,75,103,103) 且带 4px 青框，盖不全底图那张
+        示例图标，会在上方多出约 6px、左侧多出 2px 的蓝/青边，看起来
+        像图标偏移了。逐行用同一行的纸面颜色填平，保留底图明暗渐变。
+        """
+        x0, y0, x1, y1 = 114, 66, 226, 176
+        p.save()
+        p.setPen(Qt.NoPen)
+        if not base.isNull():
+            src = base.rect().adjusted(18, 19, -42, -23)
+            bi = base.toImage()
+            for y in range(y0, y1 + 1):
+                sy = 19 + int(round((y + 0.5) * src.height() / float(AchCard.H)))
+                sy = max(0, min(bi.height() - 1, sy))
+                col = bi.pixelColor(74, sy)
+                p.fillRect(QRectF(x0, y, x1 - x0 + 1, 1), col)
+        else:
+            p.fillRect(QRectF(x0, y0, x1 - x0 + 1, y1 - y0 + 1),
+                       QColor("#deddd5"))
+        p.restore()
 
     @staticmethod
     def _draw_icon(p, icon_path):

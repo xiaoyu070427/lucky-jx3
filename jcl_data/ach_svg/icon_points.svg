@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44">
+  <defs>
+    <linearGradient id="silverBody" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#eceae2"/>
+      <stop offset="40%" stop-color="#b4b2a9"/>
+      <stop offset="75%" stop-color="#7c7a72"/>
+      <stop offset="100%" stop-color="#595750"/>
+    </linearGradient>
+    <linearGradient id="silverWing" x1="0%" y1="0%" x2="100%" y2="40%">
+      <stop offset="0%" stop-color="#dad8cf"/>
+      <stop offset="55%" stop-color="#9b9990"/>
+      <stop offset="100%" stop-color="#5e5c55"/>
+    </linearGradient>
+    <linearGradient id="silverLeg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#94928a"/>
+      <stop offset="100%" stop-color="#4e4c46"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Main silhouette: ancient winged bronze vessel / JX3 achievement emblem -->
+  <g stroke="#3d3b36" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Top finial knob -->
+    <path d="M 18.2,11.8 L 19.3,7.2 L 22.8,7.2 L 23.2,11.8 Z" fill="url(#silverBody)"/>
+
+    <!-- Right sweeping wing / banner plume -->
+    <path d="M 23.8,14.2
+             Q 29.5,8.5 38.8,13.6
+             Q 34.5,16.5 29.2,16.8
+             L 27.6,18.2
+             L 24.4,17.2 Z"
+          fill="url(#silverWing)"/>
+
+    <!-- Left small projecting rim / lip ear -->
+    <path d="M 15.2,14.2
+             Q 10.6,12.5 7.4,14.8
+             Q 10.8,16.6 14.8,16.8 Z"
+          fill="url(#silverWing)"/>
+
+    <!-- Legs (two sturdy tripod legs slightly splayed) -->
+    <path d="M 15.6,27.8 L 14.8,36.8 L 17.6,37.0 L 18.8,29.5 Z" fill="url(#silverLeg)"/>
+    <path d="M 24.4,29.2 L 25.4,37.4 L 28.2,37.1 L 27.4,27.6 Z" fill="url(#silverLeg)"/>
+
+    <!-- Vessel body (rounded belly with silver metallic gleam) -->
+    <path d="M 13.8,14.5
+             L 27.2,14.5
+             Q 28.8,17.8 27.8,24.8
+             Q 27.0,29.6 21.5,30.2
+             Q 15.8,29.8 14.6,24.8
+             Q 13.6,19.2 13.8,14.5 Z"
+          fill="url(#silverBody)"/>
+  </g>
+
+  <!-- Subtle engraved shoulder band & highlight crescent -->
+  <path d="M 14.6,19.2 L 27.2,19.2" fill="none" stroke="#5c5a53" stroke-width="1.05" stroke-opacity="0.7"/>
+  <path d="M 15.8,16.3 L 25.5,16.3" fill="none" stroke="#f7f5ee" stroke-width="1.15" stroke-opacity="0.85"/>
+  <ellipse cx="19.8" cy="23.2" rx="3.2" ry="4.2" fill="#f7f5ee" fill-opacity="0.32"/>
+  <path d="M 26.2,13.6 Q 31.0,10.8 36.2,13.4" fill="none" stroke="#efede5" stroke-width="0.9" stroke-opacity="0.65"/>
+</svg>

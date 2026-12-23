@@ -268,7 +268,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "1.18"
+APP_VER = "1.19"
 
 # 角色信息页右上角问号的说明（原先分散在「免费刷新 / 全部刷新 / 角色管理」三个按钮的
 # 悬停提示里，2026-11-21 按要求合并到整行最末的一枚问号上；
@@ -481,9 +481,18 @@ QComboBox QAbstractItemView { background: #FBF9F4; color: #26221C;
     padding: 4px; outline: 0; }
 QComboBox QAbstractItemView::item { padding: 5px 8px; border-radius: 6px; }
 QComboBox QAbstractItemView::item:selected { background: #E7E1D4; color: #16130F; }
+/* 鼠标悬停预选：比当前选中浅一档，移动时能看到即将选中的项 */
+QComboBox QAbstractItemView::item:hover { background: #EFE9DC; color: #16130F; }
 QPushButton#chip { background: rgba(22,19,15,0.05); border: 1px solid transparent; color: #3E3A34; }
 QPushButton#chip:hover { background: rgba(22,19,15,0.09); }
 QPushButton#chip:checked { background: #5B554C; border: 1px solid #5B554C; color: #F7F4ED; }
+/* 隐元秘鉴「难易分析」开关：激活才显示资历宝典难度行；锁死内容高 28px（含 2px 边框=30px，与筛选框齐平） */
+QPushButton#diffToggle { background: rgba(0,0,0,0.034); border: 1px solid rgba(0,0,0,0.082);
+    border-radius: 8px; color: #26221C; padding: 0;
+    height: 28px; min-height: 28px; max-height: 28px; }
+QPushButton#diffToggle:hover { background: rgba(0,0,0,0.06); border-color: rgba(0,0,0,0.16); }
+QPushButton#diffToggle:checked { background: #E7E1D4; border: 1px solid rgba(22,19,15,0.44);
+    color: #16130F; font-weight: 700; }
 QTextEdit#log { background: #F7F4ED; border: 1px solid rgba(22,19,15,0.12); color: #26221C; }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal { background: rgba(22,19,15,0.20); }
 QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { background: rgba(22,19,15,0.36); }
@@ -706,11 +715,23 @@ QPushButton#snapSeg:hover, QPushButton#boxTab:hover, QPushButton#subTab:hover {
 QPushButton#snapSeg:checked, QPushButton#boxTab:checked, QPushButton#subTab:checked {
     background: #5B554C; border: 1px solid #5B554C; color: #F7F4ED; font-weight: 600;
 }
+/* 竖排页签窄列：左右内边距收小，四个字也放得下 */
+QWidget#boxTabBar QPushButton#boxTab {
+    /* 横着的 74×30 框整个竖过来：30×74，圆角/字号沿用原样式 */
+    padding: 0 0; min-width: 30px; max-width: 30px;
+    min-height: 74px; max-height: 74px; height: 74px;
+}
+/* 隐元密鉴筛选栏下拉：右侧给自绘箭头留位置，悬停与全局下拉统一 */
+QComboBox#boxCombo { padding: 0 22px 0 10px; }
+QComboBox#boxCombo:hover { background: #F2EEE4; border-color: rgba(22,19,15,0.22); }
+QComboBox#boxCombo QAbstractItemView { background: #FBF9F4; border: 1px solid rgba(22,19,15,0.18); color: #26221C; selection-background-color: #E7E1D4; selection-color: #16130F; }
+QComboBox#boxCombo QAbstractItemView::item:selected { background: #E7E1D4; color: #16130F; }
+QComboBox#boxCombo QAbstractItemView::item:hover { background: #EFE9DC; color: #16130F; }
 /* 统一全站顶部下拉选择框（按宠物大全 SelectBox 风格：30px 高、9px 圆角、纸白底） */
 QComboBox#qiyuCombo {
     background: #FCFBF8; border: 1px solid rgba(22,19,15,0.12);
     border-radius: 9px; color: #26221C; font-size: 13px;
-    padding: 0 26px 0 10px; height: 30px; min-height: 30px; max-height: 30px;
+    padding: 0 26px 0 10px; height: 28px; min-height: 28px; max-height: 28px;
 }
 QComboBox#qiyuCombo:hover {
     background: #F2EEE4; border-color: rgba(22,19,15,0.22);
@@ -847,8 +868,9 @@ QLineEdit:focus, QLineEdit#charInput:focus, QLineEdit#examInput:focus {
 QLineEdit:disabled { background: #2E2A24 !important; border-color: #423C33 !important; }
 QComboBox, QAbstractItemView {
     background: #2E2A24 !important; border: 1px solid #514A3E !important; }
-QComboBox:hover, QComboBox#boxCombo:hover { background: #38332B !important; }
-QComboBox QAbstractItemView::item:hover { background: #413B31 !important; }
+QComboBox:hover, QComboBox#boxCombo:hover { background: #38332B !important; border-color: #6A6051 !important; }
+QComboBox QAbstractItemView::item:hover, QComboBox#boxCombo QAbstractItemView::item:hover { background: #413B31 !important; color: #F1EADF; }
+QComboBox#boxCombo QAbstractItemView { selection-background-color: #3D362C; selection-color: #F1EADF; }
 QFrame#flowSteps { background: #2E2A24 !important; border: 1px solid #514A3E !important; }
 QFrame#noticeState, QPushButton#noticeBtn {
     background: #2E2A24 !important; border: 1px solid #514A3E !important; }
@@ -894,6 +916,80 @@ QLabel#charCardImg { background: #2E2A24 !important; }
 QLabel#charArtScore, QLabel#charArtState,
 QLabel#charArtState[on="0"], QLabel#charArtState[on="1"],
 QLabel#charArtState[on="3"] { color: #EDE5D6 !important; }
+
+/* ═══ 2026-12-21：玄夜全站切换框统一铜金系 ═══
+   与名剑大会「我的战绩 / 排行榜」同款：选中 = 铜金实底 #C6A66C + 深字；
+   未选中 = 深底 #24211D + 铜金描边 #8A744C + 铜金字 #D2B37A。
+   覆盖：快照页签(snapSeg) / 隐元密鉴页签(boxTab) / 三榜页签(jjcRankTab) /
+   我的战绩·排行榜(jjcViewTab) / 正式服·测试服等(segBtn) / 帧率预设(fpsPreset) /
+   记账周期(ledgerSeg, ledgerRange) / 收支(ledgerKindBtn) / 科举开关(examToggle) /
+   配装筛选(pdBtn[seg]) / 筛选胶囊(chip) / 小开关(miniBtn:checked)。 */
+QPushButton#snapSeg, QPushButton#boxTab, QPushButton#subTab,
+QPushButton#jjcViewTab, QPushButton#jjcRankTab, QPushButton#segBtn,
+QPushButton#fpsPreset, QPushButton#ledgerSeg, QPushButton#ledgerRange,
+QPushButton#ledgerKindBtn, QPushButton#examToggle {
+    background: #24211D; border: 1px solid #8A744C; color: #D2B37A;
+}
+QPushButton#snapSeg:hover, QPushButton#boxTab:hover, QPushButton#subTab:hover,
+QPushButton#jjcViewTab:hover, QPushButton#jjcRankTab:hover, QPushButton#segBtn:hover,
+QPushButton#fpsPreset:hover, QPushButton#ledgerSeg:hover, QPushButton#ledgerRange:hover,
+QPushButton#ledgerKindBtn:hover, QPushButton#examToggle:hover {
+    background: #2F2B25; border-color: #C6A66C; color: #EAD7AE;
+}
+QPushButton#snapSeg:checked, QPushButton#boxTab:checked, QPushButton#subTab:checked,
+QPushButton#jjcViewTab:checked, QPushButton#jjcRankTab:checked, QPushButton#segBtn:checked,
+QPushButton#fpsPreset:checked, QPushButton#ledgerSeg:checked, QPushButton#ledgerRange:checked,
+QPushButton#ledgerKindBtn:checked, QPushButton#examToggle:checked,
+QPushButton#miniBtn:checked {
+    background: #C6A66C; border: 1px solid #C6A66C; color: #21180A; font-weight: 700;
+}
+QPushButton#snapSeg:checked:hover, QPushButton#boxTab:checked:hover, QPushButton#subTab:checked:hover,
+QPushButton#jjcViewTab:checked:hover, QPushButton#jjcRankTab:checked:hover, QPushButton#segBtn:checked:hover,
+QPushButton#fpsPreset:checked:hover, QPushButton#ledgerSeg:checked:hover, QPushButton#ledgerRange:checked:hover,
+QPushButton#ledgerKindBtn:checked:hover, QPushButton#examToggle:checked:hover,
+QPushButton#miniBtn:checked:hover {
+    background: #D2B37A; border: 1px solid #D2B37A; color: #21180A;
+}
+QPushButton#ledgerKindBtn:checked[kind="in"], QPushButton#ledgerKindBtn:checked[kind="out"] {
+    background: #C6A66C; border: 1px solid #C6A66C; color: #21180A; font-weight: 700;
+}
+/* 配装筛选（收藏 / 未完成）：noir 上面有 !important 基础规则，这里同样带 !important 才压得住 */
+QPushButton#pdBtn[seg="1"] {
+    background: #24211D !important; border: 1px solid #8A744C !important; color: #D2B37A !important;
+}
+QPushButton#pdBtn[seg="1"]:hover {
+    background: #2F2B25 !important; border-color: #C6A66C !important; color: #EAD7AE !important;
+}
+QPushButton#pdBtn[seg="1"]:checked {
+    background: #C6A66C !important; border: 1px solid #C6A66C !important;
+    color: #21180A !important; font-weight: 700;
+}
+QPushButton#pdBtn[seg="1"]:checked:hover {
+    background: #D2B37A !important; border-color: #D2B37A !important; color: #21180A !important;
+}
+/* 筛选胶囊 chip：同样有 !important 底规则 */
+QPushButton#chip {
+    background: #24211D !important; border: 1px solid #8A744C !important; color: #D2B37A !important;
+}
+QPushButton#chip:hover {
+    background: #2F2B25 !important; border-color: #C6A66C !important; color: #EAD7AE !important;
+}
+QPushButton#chip:checked {
+    background: #C6A66C !important; border: 1px solid #C6A66C !important;
+    color: #21180A !important; font-weight: 700;
+}
+/* 隐元秘鉴「难易分析」开关：与筛选胶囊同铜金系，锁高 30px 外框 */
+QPushButton#diffToggle {
+    background: #24211D !important; border: 1px solid #8A744C !important; color: #D2B37A !important;
+    padding: 0 !important; height: 28px !important; min-height: 28px !important; max-height: 28px !important;
+}
+QPushButton#diffToggle:hover {
+    background: #2F2B25 !important; border-color: #C6A66C !important; color: #EAD7AE !important;
+}
+QPushButton#diffToggle:checked {
+    background: #C6A66C !important; border: 1px solid #C6A66C !important;
+    color: #21180A !important; font-weight: 700;
+}
 """
 
 DEFAULT_SKIN = "ink"
@@ -1052,6 +1148,10 @@ class TipController(QObject):
                    QEvent.ApplicationDeactivate):
             if _qt_alive(self.card) and self.card.isVisible():
                 self.card.hide()
+            try:
+                bag_tip_hide()
+            except Exception:
+                pass
         return False
 
     def show_at(self, global_pos, text, dx=16, dy=22):
@@ -1138,6 +1238,22 @@ def round_combo_popup(cmb):
     try:
         v = cmb.view()
         round_popup(v.window() if v is not None else None)
+    except Exception:
+        pass
+
+
+def combo_fit_popup(cmb, pad=48):
+    """按最长一项给下拉弹层定宽，别把「巴蜀·25人普通龙渊泽」截成「巴蜀...」。
+
+    只动弹层宽度，不动按钮本身：按钮窄一点没关系，展开后要能看全。
+    """
+    try:
+        fm = cmb.fontMetrics()
+        w = max([fm.horizontalAdvance(cmb.itemText(i))
+                 for i in range(cmb.count())] or [0])
+        v = cmb.view()
+        if v is not None and w > 0:
+            v.setMinimumWidth(w + pad)
     except Exception:
         pass
 
@@ -3097,8 +3213,8 @@ BAIDU_OCR_FREE = 1000          # 个人认证每月免费次数
 BAIDU_CONSOLE_URL = "https://console.bce.baidu.com/ai/#/ai/ocr/overview/index"
 
 # 内置（默认）密钥：用户什么都不填就能用；设置页里填自己的会覆盖这一组
-DEFAULT_BAIDU_AK = "cFXxKlr2mmC7U5USGAEq6xTy"
-DEFAULT_BAIDU_SK = "8jUGgKzfaiIcaVyQsKKC8NEpWOOIMWv0"
+DEFAULT_BAIDU_AK = os.environ.get("JX3_BAIDU_AK", "")
+DEFAULT_BAIDU_SK = os.environ.get("JX3_BAIDU_SK", "")
 
 # 密钥放模块级：识别都在工作线程里跑，拿不到主窗口的 cfg
 BAIDU_KEYS = {"ak": "", "sk": ""}
@@ -8891,8 +9007,10 @@ class QiyuDetailDialog(QDialog):
         box = QFrame()
         box.setObjectName("qiyuDetailSec")
         box.setStyleSheet(
-            "QFrame#qiyuDetailSec{background:rgba(255,255,255,0.028);"
-            "border:1px solid rgba(255,255,255,0.055);border-radius:9px;}")
+            "QFrame#qiyuDetailSec{background:%s;"
+            "border:1px solid %s;border-radius:9px;}" % (
+                self._qss("rgba(255,255,255,0.028)", "rgba(22,19,15,0.035)"),
+                self._qss("rgba(255,255,255,0.055)", "rgba(22,19,15,0.13)")))
         bv = QVBoxLayout(box)
         bv.setContentsMargins(11, 9, 11, 10)
         bv.setSpacing(6)
@@ -9920,6 +10038,485 @@ class _JjcDialogBase(QDialog):
     def mouseMoveEvent(self, e):
         if self._drag is not None and e.buttons() & Qt.LeftButton:
             self.move(e.globalPosition().toPoint() - self._drag)
+
+
+class _ZiliRoleCardWorker(QThread):
+    """异步拉取资历榜角色名片图、获赞数、装分/等级/在线状态及同账号绑定角色。"""
+    done = Signal(dict)
+
+    def __init__(self, role_row, parent=None, ticket=""):
+        super().__init__(parent)
+        self.row = dict(role_row or {})
+        self._ticket = str(ticket or "").strip()
+
+    def run(self):
+        r = self.row
+        res = {
+            "card_path": "",
+            "card_err": "",
+            "like": None,
+            "badge": {},
+            "stranger": {},
+            "bound_roles": [],
+            "rank_txt": "",
+            "jjc_score": None,
+            "errors": [],
+        }
+        rid = str(r.get("role_id") or "").strip()
+        pid = str(r.get("person_id") or "").strip()
+        name = str(r.get("name") or "").strip()
+        zone = str(r.get("zone_name") or "").strip()
+        server = str(r.get("server_name") or "").strip()
+        ticket = self._ticket
+        if not ticket:
+            try:
+                if tuilan_rank is not None:
+                    ticket = str(tuilan_rank.resolve_token() or "").strip()
+            except Exception:
+                ticket = ""
+
+        # 1) 推栏高清名片图 + 获赞数（免 ticket 亦可）
+        cache_path = ""
+        if rid and server:
+            try:
+                base_dir = os.path.join(
+                    os.environ.get("APPDATA") or os.path.expanduser("~"),
+                    "JX3KeyMover", "zili_card_cache")
+                os.makedirs(base_dir, exist_ok=True)
+                safe_rid = re.sub(r"[^0-9A-Za-z_-]", "", rid) or "unknown"
+                cache_path = os.path.join(base_dir, safe_rid + ".png")
+                cd = pvp_card_direct(rid, server, zone=zone, ticket=ticket,
+                                     save_path=cache_path, timeout=10)
+                if isinstance(cd, dict):
+                    res["like"] = cd.get("like")
+                    if cd.get("ok") and cd.get("avatar_file") and os.path.isfile(cd["avatar_file"]):
+                        res["card_path"] = cd["avatar_file"]
+                    elif cd.get("ok") and os.path.isfile(cache_path):
+                        res["card_path"] = cache_path
+                    else:
+                        res["card_err"] = str(cd.get("err") or "")
+                        if os.path.isfile(cache_path):
+                            res["card_path"] = cache_path
+            except Exception as e:
+                res["card_err"] = str(e)[:40]
+
+        # 2) 同推栏账号绑定角色（免 ticket）→ 顺便拿该角色的 SK01 globalRoleId
+        ggid = ""
+        if pid:
+            try:
+                roles = pvp_person_role(pid, timeout=10) or []
+                res["bound_roles"] = roles
+                for cand in roles:
+                    if not isinstance(cand, dict):
+                        continue
+                    c_rid = str(cand.get("roleid") or cand.get("roleId") or cand.get("gameRoleId") or "").strip()
+                    c_nm = str(cand.get("name") or "").strip()
+                    c_srv = str(cand.get("server") or "").split("/")[-1].strip()
+                    if (rid and c_rid == rid) or (name and c_nm == name and (not server or not c_srv or c_srv == server)):
+                        ggid = str(cand.get("global_id") or cand.get("globalRoleId") or cand.get("gameGlobalRoleId") or cand.get("sk") or "").strip()
+                        if ggid:
+                            break
+            except Exception as e:
+                res["errors"].append("绑定角色：" + str(e)[:30])
+
+        # 2b) 推栏原生 JJC 接口（免 ticket）：补 SK01 global_role_id + 段位 + MMR
+        zone_j = zone or (_pvp_zone_of(server) if server else "")
+        if server and rid.isdigit() and len(rid) <= 9:
+            try:
+                import jjc_rank as _jr
+                _ind = _jr.indicator(rid, zone_j, server, 3) or {}
+                _perf = _ind.get("performance") or {}
+                _mmr = _as_int(_perf.get("mmr"))
+                if _mmr:
+                    res["jjc_score"] = _mmr
+                _gid = str(((_ind.get("role_info") or {}).get("global_role_id") or "")).strip()
+                if _gid and not ggid:
+                    ggid = _gid
+                if ggid:
+                    _rk = str(_jr.badge_rank(ggid, rid, zone_j, server) or "").strip()
+                    if _rk and _rk not in ("-", "—", "–", "－"):
+                        res["rank_txt"] = _rk
+            except Exception:
+                pass
+
+        # 3) 推栏徽章：装分 / 资历 / 段位 / 等级
+        if ticket and server and (rid or ggid):
+            try:
+                bd = pvp_badge(ticket, server, game_role_id=rid or None,
+                               game_global_role_id=ggid or None, zone=zone_j or None, timeout=10)
+                if isinstance(bd, dict):
+                    res["badge"] = bd
+                    if not ggid:
+                        ggid = str(bd.get("gameGlobalRoleId") or bd.get("globalRoleId") or bd.get("global_id") or "").strip()
+                    if not res["rank_txt"]:
+                        _brk = str(bd.get("rank_txt") or "").strip()
+                        if _brk and _brk not in ("-", "—", "–", "－"):
+                            res["rank_txt"] = _brk
+            except Exception as e:
+                res["errors"].append("徽章：" + str(e)[:30])
+
+        # 4) 推栏陌生人实时状态：在线 / 等级 / 体型 / 阵营 / 地图（需 SK01 globalRoleId）
+        if ticket and server and ggid:
+            try:
+                st = pvp_stranger_role(ticket, server, ggid, timeout=10)
+                if isinstance(st, dict):
+                    res["stranger"] = st
+            except Exception as e:
+                res["errors"].append("实时状态：" + str(e)[:30])
+
+        self.done.emit(res)
+
+
+class ZiliRoleCardDialog(_JjcDialogBase):
+    """资历排行榜点击头像弹出：名片图 + 个人信息 + 同账号角色（无嵌套框精简版）。"""
+
+    def __init__(self, parent, role_row, demo_data=None):
+        super().__init__(parent, width=616)
+        self.role = dict(role_row or {})
+        self._worker = None
+        self._build_ui()
+        if demo_data is not None:
+            self._apply_data(demo_data)
+        else:
+            self._start_load()
+
+    def _hairline(self, vertical=False):
+        q = self._qss
+        ln = QFrame()
+        if vertical:
+            ln.setFixedWidth(1)
+            ln.setFixedHeight(32)
+        else:
+            ln.setFixedHeight(1)
+        ln.setStyleSheet(
+            f"background:{q('rgba(255,255,255,0.08)', 'rgba(22,19,15,0.09)')};border:none;")
+        return ln
+
+    def _build_ui(self):
+        q = self._qss
+        r = self.role
+        nm = str(r.get("name") or "—")
+        rank = int(r.get("rank") or 0)
+        force = str(r.get("force") or "—").strip() or "—"
+        srv = str(r.get("server") or "").strip() or "—"
+        val_txt = str(r.get("value") or r.get("value_raw") or "—")
+        try:
+            if val_txt.isdigit():
+                val_txt = f"{int(val_txt):,}"
+        except Exception:
+            pass
+
+        # ── 主体两栏：左名片大图（贯穿全高），右无框排版信息 ──
+        body = QHBoxLayout()
+        body.setContentsMargins(2, 2, 0, 2)
+        body.setSpacing(20)
+
+        # 左栏：无外框圆角名片图 + 底部轻量获赞文字
+        left = QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(8)
+
+        self.lb_card_img = QLabel("正在加载名片…")
+        self.lb_card_img.setAlignment(Qt.AlignCenter)
+        self.lb_card_img.setWordWrap(True)
+        self.lb_card_img.setFixedSize(222, 304)
+        self.lb_card_img.setStyleSheet(
+            f"background:{q('rgba(255,255,255,0.035)', 'rgba(22,19,15,0.04)')};"
+            f"color:{q('#8E98A8', '#7B7163')};font-size:12px;"
+            "border:none;border-radius:10px;")
+        left.addWidget(self.lb_card_img, 0, Qt.AlignTop)
+
+        cap = QHBoxLayout()
+        cap.setContentsMargins(2, 0, 2, 0)
+        cap.setSpacing(6)
+        self.lb_like = QLabel("获赞 —")
+        self.lb_like.setStyleSheet(
+            f"color:{q('#E5C982', '#8A6A22')};font-size:11.5px;font-weight:700;")
+        cap.addWidget(self.lb_like)
+        cap.addStretch(1)
+        self.lb_card_tag = QLabel("推栏名片")
+        self.lb_card_tag.setStyleSheet(
+            f"color:{q('#757F90', '#8E8475')};font-size:11px;")
+        cap.addWidget(self.lb_card_tag)
+        left.addLayout(cap)
+        left.addStretch(1)
+        body.addLayout(left)
+
+        # 右栏：直接排版在弹窗底色上，仅用细分割线划分层级
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+
+        # 1) 头部：角色名 + 名次胶囊 + 在线状态 + 关闭按钮
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        lb_nm = QLabel(nm)
+        lb_nm.setStyleSheet(
+            f"color:{q('#F3EDE0', '#16130F')};font-size:20px;font-weight:700;")
+        head.addWidget(lb_nm)
+        if rank > 0:
+            rk_pill = QLabel(f"第 {rank} 名")
+            rk_pill.setStyleSheet(
+                f"background:{q('rgba(217,185,106,0.16)', '#EFE4C8')};"
+                f"color:{q('#EAD193', '#7A5B14')};"
+                "border:none;border-radius:8px;padding:2px 8px;font-size:11px;font-weight:700;")
+            head.addWidget(rk_pill, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        head.addWidget(self._close_btn(), 0, Qt.AlignTop)
+        right.addLayout(head)
+
+        sub_row = QHBoxLayout()
+        sub_row.setContentsMargins(0, 4, 0, 0)
+        sub_row.setSpacing(10)
+        sub = QLabel(f"{force}  ·  {srv}")
+        sub.setStyleSheet(f"color:{q('#9CA7B8', '#6B6254')};font-size:12px;")
+        sub_row.addWidget(sub)
+        self._vl_on = QLabel("● 查询中")
+        self._vl_on.setStyleSheet(
+            f"color:{q('#8A95A6', '#8E8475')};font-size:11.5px;font-weight:600;")
+        sub_row.addWidget(self._vl_on)
+        sub_row.addStretch(1)
+        right.addLayout(sub_row)
+
+        right.addSpacing(12)
+        right.addWidget(self._hairline())
+        right.addSpacing(12)
+
+        # 2) 无框横排关键指标：资历 | 装分 | 等级
+        metrics = QHBoxLayout()
+        metrics.setContentsMargins(0, 0, 0, 0)
+        metrics.setSpacing(0)
+        m_zili, self._vl_zili = self._kpi_box("资历", val_txt)
+        m_gear, self._vl_gear = self._kpi_box("装分", "—")
+        m_lv, self._vl_lv = self._kpi_box("等级", "—")
+        metrics.addWidget(m_zili, 1)
+        metrics.addWidget(self._hairline(vertical=True), 0, Qt.AlignVCenter)
+        metrics.addWidget(m_gear, 1)
+        metrics.addWidget(self._hairline(vertical=True), 0, Qt.AlignVCenter)
+        metrics.addWidget(m_lv, 1)
+        right.addLayout(metrics)
+
+        right.addSpacing(12)
+        right.addWidget(self._hairline())
+        right.addSpacing(11)
+
+        # 3) 角色资料（无框两列排版）
+        sec_info_t = QLabel("角色资料")
+        sec_info_t.setStyleSheet(
+            f"color:{q(C_GOLD, '#8A6A22')};font-size:11.5px;font-weight:700;")
+        right.addWidget(sec_info_t)
+        right.addSpacing(5)
+        self._lb_info = QLabel("")
+        self._lb_info.setWordWrap(True)
+        self._lb_info.setTextFormat(Qt.RichText)
+        self._lb_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._lb_info.setStyleSheet(
+            f"color:{q('#CBD3E0', '#2E2A25')};font-size:12px;")
+        right.addWidget(self._lb_info)
+        self._update_info_text()
+
+        right.addSpacing(11)
+        right.addWidget(self._hairline())
+        right.addSpacing(11)
+
+        # 4) 同账号角色（无框清爽列表）
+        sec_bound_t = QLabel("同账号角色")
+        sec_bound_t.setStyleSheet(
+            f"color:{q(C_GOLD, '#8A6A22')};font-size:11.5px;font-weight:700;")
+        right.addWidget(sec_bound_t)
+        right.addSpacing(4)
+        self._lb_bound = QLabel("正在查询…")
+        self._lb_bound.setWordWrap(True)
+        self._lb_bound.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._lb_bound.setStyleSheet(
+            f"color:{q('#B8C2D1', '#4A433A')};font-size:12px;line-height:165%;")
+        right.addWidget(self._lb_bound)
+
+        right.addStretch(1)
+        right.addSpacing(8)
+        self.lb_status = QLabel("正在同步推栏名片与实时信息…")
+        self.lb_status.setStyleSheet(
+            f"color:{q('#757F90', '#8E8475')};font-size:10.5px;")
+        right.addWidget(self.lb_status)
+
+        body.addLayout(right, 1)
+        self.v.addLayout(body)
+
+    def _kpi_box(self, title, value, hint=""):
+        q = self._qss
+        box = QWidget()
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 8, 0)
+        bv.setSpacing(2)
+        v = QLabel(str(value))
+        v.setAlignment(Qt.AlignCenter)
+        v.setStyleSheet(
+            f"color:{q('#F3EDE0', '#16130F')};font-size:17px;font-weight:700;")
+        t = QLabel(title)
+        t.setAlignment(Qt.AlignCenter)
+        t.setStyleSheet(
+            f"color:{q('#8A95A6', '#7A7061')};font-size:11px;")
+        bv.addWidget(v)
+        bv.addWidget(t)
+        return box, v
+
+    def _update_info_text(self, bodily="", camp="", map_name="", rank_txt=""):
+        q = self._qss
+        r = self.role
+        rid = str(r.get("role_id") or "—")
+        force = str(r.get("force") or "—").strip() or "—"
+        srv = str(r.get("server") or "—").strip() or "—"
+        rows = [
+            ("区服", srv),
+            ("门派", force + (f"（{bodily}）" if bodily else "")),
+            ("角色 ID", rid),
+        ]
+        if camp:
+            rows.append(("阵营", camp))
+        if rank_txt:
+            rows.append(("段位", rank_txt))
+        if map_name:
+            rows.append(("位置", map_name))
+        k_col = q("#8A95A6", "#83796B")
+        v_col = q("#DCE2EC", "#26221D")
+        trs = []
+        for k, v in rows:
+            ke = _html_esc(k) if "_html_esc" in globals() else k
+            ve = str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            trs.append(
+                f"<tr>"
+                f"<td style='color:{k_col};padding:1.5px 14px 1.5px 0;white-space:nowrap;'>{ke}</td>"
+                f"<td style='color:{v_col};padding:1.5px 0;'>{ve}</td>"
+                f"</tr>"
+            )
+        self._lb_info.setText(
+            "<table cellspacing='0' cellpadding='0'>" + "".join(trs) + "</table>"
+        )
+
+    def _start_load(self):
+        tk = ""
+        try:
+            p = self.parent()
+            if p is not None and isinstance(getattr(p, "cfg", None), dict):
+                tk = str(p.cfg.get("jx3api_ticket") or "").strip()
+        except Exception:
+            tk = ""
+        wk = _ZiliRoleCardWorker(self.role, self, ticket=tk)
+        wk.done.connect(self._on_loaded)
+        self._worker = wk
+        wk.start()
+
+    def _on_loaded(self, data):
+        try:
+            self._apply_data(data or {})
+        except RuntimeError:
+            pass
+
+    def _apply_data(self, data):
+        q = self._qss
+        # 名片图（四角圆角，无外框）
+        cpath = str(data.get("card_path") or "")
+        if cpath and os.path.isfile(cpath):
+            pm = QPixmap(cpath)
+            if not pm.isNull():
+                tw, th = 222, 304
+                scaled = pm.scaled(tw, th, Qt.KeepAspectRatioByExpanding,
+                                   Qt.SmoothTransformation)
+                sx = max(0, (scaled.width() - tw) // 2)
+                sy = max(0, int((scaled.height() - th) * 0.16))
+                cropped = scaled.copy(sx, sy, tw, th)
+                out = QPixmap(tw, th)
+                out.fill(Qt.transparent)
+                p = QPainter(out)
+                p.setRenderHint(QPainter.Antialiasing, True)
+                path = QPainterPath()
+                path.addRoundedRect(QRectF(0, 0, tw, th), 10, 10)
+                p.setClipPath(path)
+                p.drawPixmap(0, 0, cropped)
+                p.end()
+                self.lb_card_img.setStyleSheet("background:transparent;border:none;")
+                self.lb_card_img.setPixmap(out)
+        else:
+            err = str(data.get("card_err") or "")
+            hint = "未生成游戏内名片" if ("为空" in err or not err) else f"名片暂不可用\n{err}"
+            self.lb_card_img.setText(hint)
+
+        like = data.get("like")
+        self.lb_like.setText(f"◆ 获赞 {int(like):,}" if like else "获赞 —")
+
+        badge = data.get("badge") or {}
+        stranger = data.get("stranger") or {}
+
+        gear = badge.get("gear")
+        self._vl_gear.setText(f"{int(gear):,}" if gear else "—")
+        qual = badge.get("qualification")
+        if qual and str(self._vl_zili.text()) in ("", "—"):
+            self._vl_zili.setText(f"{int(qual):,}")
+
+        lv = stranger.get("level") or badge.get("level")
+        self._vl_lv.setText(f"{int(lv)} 级" if lv else "—")
+
+        if "gameLogin" in stranger:
+            online = int(stranger.get("gameLogin") or 0) == 1
+            self._vl_on.setText("● 在线" if online else "● 离线")
+            col = q("#4CD98E", "#1E8E5A") if online else q("#8A95A6", "#8E8475")
+            self._vl_on.setStyleSheet(f"color:{col};font-size:11.5px;font-weight:600;")
+        else:
+            self._vl_on.setText("● 未知")
+            self._vl_on.setStyleSheet(
+                f"color:{q('#8A95A6', '#8E8475')};font-size:11.5px;font-weight:600;")
+
+        bodily = str(stranger.get("bodily") or "").strip()
+        camp = str(stranger.get("campName") or stranger.get("camp") or "").strip()
+        map_name = str(stranger.get("mapName") or "").strip()
+        _rk = str(data.get("rank_txt") or badge.get("rank_txt") or "").strip()
+        if _rk in ("-", "—", "–", "－"):
+            _rk = ""
+        _mmr = data.get("jjc_score")
+        if _rk and _mmr:
+            rank_txt = f"{_rk}（{int(_mmr)} 分）"
+        elif _rk:
+            rank_txt = _rk
+        elif _mmr:
+            rank_txt = f"{int(_mmr)} 分"
+        else:
+            rank_txt = "暂无"
+        self._update_info_text(bodily=bodily, camp=camp, map_name=map_name, rank_txt=rank_txt)
+
+        bound = data.get("bound_roles") or []
+        if bound:
+            lines = []
+            for cand in bound[:5]:
+                if not isinstance(cand, dict):
+                    continue
+                cn = str(cand.get("name") or "—")
+                cf = str(cand.get("kungfu") or cand.get("force") or "").strip()
+                cs = str(cand.get("server") or "").split("/")[-1].strip()
+                parts = [cn] + ([cf] if cf else []) + ([cs] if cs else [])
+                lines.append(" · ".join(parts))
+            if len(bound) > 5:
+                lines.append(f"…另 {len(bound) - 5} 个绑定角色")
+            self._lb_bound.setText("\n".join(lines))
+        else:
+            self._lb_bound.setText("未公开或未查到其他绑定角色")
+
+        errs = data.get("errors") or []
+        if data.get("demo"):
+            self.lb_status.setText("演示数据预览（真实点击头像将拉取推栏实时名片与状态）")
+        elif errs:
+            self.lb_status.setText("部分字段暂缺：" + "；".join(errs[:2]))
+        else:
+            self.lb_status.setText("已同步推栏实时数据")
+
+    def reject(self):
+        if self._worker is not None:
+            try:
+                self._worker.done.disconnect(self._on_loaded)
+            except Exception:
+                pass
+            self._worker = None
+        super().reject()
 
 
 class JjcMatchDetailDialog(_JjcDialogBase):
@@ -10958,10 +11555,8 @@ class CloudDataManagerDialog(QDialog):
         nm.setFixedWidth(self.COL_NAME)
         nm.setText(nm.fontMetrics().elidedText(str(it.get("name") or "—"), Qt.ElideRight,
                                                self.COL_NAME - 4))
-        tip = str(it.get("name") or "")
-        if it.get("desc"):
-            tip += "\n" + str(it["desc"])
-        nm.setToolTip(tip)
+        # 2026-12-22 用户要求：云端数据列表的名称不弹鼠标悬停提示
+        nm.setToolTip("")
         h.addWidget(nm)
         kd = QLabel(str(it.get("kind") or ""))
         kd.setStyleSheet(f"color:{C_SUB};font-size:12px;")
@@ -13886,9 +14481,9 @@ DEFAULT_TICKET_URLS = (
 # ---- GitHub 上的 ticket.txt 是密文（JX3E1 信封）----
 # 仓库公开，所以服务端先用口令加密再上传，这里用同一口令解开；口令不对就报错，
 # 别人拿到密文也用不了。明文内容原样兼容（不带 JX3E1. 前缀直接当票据）。
-TICKET_PASS = "7dcgLE3Uu3TgJkqlhaOgXYklJSkBRMq3"
+TICKET_PASS = os.environ.get("JX3_TICKET_PASS", "")
 TICKET_MAGIC = "JX3E1."
-TICKET_SALT = b"jx3-toolbox/ticket/v1"
+TICKET_SALT = os.environ.get("JX3_TICKET_SALT", "").encode("utf-8")
 TICKET_ITER = 200000
 
 
@@ -13930,7 +14525,8 @@ def ticket_decrypt(text):
 # 三道门都要过：X-Sk 签名 / body.ts（17 位）/ 票据 token。
 # 2026-11-20 实测直接调用验证通过（真票据 + 假 deviceId 也能用）。
 PVP_BASE = "https://m.pvp.xoyo.com"
-PVP_KEY = b"MaYoaMQ3zpWJFWtN9mqJqKpHrkdFwLd9DDlFWk2NnVR1mChVRI6THVe6KsCnhpoR"
+PVP_KEY = (os.environ.get("JX3_PVP_KEY")
+           or os.environ.get("JX3_TUILAN_SIGN_KEY", "")).encode("utf-8")
 PVP_SALT = b"@#?.#@"
 
 
@@ -14310,7 +14906,7 @@ def pvp_card_like(ticket, server, game_role_id=None, zone=None, timeout=10):
 # 密钥在**最新 CodePush bundle** 的 createRoleNameCard 里 —— APK 内置的旧包里没有，
 # 所以才被误判成「没公开的图片路由」。这条链只需要一道 AES 解密，也不挑
 # 角色有没有 JJC 记录，拿不到 roleId / CDN 404 时直接退回门派纹章。
-PVP_CARD_KEY = b"Xy5Km9Rp2Wq4Nv8C"
+PVP_CARD_KEY = os.environ.get("JX3_PVP_CARD_KEY", "").encode("utf-8")
 
 
 def _aes_cbc_decrypt(raw, key):
@@ -15871,10 +16467,10 @@ class FlowBoard(QWidget):
     edited = Signal()
     message = Signal(str)
 
-    C_FRAME = "#2A343E"
-    C_SLOT = "#101820"
-    C_TILE = "#151F28"
-    C_DOT = "#3A4653"
+    C_FRAME = "#272F36"
+    C_SLOT = "#1D252C"
+    C_GRID = "#3E4C57"
+    C_BORDER = "#4F5F6D"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -16001,37 +16597,41 @@ class FlowBoard(QWidget):
             return (x, y)
         return None
 
-    # ── 绘制 ────────────────────────────────────────
+    # ── 绘制（复刻游戏内百工秘试连线棋盘样式）──────────────────
+    @staticmethod
+    def _soft_tint(col, mix_white=0.32, alpha=255):
+        r = int(round(col.red() * (1.0 - mix_white) + 245 * mix_white))
+        g = int(round(col.green() * (1.0 - mix_white) + 250 * mix_white))
+        b = int(round(col.blue() * (1.0 - mix_white) + 252 * mix_white))
+        return QColor(min(255, r), min(255, g), min(255, b), alpha)
+
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         g = self.geom()
         cell, ox, oy = g
 
-        # 底板：外框 + 内底（内底露出来的部分就是格子之间的缝）
+        # 底板：游戏内冷灰蓝面板底 + 深蓝灰方格区 + 清晰 1px 网格线
         board = QRectF(ox, oy, cell * self.cols, cell * self.rows)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(self.C_FRAME))
-        p.drawRoundedRect(board.adjusted(-9, -9, 9, 9), 12, 12)
+        p.drawRoundedRect(board.adjusted(-10, -10, 10, 10), 4, 4)
         p.setBrush(QColor(self.C_SLOT))
-        p.drawRoundedRect(board.adjusted(-3, -3, 3, 3), 7, 7)
+        p.drawRect(board)
 
-        # 一格一块深色小方块，方块正中一颗灰点
-        gap = max(1.6, cell * 0.022)
-        rad = max(2.0, cell * 0.055)
-        p.setBrush(QColor(self.C_TILE))
-        for gy in range(self.rows):
-            for gx in range(self.cols):
-                p.drawRoundedRect(
-                    QRectF(ox + gx * cell + gap, oy + gy * cell + gap,
-                           cell - gap * 2, cell - gap * 2), rad, rad)
-        p.setBrush(QColor(self.C_DOT))
-        dr = max(1.8, cell * 0.038)
-        for gy in range(self.rows):
-            for gx in range(self.cols):
-                p.drawEllipse(self.cell_center((gx, gy), g), dr, dr)
+        # 内部 1px 清晰网格线 + 棋盘外细框
+        p.setPen(QPen(QColor(self.C_GRID), 1.0))
+        for gx in range(1, self.cols):
+            x = ox + gx * cell
+            p.drawLine(QPointF(x, oy), QPointF(x, oy + cell * self.rows))
+        for gy in range(1, self.rows):
+            y = oy + gy * cell
+            p.drawLine(QPointF(ox, y), QPointF(ox + cell * self.cols, y))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(self.C_BORDER), 1.2))
+        p.drawRect(board)
 
-        # 路径：外面垫一层同色光晕，里面画实线，圆头圆角
+        # 路径：纤细半透明柔光管线 + 内亮芯 + 途经格中心发光小圆珠
         for ci, path in self.paths.items():
             if len(path) < 2:
                 continue
@@ -16040,48 +16640,76 @@ class FlowBoard(QWidget):
             pp.moveTo(self.cell_center(path[0], g))
             for c in path[1:]:
                 pp.lineTo(self.cell_center(c, g))
-            glow = QColor(col)
-            glow.setAlpha(46)
-            p.setPen(QPen(glow, cell * 0.50, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.setBrush(Qt.NoBrush)
+            # 外层柔和光晕
+            glow = self._soft_tint(col, 0.18, 52)
+            p.setPen(QPen(glow, max(6.0, cell * 0.28), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.drawPath(pp)
-            p.setPen(QPen(col, cell * 0.30, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            # 中层半透明细管身
+            body_c = self._soft_tint(col, 0.34, 178)
+            p.setPen(QPen(body_c, max(3.6, cell * 0.14), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPath(pp)
+            # 内层浅亮细芯
+            core_c = self._soft_tint(col, 0.62, 215)
+            p.setPen(QPen(core_c, max(1.6, cell * 0.055), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.drawPath(pp)
 
-        # 端点：发光球 —— 最外一层光晕、球体从白心渐变到本色再到暗边
+            # 每个中间经过格子的发光节点小圆珠
+            node_halo_r = max(4.5, cell * 0.16)
+            node_r = max(3.2, cell * 0.105)
+            p.setPen(Qt.NoPen)
+            for mid in path[1:-1]:
+                ctr = self.cell_center(mid, g)
+                nh = QRadialGradient(ctr, node_halo_r)
+                nh.setColorAt(0.0, self._soft_tint(col, 0.35, 110))
+                nh.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
+                p.setBrush(nh)
+                p.drawEllipse(ctr, node_halo_r, node_halo_r)
+                nb = QRadialGradient(ctr, node_r)
+                nb.setColorAt(0.0, self._soft_tint(col, 0.72, 235))
+                nb.setColorAt(0.65, self._soft_tint(col, 0.42, 200))
+                nb.setColorAt(1.0, self._soft_tint(col, 0.25, 130))
+                p.setBrush(nb)
+                p.drawEllipse(ctr, node_r, node_r)
+
+        # 端点：游戏内精致星点灵珠（外层柔光晕 + 中层饱和光球 + 亮白星核）
         for (x, y), ci in self.endpoints.items():
             col = QColor(FLOW_COLORS[ci % len(FLOW_COLORS)][0])
             ctr = self.cell_center((x, y), g)
-            r = cell * 0.27
-            halo = QRadialGradient(ctr, cell * 0.46)
-            h1 = QColor(col)
-            h1.setAlpha(118)
-            halo.setColorAt(0.0, h1)
-            halo.setColorAt(0.55, QColor(col.red(), col.green(), col.blue(), 38))
+            halo_r = max(10.0, cell * 0.34)
+            orb_r = max(5.2, cell * 0.165)
+            core_r = max(2.6, cell * 0.085)
+
+            halo = QRadialGradient(ctr, halo_r)
+            halo.setColorAt(0.0, QColor(col.red(), col.green(), col.blue(), 155))
+            halo.setColorAt(0.48, QColor(col.red(), col.green(), col.blue(), 62))
             halo.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
             p.setPen(Qt.NoPen)
             p.setBrush(halo)
-            p.drawEllipse(ctr, cell * 0.46, cell * 0.46)
+            p.drawEllipse(ctr, halo_r, halo_r)
 
-            ball = QRadialGradient(
-                QPointF(ctr.x() - r * 0.16, ctr.y() - r * 0.20), r * 1.5)
-            ball.setColorAt(0.0, QColor(255, 255, 255))
-            ball.setColorAt(0.26, QColor(col).lighter(158))
-            ball.setColorAt(0.74, col)
-            ball.setColorAt(1.0, QColor(col).darker(170))
-            p.setBrush(ball)
-            p.drawEllipse(ctr, r, r)
+            orb = QRadialGradient(ctr, orb_r)
+            orb.setColorAt(0.0, self._soft_tint(col, 0.55, 250))
+            orb.setColorAt(0.65, QColor(col.red(), col.green(), col.blue(), 235))
+            orb.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 150))
+            p.setBrush(orb)
+            p.drawEllipse(ctr, orb_r, orb_r)
 
-        # 悬停：给那一格描一圈画笔色（深底下画线比填色清楚）
+            core = QRadialGradient(ctr, core_r)
+            core.setColorAt(0.0, QColor(255, 255, 255, 255))
+            core.setColorAt(0.70, self._soft_tint(col, 0.78, 240))
+            core.setColorAt(1.0, self._soft_tint(col, 0.50, 0))
+            p.setBrush(core)
+            p.drawEllipse(ctr, core_r, core_r)
+
+        # 悬停：贴合网格线的细高亮框
         if self.hover is not None and not self.paths:
             gx, gy = self.hover
-            hc = QColor(FLOW_COLORS[self.pick % len(FLOW_COLORS)][0])
-            hc.setAlpha(150)
+            hc = self._soft_tint(QColor(FLOW_COLORS[self.pick % len(FLOW_COLORS)][0]), 0.25, 180)
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(hc, 1.6))
-            p.drawRoundedRect(
-                QRectF(ox + gx * cell + gap + 0.8, oy + gy * cell + gap + 0.8,
-                       cell - gap * 2 - 1.6, cell - gap * 2 - 1.6), rad, rad)
+            p.setPen(QPen(hc, 1.4))
+            p.drawRect(QRectF(ox + gx * cell + 1.5, oy + gy * cell + 1.5,
+                              cell - 3.0, cell - 3.0))
         p.end()
 
     # ── 交互 ────────────────────────────────────────
@@ -16156,20 +16784,20 @@ class FlowBoardOverlay(QWidget):
         self._layout_board()
         self.board.update()
 
-    # ── 绘制 ────────────────────────────────────────
+    # ── 绘制（与游戏内冷灰蓝面板统一）──────────────────
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(QColor(120, 205, 225, 120), 1))
-        p.setBrush(QColor(12, 19, 28, 242))
-        p.drawRoundedRect(r, 10, 10)
-        p.setPen(QColor(168, 214, 228))
+        p.setPen(QPen(QColor(79, 95, 109, 220), 1))
+        p.setBrush(QColor(39, 47, 54, 246))
+        p.drawRoundedRect(r, 4, 4)
+        p.setPen(QColor(186, 199, 210))
         f = QFont(self.font())
         f.setPixelSize(12)
         f.setBold(True)
         p.setFont(f)
-        p.drawText(QRectF(10, 2, self.width() - 40, 22),
+        p.drawText(QRectF(12, 3, self.width() - 42, 22),
                    Qt.AlignVCenter | Qt.AlignLeft, "连线棋盘 · 拖动可移动")
         p.end()
 
@@ -16743,14 +17371,155 @@ BODY_TYPE_CN = {1: "成男", 2: "成女", 3: "正太", 4: "萝莉",
 # 萝莉 1 / 正太 2 / 成女 3 / 成男 4；%APPDATA%\JX3KeyMover\char_default\ 同名文件可覆盖）
 BODY_DEFAULT_IMG = {"萝莉": "1.png", "正太": "2.png", "成女": "3.png", "成男": "4.png"}
 
+# 魔盒「资历宝典」（/pvx/achievements）角色卡的默认门派头像：
+# https://cdn.jx3box.com/design/avatar/xisai/<门派id>-<体型编码>.png
+# 2026-12-21 用户明确：隐元秘鉴角色卡要这个门派头像，不要推栏名片图。
+# 门派 id 与魔盒前端的 school 编号一致（角色 raw.mount 也存同一套编号）：
+BOX_XISAI_AVATAR_URL = "https://cdn.jx3box.com/design/avatar/xisai/%s-%s.png"
+BOX_SCHOOL_ID = {
+    "天策": 1, "万花": 2, "纯阳": 3, "七秀": 4, "少林": 5, "藏剑": 6,
+    "丐帮": 7, "明教": 8, "五毒": 9, "唐门": 10, "苍云": 18, "长歌": 19,
+    "霸刀": 20, "蓬莱": 21, "凌雪": 22, "凌雪阁": 22, "衍天": 23, "衍天宗": 23,
+    "药宗": 24, "北天药宗": 24, "刀宗": 26, "万灵": 29, "万灵山庄": 29,
+    "段氏": 38, "南诏段氏": 38, "无相": 39, "无相楼": 39,
+}
+BOX_BODY_ID = {"成男": 1, "成女": 2, "正太": 5, "萝莉": 6}
+
+
+class AchRoleAvatar(QWidget):
+    """隐元秘鉴角色头像：圆形裁剪，照魔盒完成进度卡的头像位。
+
+    2026-12-21 起头像优先用魔盒门派默认头像 URL（cdn.jx3box.com/design/avatar/xisai/…），
+    走 _jjc_avatar_loader 异步下载 + 磁盘缓存，下载完自动替换；path 只是占位兜底。
+    只画自己持有的 pixmap，不联网、不缓存全局状态；换角色时 set_pixmap 换图。
+    外圈不画进度环——完成度已经在角色卡右侧文字里。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(54, 54)
+        self._pm = QPixmap()
+        self._shown = QPixmap()
+        self._pct = 0.0
+        self._url = ""
+        self._connected = False
+
+    def set_pixmap(self, path, url=""):
+        self.release()
+        pm = QPixmap()
+        if str(path or ""):
+            pm = QPixmap(str(path))
+        self._pm = pm if not pm.isNull() else QPixmap()
+        self._shown = QPixmap()
+        self._url = str(url or "").strip()
+        if self._url:
+            loader = _jjc_avatar_loader()
+            hit = loader._cache.get(self._url)
+            if hit is not None and not hit.isNull():
+                self._apply_img(hit)
+            else:
+                loader.got.connect(self._on_got)
+                self._connected = True
+                loader.request(self._url)
+        self.update()
+
+    def release(self):
+        """换角色 / 销毁卡片前断开全局 loader，避免已删控件继续收信号。"""
+        if getattr(self, "_connected", False):
+            try:
+                _jjc_avatar_loader().got.disconnect(self._on_got)
+            except (TypeError, RuntimeError):
+                pass
+            self._connected = False
+
+    def _apply_img(self, img):
+        pm = QPixmap.fromImage(img)
+        if pm.isNull():
+            return
+        self._pm = pm
+        self._shown = QPixmap()
+        self.update()
+
+    def _on_got(self, url, img):
+        if url != self._url:
+            return
+        self.release()
+        if not img.isNull():
+            self._apply_img(img)
+
+    def set_pct(self, pct):
+        self._pct = max(0.0, min(1.0, float(pct or 0)))
+        self.update()
+
+    def _compose(self):
+        """圆形裁剪结果缓存到尺寸 / DPR 变化为止。
+
+        2026-12-22：屏幕 125% 缩放（DPR=1.25）时原来按 54×54 逻辑像素生成
+        pixmap，高 DPI 下会被放大 1.25 倍发虚。源头像本身是 300×300，
+        改成按 devicePixelRatioF 出高分图，头像边缘和五官都恢复清晰。
+        """
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        s = self.size()
+        px = QSize(max(1, round(s.width() * dpr)), max(1, round(s.height() * dpr)))
+        if not self._shown.isNull() and self._shown.size() == px:
+            return self._shown
+        # 物理像素出图；不设 devicePixelRatio，绘制时由 paintEvent 显式缩到控件
+        # 逻辑矩形，避免 125% 屏下高分圆图被当成逻辑尺寸画大、圆弧被卡边切方。
+        out = QPixmap(px)
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        path = QPainterPath()
+        path.addEllipse(QRectF(dpr * 0.5, dpr * 0.5,
+                               px.width() - dpr, px.height() - dpr))
+        p.save()
+        p.setClipPath(path)
+        if not self._pm.isNull():
+            src = self._pm.scaled(px, Qt.KeepAspectRatioByExpanding,
+                                  Qt.SmoothTransformation)
+            p.drawPixmap((px.width() - src.width()) // 2,
+                         (px.height() - src.height()) // 2, src)
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(*GOLD_RGB, 26) if LIGHT_UI["on"]
+                       else QColor(255, 255, 255, 26))
+            p.drawEllipse(QRectF(0, 0, px.width(), px.height()))
+        p.restore()
+        # 圆形细描边（魔盒同款轮廓；不是进度环），让圆形边界一眼看得出来
+        p.setPen(QPen(QColor(*GOLD_RGB, 130) if LIGHT_UI["on"]
+                      else QColor(255, 255, 255, 105), dpr))
+        p.drawEllipse(QRectF(dpr * 0.5, dpr * 0.5,
+                             px.width() - dpr, px.height() - dpr))
+        p.end()
+        self._shown = out
+        return out
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        # 显式按控件逻辑尺寸绘制，圆形轮廓完整落在 54×54 头像位内
+        pm = self._compose()
+        p.drawPixmap(QRectF(0, 0, self.width(), self.height()),
+                     pm, QRectF(pm.rect()))
+
+        # 2026-12-21：用户明确头像外圈不要进度环，完成度留在右侧文字里
+        p.end()
+
 
 class RoleCardView(QFrame):
-    """角色卡片：名字 / 区服·体型 / 资历与完成度，点一下切到这个号"""
+    """角色卡片：名字 / 区服·体型 / 资历与完成度。
+
+    2026-12-21 用户要求：点卡片本体不弹切换菜单，只有点卡上「切换角色」按钮才弹。
+    右键仍可出刷新 / 移除菜单。
+    """
 
     picked = Signal(int)
     ctx = Signal(int, object)          # idx, 全局坐标
 
-    def __init__(self, idx, role, parent=None):
+    def __init__(self, idx, role, parent=None, avatar_path="", school_path="",
+                 seniority_path="", avatar_url=""):
         super().__init__(parent)
         self.idx = idx
         self.role = role or {}
@@ -16758,12 +17527,26 @@ class RoleCardView(QFrame):
         self._pct = 0.0
         self.setObjectName("roleCard")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(250, 64)       # 11-26：从 88 压到 64，与四个 TierCard 齐平，底下列表提上来
+        # 整张卡不再响应左键，光标保持普通箭头；「切换角色」按钮自己带手型
+        self.setCursor(Qt.ArrowCursor)
+        # 魔盒完成进度卡那套：左侧头像 + 右侧名字/资历，卡比四个 TierCard 略高
+        self.setFixedSize(280, 72)
 
-        v = QVBoxLayout(self)
-        v.setContentsMargins(12, 4, 12, 6)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(10, 5, 10, 8)
+        h.setSpacing(8)
+
+        self.avatar = AchRoleAvatar(self)
+        self.avatar.set_pixmap(avatar_path, avatar_url)
+        h.addWidget(self.avatar)
+
+        # 文字区直接铺在卡片上，不要再包一层 QWidget：
+        # _rebuild 会把卡内子控件设成 WA_TransparentForMouseEvents（右键点哪都算点卡），
+        # 被包的容器会连里面的「切换角色」按钮一起屏蔽掉命中，真实鼠标点不到。
+        v = QVBoxLayout()
+        v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
+        h.addLayout(v, 1)
 
         r1 = QHBoxLayout()
         r1.setSpacing(6)
@@ -16779,8 +17562,7 @@ class RoleCardView(QFrame):
         self.lb_badge.hide()
 
         # 「切换角色」小胶囊：只有一个号时藏起来。
-        # 整张卡点一下也能弹切换菜单，但界面上没有任何东西提示「可以点」，
-        # 所以留一个明确入口（2026-11-21：用户反馈这里换不了号）
+        # 2026-12-21 用户要求：这是唯一入口，点卡片本体不再弹切换菜单
         self.btn_switch = QPushButton("切换角色")
         self.btn_switch.setCursor(Qt.PointingHandCursor)
         self.btn_switch.setFixedSize(60, 19)
@@ -16806,15 +17588,28 @@ class RoleCardView(QFrame):
         r1.addWidget(self.lb_badge, 0, Qt.AlignTop)
         v.addLayout(r1)
 
+        # 魔盒那两枚小图标：资历用参考图里提取的石碑，门派用项目自带的去底徽标
+        self.lb_school_icon = QLabel()
+        self.lb_school_icon.setFixedSize(14, 14)
+        self.lb_school_icon.setScaledContents(True)
+        self.lb_zili_icon = QLabel()
+        self.lb_zili_icon.setFixedSize(14, 14)
+        self.lb_zili_icon.setScaledContents(True)
+
+        sub_row = QHBoxLayout()
+        sub_row.setSpacing(4)
+        sub_row.addWidget(self.lb_school_icon)
         self.lb_sub = QLabel(self._sub())
         # 2026-12-01 用户反馈「这些框有些皮肤下看不清」：门派底图是带色的纸，
         # 原来的冷灰 #6A7684 落在紫/蓝/红纸面上对比只有 2~3:1，压到墨灰。
         self.lb_sub.setStyleSheet(f"color:{ui_c('#7C879B', '#5B554C').name()};"
                                   "font-size:10.5px;background:transparent;")
-        v.addWidget(self.lb_sub)
+        sub_row.addWidget(self.lb_sub, 1)
+        v.addLayout(sub_row)
 
         r2 = QHBoxLayout()
-        r2.setSpacing(7)
+        r2.setSpacing(5)
+        r2.addWidget(self.lb_zili_icon)
         self.lb_pts = QLabel("—")
         self.lb_pts.setStyleSheet(f"color:{ui_c('#D9B96A', '#006A60').name()};"
                                   "font-size:14px;font-weight:700;background:transparent;")
@@ -16826,6 +17621,19 @@ class RoleCardView(QFrame):
         r2.addStretch(1)
         v.addLayout(r2)
         v.addStretch(1)
+        # 等两枚标签都挂进父布局后再设图/show：无父控件时 show() 会闪出
+        # 14×14 的独立顶层小窗（切到隐元秘鉴页能看到的「一闪而过小弹窗」）。
+        self._set_icon(self.lb_school_icon, school_path)
+        self._set_icon(self.lb_zili_icon, seniority_path)
+
+    @staticmethod
+    def _set_icon(lb, path):
+        pm = QPixmap(str(path or ""))
+        if pm.isNull():
+            lb.hide()
+        else:
+            lb.setPixmap(pm)
+            lb.show()
 
     def _name(self):
         return self.role.get("name") or self.role.get("jx3id") or "未命名角色"
@@ -16869,6 +17677,7 @@ class RoleCardView(QFrame):
             self.lb_pts.setText(str(int(pts)))
             self.lb_pct.setText(f"{done}/{total} · {done * 100.0 / total:.1f}%")
             self._pct = done / float(total)
+        self.avatar.set_pct(self._pct)
         # 2026-11-21 按要求：隐元秘鉴的卡片不再弹悬停提示
         self.setToolTip("")
         self.update()
@@ -16880,22 +17689,21 @@ class RoleCardView(QFrame):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        w = self.width() - 24
-        y = self.height() - 7
+        w = self.width() - 20
+        y = self.height() - 6
         # 浅色皮肤卡面是近白纸色，白色 34 的轨道等于没有；换成一档墨色
         p.setBrush(QColor(22, 19, 15, 26) if LIGHT_UI["on"]
                    else QColor(255, 255, 255, 34))
-        p.drawRoundedRect(QRectF(12, y, w, 3), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(10, y, w, 3), 1.5, 1.5)
         _g = skin_of(CUR_SKIN["key"]).get("gold_rgb") or GOLD_RGB
         _hi = _g if LIGHT_UI["on"] else (255, 216, 138)
         p.setBrush(QColor(*(_hi if self.active else _g)))
-        p.drawRoundedRect(QRectF(12, y, max(w * self._pct, 3.0), 3), 1.5, 1.5)
+        p.drawRoundedRect(QRectF(10, y, max(w * self._pct, 3.0), 3), 1.5, 1.5)
         p.end()
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.picked.emit(self.idx)
-        elif e.button() == Qt.RightButton:
+        # 左键点卡片本体什么都不做（不再弹切换菜单）；右键保留刷新 / 移除菜单
+        if e.button() == Qt.RightButton:
             self.ctx.emit(self.idx, self.mapToGlobal(e.pos()))
         super().mousePressEvent(e)
 
@@ -17036,7 +17844,7 @@ class TierCard(QFrame):
 class RoleWall(QWidget):
     """当前角色一张卡 + 右边四栏资历分类（常规 / 五甲 / 隐藏 / 绝版）
 
-    号再多也只看当前这一个；点卡片本身换号（右键还有刷新 / 移除）。
+    号再多也只看当前这一个；点卡上「切换角色」按钮换号（右键还有刷新 / 移除）。
     """
 
     picked = Signal(int)
@@ -17044,13 +17852,15 @@ class RoleWall(QWidget):
     menu_action = Signal(str, int)      # "reload" / "remove"
     tier_picked = Signal(str)           # 点右上某一栏 → 筛下面的成就列表
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, avatar_resolver=None):
         super().__init__(parent)
         self.roles = []
         self.stats = {}                 # idx → (pts, done, total, note)
         self.active = 0
         self.card = None
-        self.setFixedHeight(76)          # 11-26：随 TierCard 88→64 一起压低，底下列表提上来
+        # MainWindow 给的角色 → {avatar/school/seniority} 资源解析，只在这里调一次
+        self.avatar_resolver = avatar_resolver
+        self.setFixedHeight(78)          # 卡片 72 + 底部留白，TierCard 靠弹簧居中
 
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 4)
@@ -17061,12 +17871,13 @@ class RoleWall(QWidget):
         self.card_box.setSpacing(0)
         h.addLayout(self.card_box)
 
-        # 右边四栏资历分类，照魔盒资历宝典「分类总览」的分法
+        # 右边三栏资历分类（常规 / 隐藏 / 绝版；五甲栏 2026-12-21 按要求删掉，
+        # 最右侧空出来放「数据已就绪 / 刷新 / 魔盒原站」）
         self.tiers = {}
         tier_box = QHBoxLayout()
         tier_box.setContentsMargins(0, 0, 0, 0)
         tier_box.setSpacing(8)
-        for key, name in (("normal", TIER_NAMES["normal"]), ("wujia", TIER_NAMES["wujia"]),
+        for key, name in (("normal", TIER_NAMES["normal"]),
                           ("hidden", TIER_NAMES["hidden"]), ("retired", TIER_NAMES["retired"])):
             c = TierCard(key, name)
             c.picked.connect(self.tier_picked)
@@ -17121,13 +17932,27 @@ class RoleWall(QWidget):
 
     def _rebuild(self):
         if self.card is not None:
+            try:
+                self.card.avatar.release()
+            except Exception:
+                pass
             self.card_box.removeWidget(self.card)
             self.card.setParent(None)
             self.card.deleteLater()
             self.card = None
         if not (0 <= self.active < len(self.roles)):
             return
-        c = RoleCardView(self.active, self.roles[self.active])
+        res = {}
+        if self.avatar_resolver is not None:
+            try:
+                res = self.avatar_resolver(self.roles[self.active]) or {}
+            except Exception:
+                res = {}
+        c = RoleCardView(self.active, self.roles[self.active],
+                         avatar_path=res.get("avatar", ""),
+                         school_path=res.get("school", ""),
+                         seniority_path=res.get("seniority", ""),
+                         avatar_url=res.get("avatar_url", ""))
         c.picked.connect(lambda *_: self.popup())
         c.ctx.connect(self.ctx)
         # 2026-11-21 按要求：角色卡不弹悬停说明（换角色直接点，右键菜单照旧）
@@ -17136,12 +17961,18 @@ class RoleWall(QWidget):
         self.card_box.addWidget(c)
         c.set_active(True)
         c.lb_badge.hide()               # 只有一张卡，「当前」角标是废话
-        # 两个号以上才给「切换角色」入口（点卡片也能弹，但不是所有人都知道能点）
+        # 两个号以上才给「切换角色」按钮；2026-12-21 起只有点这个按钮才弹切换菜单
         c.set_switchable(len(self.roles) > 1)
-        # 卡上的文字 / 数字都不吃鼠标：点哪儿都算点在卡上，一定弹切换菜单
-        # （btn_switch 例外，它要自己收点击）
+        # 卡上的文字 / 数字都不吃鼠标：保证右键点哪儿都能出菜单
+        # （btn_switch 例外，它要自己收点击；按钮的祖先容器也不能透明，
+        #   否则子控件会被一起挡在命中测试之外）
+        keep = {c.btn_switch}
+        p = c.btn_switch.parentWidget()
+        while p is not None and p is not c:
+            keep.add(p)
+            p = p.parentWidget()
         for w in c.findChildren(QWidget):
-            if w is c.btn_switch:
+            if w in keep:
                 continue
             w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         st = self.stats.get(self.active)
@@ -17187,8 +18018,10 @@ class RoleWall(QWidget):
         m.addSeparator()
         a_reload = m.addAction("重新读取这个号")
         a_remove = m.addAction("从角色列表里移除…")
-        # 菜单从角色卡左下角弹出（「切换角色」按钮已经拿掉，点卡片就是入口）
-        anchor = self.card or self
+        # 菜单从「切换角色」按钮下方弹出（2026-12-21：卡片本体不再是入口）
+        anchor = getattr(self.card, "btn_switch", None)
+        if anchor is None or not anchor.isVisible():
+            anchor = self.card or self
         act = m.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 4)))
         for a, i in acts:
             if act is a and i != self.active:
@@ -19336,7 +20169,7 @@ class RewardDelegate(QStyledItemDelegate):
 
 
 class BoxTab(QPushButton):
-    """顶部页签（成就 / 五甲 / 奖励）"""
+    """页签（成就 / 五甲 / 奖励 / 资历榜；2026-12-21 改竖排在左侧）"""
 
     def __init__(self, text, parent=None):
         super().__init__(text, parent)
@@ -19344,6 +20177,740 @@ class BoxTab(QPushButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(28)
         self.setMinimumWidth(74)
+
+
+class ArrowCombo(QComboBox):
+    """带自绘下拉箭头的下拉框（QSS 改写外观后默认箭头容易被吞掉）
+
+    2026-12-21：按用户要求把「全部地图 / 显示全部」等下拉箭头加回来；
+    箭头颜色跟皮肤走，深浅两套都看得清。
+    """
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        try:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            sk = skin_of(CUR_SKIN["key"])
+            pal = sk.get("pal") or {}
+            col = QColor(pal.get("C_TEXT") or "#26221C")
+            col.setAlpha(180)
+            cx = self.width() - 14.0
+            cy = self.height() / 2.0
+            p.setPen(QPen(col, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            path = QPainterPath()
+            path.moveTo(cx - 3.6, cy - 1.9)
+            path.lineTo(cx, cy + 1.9)
+            path.lineTo(cx + 3.6, cy - 1.9)
+            p.drawPath(path)
+            p.end()
+        except Exception:
+            pass
+
+
+_ACH_MAP_REGION_CACHE = {}
+
+
+def ach_map_zone_map():
+    """成就地图名 → 地区名 + 地区显示顺序（jcl_data/ach_map_regions.json）。
+
+    数据源：魔盒地图接口 `node.jx3box.com/map?client=std` 的
+    DisplayName → RegionName（巴蜀/中原/陇右/江南/南诏/东海/岭南/渤海），
+    再用成就库的 SceneName 补上历史秘境（如 上阳宫、永王行宫）。
+    """
+    if _ACH_MAP_REGION_CACHE:
+        return _ACH_MAP_REGION_CACHE["order"], _ACH_MAP_REGION_CACHE["zones"]
+    order, zones = [], {}
+    p = res_file("jcl_data", "ach_map_regions.json")
+    if p:
+        try:
+            d = json.loads(Path(p).read_text(encoding="utf-8"))
+            order = [str(x) for x in (d.get("order") or []) if str(x)]
+            zones = {str(k): str(v) for k, v in (d.get("zones") or {}).items() if str(v)}
+        except Exception:
+            order, zones = [], {}
+    if not order:
+        order = ["巴蜀", "中原", "陇右", "江南", "南诏", "东海", "岭南", "渤海"]
+    _ACH_MAP_REGION_CACHE["order"] = order
+    _ACH_MAP_REGION_CACHE["zones"] = zones
+    return order, zones
+
+
+_ACH_MAP_KIND_CACHE = {}
+
+
+def _ach_map_base_name(name):
+    s = str(name or "").strip()
+    s = s.replace("_", "·").replace("・", "·").replace("•", "·")
+    s = re.sub(r"^(?:25人|10人)(?:普通|英雄|挑战)?", "", s)
+    s = re.sub(r"^(?:八荒衡鉴·|低级|普通|英雄|挑战|帮会|试炼|历战·?)", "", s)
+    return s.strip()
+
+
+def ach_map_kind_sets():
+    """从 jcl_data/dungeon_catalog.json 提取 (团队秘境名集合, 五人秘境名集合)。"""
+    if _ACH_MAP_KIND_CACHE:
+        return _ACH_MAP_KIND_CACHE["team"], _ACH_MAP_KIND_CACHE["five"]
+    team, five = set(), set()
+    p = res_file("jcl_data", "dungeon_catalog.json")
+    if p:
+        try:
+            d = json.loads(Path(p).read_text(encoding="utf-8"))
+            for item in (d.get("items") or {}).values():
+                nm = str(item.get("name") or "").strip()
+                cat = str(item.get("cat") or "").strip()
+                mt = str(item.get("maptype") or "").upper()
+                if not nm or cat == "home":
+                    continue
+                players = int(item.get("players") or 0)
+                base = _ach_map_base_name(nm)
+                is_lizhan = nm.startswith(("历战_", "历战·"))
+                if cat in ("team", "small") or players >= 10 or mt == "RAID":
+                    team.add(nm)
+                    if base and not is_lizhan:
+                        team.add(base)
+                elif cat == "daily" or (0 < players <= 5 and mt == "DUNGEON"):
+                    five.add(nm)
+                    if base:
+                        five.add(base)
+        except Exception:
+            pass
+    # 少数别名/旧事变体在成就库与 dungeon_catalog 命名不一致，补入五人秘境
+    five.update({"武氏别院", "栖灵洞天·旧事"})
+    _ACH_MAP_KIND_CACHE["team"] = team
+    _ACH_MAP_KIND_CACHE["five"] = five
+    return team, five
+
+
+def ach_map_kind(scene):
+    """判断地图归属：'team' 团队秘境 / 'five' 五人秘境 / 'normal' 普通地图。"""
+    s = str(scene or "").strip()
+    if not s or s.startswith(("个人家园", "家园")):
+        return "normal"
+    team, five = ach_map_kind_sets()
+    base = _ach_map_base_name(s)
+    if s in team or s.startswith(("25人", "10人")):
+        return "team"
+    if s in five:
+        return "five"
+    if base and base in team:
+        return "team"
+    if base and base in five:
+        return "five"
+    if s.startswith(("英雄", "挑战", "低级", "八荒衡鉴·")):
+        return "five"
+    return "normal"
+
+
+def ach_map_split(maps):
+    """把一组地图拆为 (普通地图列表, 团队秘境列表, 五人秘境列表)。"""
+    normal, team, five = [], [], []
+    for s in maps:
+        k = ach_map_kind(s)
+        if k == "team":
+            team.append(s)
+        elif k == "five":
+            five.append(s)
+        else:
+            normal.append(s)
+    return normal, team, five
+
+
+_ACH_NORM_MAPS_CACHE = []
+_ACH_ITEM_SCENE_CACHE = {}
+
+
+def ach_normal_map_candidates():
+    """从 ach_map_regions.json 提取野外/主城普通地图名（按长度降序，便于精确匹配）。"""
+    if _ACH_NORM_MAPS_CACHE:
+        return _ACH_NORM_MAPS_CACHE
+    _order, zmap = ach_map_zone_map()
+    cands = []
+    for nm in zmap:
+        s = str(nm or "").strip()
+        if len(s) < 2:
+            continue
+        if s.startswith(("个人家园", "家园")):
+            continue
+        if "小区域" in s or "_" in s or "·分线" in s or "·大婚" in s:
+            continue
+        if ach_map_kind(s) != "normal":
+            continue
+        cands.append(s)
+    cands.sort(key=lambda x: (-len(x), x))
+    _ACH_NORM_MAPS_CACHE.extend(cands)
+    return _ACH_NORM_MAPS_CACHE
+
+
+def ach_item_scene(it):
+    """返回成就所属地图：优先原始 scene；为空时按 name/desc 匹配已知野外/主城地图。"""
+    if not isinstance(it, dict):
+        return ""
+    raw = str(it.get("scene") or "").strip()
+    if raw:
+        return raw
+    nm = str(it.get("name") or "")
+    ds = str(it.get("desc") or "")
+    key = (nm, ds)
+    if key in _ACH_ITEM_SCENE_CACHE:
+        return _ACH_ITEM_SCENE_CACHE[key]
+    hit = ""
+    cands = ach_normal_map_candidates()
+    if nm:
+        for m in cands:
+            if m in nm:
+                hit = m
+                break
+    if not hit and ds:
+        for m in cands:
+            if m in ds:
+                hit = m
+                break
+    _ACH_ITEM_SCENE_CACHE[key] = hit
+    return hit
+
+
+def ach_map_buckets(scenes):
+    """把地图名按地区分组：[(地区, [地图...]), ...]；查不到地区的归「其他」。"""
+    order, zmap = ach_map_zone_map()
+    buckets = {z: [] for z in order}
+    other = []
+    seen = set()
+    for s in scenes:
+        s = str(s or "")
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        z = zmap.get(s)
+        if z in buckets:
+            buckets[z].append(s)
+        else:
+            other.append(s)
+    out = [(z, sorted(buckets[z])) for z in order if buckets[z]]
+    if other:
+        out.append(("其他", sorted(other)))
+    return out
+
+
+class MapPickDelegate(QStyledItemDelegate):
+    """两级地图弹层的一行：自绘悬停/选中底，左列带右侧小箭头。"""
+
+    def __init__(self, arrow=False, parent=None):
+        super().__init__(parent)
+        self._arrow = bool(arrow)
+
+    def sizeHint(self, opt, idx):
+        return QSize(0, MapPickerPopup.ROW_H)
+
+    def paint(self, p, opt, idx):
+        d = idx.data(Qt.UserRole) or {}
+        text = str(d.get("text") or "")
+        has_arrow = self._arrow and bool(d.get("arrow", True))
+        sel = bool(opt.state & QStyle.State_Selected)
+        hov = bool(opt.state & QStyle.State_MouseOver)
+        sk = skin_of(CUR_SKIN["key"])
+        light = is_light_skin(sk)
+        pal = sk.get("pal") or {}
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(opt.rect).adjusted(2, 1, -2, -1)
+        if sel:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(sk.get("pill") or ("#E7E1D4" if light else "#3A342B")))
+            p.drawRoundedRect(r, 7, 7)
+        elif hov:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(22, 19, 15, 12) if light else QColor(237, 229, 214, 16))
+            p.drawRoundedRect(r, 7, 7)
+        f = QFont(p.font())
+        f.setPixelSize(13)
+        f.setBold(bool(sel and has_arrow))
+        p.setFont(f)
+        col = QColor(pal.get("C_TEXT") or ("#16130F" if light else "#EDE5D6"))
+        if not sel and has_arrow:
+            col = QColor(pal.get("C_SUB") or ("#5B554C" if light else "#C4BAA8"))
+        p.setPen(col)
+        right_pad = 22 if has_arrow else 12
+        tr = QRectF(r.left() + 12, r.top(), r.width() - 12 - right_pad, r.height())
+        fm = QFontMetrics(f)
+        p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft,
+                   fm.elidedText(text, Qt.ElideRight, int(tr.width())))
+        if has_arrow:
+            ac = QColor(pal.get("C_TEXT") or "#16130F") if sel else QColor(
+                pal.get("C_SUB") or "#5B554C")
+            ac.setAlpha(230 if sel else 150)
+            p.setPen(QPen(ac, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            cx = r.right() - 14.0
+            cy = r.center().y()
+            path = QPainterPath()
+            path.moveTo(cx - 2.0, cy - 4.5)
+            path.lineTo(cx + 2.5, cy)
+            path.lineTo(cx - 2.0, cy + 4.5)
+            p.drawPath(path)
+        p.restore()
+
+
+class MapPickerPopup(QFrame):
+    """仿游戏内「地图」三级弹层：左列地区、中列普通地图 + 团队/五人秘境入口、右列秘境。
+
+    和 _PickPopup 一样用透明顶层窗口 + paintEvent 自绘圆角卡片
+    （Windows 分层窗口下子控件 QSS 背景未必绘制，自绘最稳）。
+    """
+
+    picked = Signal(str)
+    closed = Signal()
+    ROW_H = 36
+    LEFT_W = 122
+    RIGHT_W = 200
+    SUB_W = 228
+    MAX_ROWS = 12
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("mapPickPop")
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setWindowFlags(self.windowFlags() | Qt.FramelessWindowHint
+                            | Qt.NoDropShadowWindowHint)
+        sk = skin_of(CUR_SKIN["key"])
+        light = is_light_skin(sk)
+        self._fill = QColor(sk.get("card") or ("#FBF9F4" if light else "#2E2A24"))
+        self._bd = QColor(22, 19, 15, 46) if light else QColor(237, 229, 214, 46)
+        self._cur_scene = ""
+        self._scenes = []
+        self._groups = []
+        self._all_maps = []
+        self._left_rows = []
+        self._map_team = []
+        self._map_five = []
+        self._sub_maps = []
+        self._sub_open = False
+        self._building = False
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(7, 7, 7, 7)
+        lay.setSpacing(2)
+        self.lw_zone = QListWidget()
+        self.lw_map = QListWidget()
+        self.lw_sub = QListWidget()
+        sb = "rgba(22,19,15,0.22)" if light else "rgba(237,229,214,0.26)"
+        for w, name, width, arrow in ((self.lw_zone, "mapPickZone", self.LEFT_W, True),
+                                      (self.lw_map, "mapPickMap", self.RIGHT_W, True),
+                                      (self.lw_sub, "mapPickSub", self.SUB_W, False)):
+            w.setObjectName(name)
+            w.setFrameShape(QFrame.NoFrame)
+            w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            w.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            w.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            w.setSelectionMode(QAbstractItemView.SingleSelection)
+            w.setFocusPolicy(Qt.NoFocus)
+            w.setMouseTracking(True)
+            w.setAttribute(Qt.WA_Hover, True)
+            w.setItemDelegate(MapPickDelegate(arrow, w))
+            w.setFixedWidth(width)
+            w.setStyleSheet(
+                "QListWidget { background: transparent; border: none; outline: 0; }"
+                "QListWidget::item { border: none; padding: 0; }"
+                "QScrollBar:vertical { width: 6px; background: transparent; margin: 2px 0; }"
+                "QScrollBar::handle:vertical { background: %s; border-radius: 3px; min-height: 24px; }"
+                "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
+                "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"
+                % sb)
+            lay.addWidget(w)
+        self.lw_sub.hide()
+        self.lw_zone.currentRowChanged.connect(self._zone_changed)
+        self.lw_zone.itemEntered.connect(self._zone_hover)
+        self.lw_zone.itemClicked.connect(self._zone_clicked)
+        self.lw_map.currentRowChanged.connect(self._map_changed)
+        self.lw_map.itemEntered.connect(self._map_hover)
+        self.lw_map.itemClicked.connect(self._map_clicked)
+        self.lw_sub.itemClicked.connect(self._sub_clicked)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(r, 10, 10)
+        p.setPen(QPen(self._bd, 1))
+        p.setBrush(self._fill)
+        p.drawPath(path)
+        # 列间细分隔线
+        sep = QColor(self._bd)
+        sep.setAlpha(70)
+        p.setPen(QPen(sep, 1))
+        x = 7 + self.LEFT_W + 0.5
+        p.drawLine(QPointF(x, 12), QPointF(x, self.height() - 12))
+        if self._sub_open:
+            x2 = 7 + self.LEFT_W + 2 + self.RIGHT_W + 0.5
+            p.drawLine(QPointF(x2, 12), QPointF(x2, self.height() - 12))
+        p.end()
+
+    def hideEvent(self, e):
+        self.closed.emit()
+        super().hideEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.close()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def _clear_list(self, w):
+        w.blockSignals(True)
+        w.clear()
+        w.blockSignals(False)
+
+    def _sync_size(self):
+        rows = max(len(self._left_rows), self.lw_map.count(),
+                   self.lw_sub.count() if self._sub_open else 0, 1)
+        rows = min(self.MAX_ROWS, rows)
+        w = 7 + self.LEFT_W + 2 + self.RIGHT_W + 7
+        if self._sub_open:
+            w += 2 + self.SUB_W
+        h = 7 + rows * self.ROW_H + 7
+        self.resize(w, h)
+        if self.isVisible():
+            scr = QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+            if scr is not None:
+                ag = scr.availableGeometry()
+                nx = max(ag.left(), min(self.x(), ag.right() - w + 1))
+                ny = max(ag.top(), min(self.y(), ag.bottom() - h + 1))
+                if nx != self.x() or ny != self.y():
+                    self.move(nx, ny)
+        self.update()
+
+    def setup(self, scenes, cur_scene):
+        self._cur_scene = str(cur_scene or "")
+        self._scenes = sorted({str(s) for s in scenes if s})
+        self._groups = ach_map_buckets(self._scenes)
+        self._all_maps = []
+        for _z, ms in self._groups:
+            self._all_maps.extend(ms)
+        self._left_rows = [("", "全部地图")] + [(z, z) for z, _ in self._groups]
+        self._building = True
+        self._clear_list(self.lw_zone)
+        for data, text in self._left_rows:
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, {"text": text, "zone": data, "arrow": bool(data)})
+            it.setSizeHint(QSize(0, self.ROW_H))
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.lw_zone.addItem(it)
+        row = 0
+        if self._cur_scene:
+            for i, (z, ms) in enumerate(self._groups):
+                if self._cur_scene in ms:
+                    row = i + 1
+                    break
+        self.lw_zone.setCurrentRow(row)
+        self._fill_maps(row)
+        self._building = False
+        self._sync_size()
+
+    def _fill_maps(self, row):
+        maps = self._all_maps if row <= 0 else self._groups[row - 1][1]
+        normal, team, five = ach_map_split(maps)
+        self._map_team = team
+        self._map_five = five
+        self.lw_map.blockSignals(True)
+        self.lw_map.clear()
+        for s in normal:
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, {"text": s, "arrow": False})
+            it.setSizeHint(QSize(0, self.ROW_H))
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.lw_map.addItem(it)
+        team_row = -1
+        five_row = -1
+        if team:
+            team_row = self.lw_map.count()
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, {"text": "团队秘境", "arrow": True, "sub": "team"})
+            it.setSizeHint(QSize(0, self.ROW_H))
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.lw_map.addItem(it)
+        if five:
+            five_row = self.lw_map.count()
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, {"text": "五人秘境", "arrow": True, "sub": "five"})
+            it.setSizeHint(QSize(0, self.ROW_H))
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.lw_map.addItem(it)
+        self.lw_map.clearSelection()
+        sub_target = []
+        if self._cur_scene:
+            if self._cur_scene in normal:
+                r = normal.index(self._cur_scene)
+                self.lw_map.setCurrentRow(r)
+                self.lw_map.scrollToItem(self.lw_map.item(r),
+                                         QAbstractItemView.PositionAtCenter)
+            elif self._cur_scene in team and team_row >= 0:
+                self.lw_map.setCurrentRow(team_row)
+                sub_target = team
+            elif self._cur_scene in five and five_row >= 0:
+                self.lw_map.setCurrentRow(five_row)
+                sub_target = five
+        self.lw_map.blockSignals(False)
+        self._fill_sub(sub_target)
+
+    def _fill_sub(self, maps):
+        maps = list(maps or [])
+        self._sub_maps = maps
+        self.lw_sub.blockSignals(True)
+        self.lw_sub.clear()
+        for s in maps:
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, {"text": s, "arrow": False})
+            it.setSizeHint(QSize(0, self.ROW_H))
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.lw_sub.addItem(it)
+        self.lw_sub.clearSelection()
+        if self._cur_scene and self._cur_scene in maps:
+            r = maps.index(self._cur_scene)
+            self.lw_sub.setCurrentRow(r)
+            self.lw_sub.scrollToItem(self.lw_sub.item(r),
+                                     QAbstractItemView.PositionAtCenter)
+        self.lw_sub.blockSignals(False)
+        want_open = bool(maps)
+        self._sub_open = want_open
+        self.lw_sub.setVisible(want_open)
+        self._sync_size()
+
+    def _zone_changed(self, row):
+        if self._building or row < 0:
+            return
+        self._fill_maps(row)
+
+    def _zone_hover(self, item):
+        if self._building or item is None:
+            return
+        row = self.lw_zone.row(item)
+        if row >= 0 and row != self.lw_zone.currentRow():
+            self.lw_zone.setCurrentRow(row)
+
+    def _zone_clicked(self, item):
+        if item is None:
+            return
+        row = self.lw_zone.row(item)
+        if row <= 0:
+            self._pick("")
+
+    def _map_changed(self, row):
+        if self._building or row < 0:
+            return
+        it = self.lw_map.item(row)
+        d = (it.data(Qt.UserRole) or {}) if it is not None else {}
+        sub = d.get("sub")
+        if sub == "team":
+            self._fill_sub(self._map_team)
+        elif sub == "five":
+            self._fill_sub(self._map_five)
+        else:
+            self._fill_sub([])
+
+    def _map_hover(self, item):
+        if self._building or item is None:
+            return
+        row = self.lw_map.row(item)
+        if row >= 0 and row != self.lw_map.currentRow():
+            self.lw_map.setCurrentRow(row)
+
+    def _map_clicked(self, item):
+        if item is None:
+            return
+        d = item.data(Qt.UserRole) or {}
+        sub = d.get("sub")
+        if sub == "team":
+            self._fill_sub(self._map_team)
+            return
+        if sub == "five":
+            self._fill_sub(self._map_five)
+            return
+        self._pick(str(d.get("text") or ""))
+
+    def _sub_clicked(self, item):
+        if item is None:
+            return
+        d = item.data(Qt.UserRole) or {}
+        self._pick(str(d.get("text") or ""))
+
+    def _pick(self, scene):
+        self.picked.emit(str(scene or ""))
+        self.close()
+
+    def show_at(self, btn):
+        w, h = self.width(), self.height()
+        top = btn.mapToGlobal(QPoint(0, 0))
+        g = btn.mapToGlobal(QPoint(0, btn.height() + 4))
+        x, y = g.x(), g.y()
+        scr = QApplication.screenAt(g) or QApplication.primaryScreen()
+        if scr is not None:
+            ag = scr.availableGeometry()
+            x = max(ag.left(), min(x, ag.right() - w + 1))
+            if y + h > ag.bottom() and top.y() - h - 4 >= ag.top():
+                y = top.y() - h - 4
+            y = max(ag.top(), min(y, ag.bottom() - h + 1))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+
+class MapPickerButton(QPushButton):
+    """隐元秘鉴「地图」筛选按钮：外观同下拉框，点开两级地图弹层。
+
+    保留原 QComboBox 的调用面（currentData / setCurrentIndex / findData /
+    clear / addItem / currentIndexChanged），页面筛选代码无需改动。
+    """
+    currentIndexChanged = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("mapPickBtn")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedHeight(30)
+        self._items = [("全部地图", "")]
+        self._scene = ""
+        self._pop = None
+        self._open = False
+        self._hover = False
+        self.clicked.connect(self._open_popup)
+
+    def clear(self):
+        self._items = []
+        self._scene = ""
+        self.update()
+
+    def addItem(self, text, data=None):
+        self._items.append((str(text), "" if data is None else str(data)))
+        self.update()
+
+    def findData(self, data):
+        v = "" if data is None else str(data)
+        for i, (_t, d) in enumerate(self._items):
+            if d == v:
+                return i
+        return -1
+
+    def itemText(self, i):
+        try:
+            return self._items[int(i)][0]
+        except Exception:
+            return ""
+
+    def count(self):
+        return len(self._items)
+
+    def currentData(self):
+        return self._scene
+
+    def currentIndex(self):
+        i = self.findData(self._scene)
+        return i if i >= 0 else 0
+
+    def setCurrentIndex(self, i):
+        try:
+            idx = int(i)
+            v = self._items[idx][1] if 0 <= idx < len(self._items) else ""
+        except Exception:
+            v = ""
+        self._set_scene(v, True)
+
+    def _set_scene(self, scene, emit=True):
+        scene = str(scene or "")
+        changed = scene != self._scene
+        self._scene = scene
+        self.update()
+        if changed and emit and not self.signalsBlocked():
+            self.currentIndexChanged.emit(self.currentIndex())
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+        super().leaveEvent(e)
+
+    def _open_popup(self):
+        if not self.isEnabled():
+            return
+        scenes = [d for _t, d in self._items if d]
+        if self._pop is None:
+            self._pop = MapPickerPopup(self)
+            self._pop.picked.connect(self._on_picked)
+            self._pop.closed.connect(self._pop_closed)
+        self._pop.setup(scenes, self._scene)
+        self._open = True
+        self.update()
+        self._pop.show_at(self)
+
+    def _on_picked(self, scene):
+        self._set_scene(scene, True)
+
+    def _pop_closed(self):
+        self._open = False
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        sk = skin_of(CUR_SKIN["key"])
+        light = is_light_skin(sk)
+        pal = sk.get("pal") or {}
+        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        hov = self._hover or self._open
+        if light:
+            # 与 QComboBox#boxCombo 浅色版一致：rgba(0,0,0,.034) 底 + rgba(0,0,0,.082) 边
+            bg = QColor(0, 0, 0, 14 if hov else 9)
+            bd = QColor(0, 0, 0, 21)
+            fg = QColor(pal.get("C_TEXT") or "#16130F")
+        else:
+            bg = QColor(255, 255, 255, 20 if hov else 13)
+            bd = QColor(255, 255, 255, 31)
+            fg = QColor(pal.get("C_TEXT") or "#EDE5D6")
+        if not self.isEnabled():
+            fg.setAlpha(110)
+            bd.setAlpha(70)
+        if hov and self.isEnabled() and not self._open:
+            bd = QColor(181, 123, 255, 140)
+        if self._open and self.isEnabled():
+            bd = QColor(pal.get("C_ACCENT") or "#16130F") if light else QColor("#C6A66C")
+        p.setPen(QPen(bd, 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(r, 9, 9)
+        txt = "全部地图"
+        if self._scene:
+            txt = self._scene
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        p.setFont(f)
+        p.setPen(fg)
+        tr = QRectF(12, 0, self.width() - 12 - 24, self.height())
+        fm = QFontMetrics(f)
+        p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft,
+                   fm.elidedText(txt, Qt.ElideRight, int(tr.width())))
+        col = QColor(fg)
+        col.setAlpha(175)
+        p.setPen(QPen(col, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        cx = self.width() - 14.0
+        cy = self.height() / 2.0
+        path = QPainterPath()
+        if self._open:
+            path.moveTo(cx - 3.6, cy + 1.9)
+            path.lineTo(cx, cy - 1.9)
+            path.lineTo(cx + 3.6, cy + 1.9)
+        else:
+            path.moveTo(cx - 3.6, cy - 1.9)
+            path.lineTo(cx, cy + 1.9)
+            path.lineTo(cx + 3.6, cy - 1.9)
+        p.drawPath(path)
+        p.end()
 
 
 class ClickBox(QFrame):
@@ -19549,7 +21116,7 @@ class AchCatDelegate(QStyledItemDelegate):
         if sel:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(C_GOLD))
-            x = r.left() + (24 if sub else 2)
+            x = r.left() + (18 if sub else 2)
             p.drawRoundedRect(QRectF(x, r.top() + (7 if sub else 9), 3,
                                      r.height() - (14 if sub else 18)), 1.5, 1.5)
 
@@ -19587,7 +21154,7 @@ class AchCatDelegate(QStyledItemDelegate):
         cw = fm.horizontalAdvance(cnt) + 6
 
         if sub:
-            tw = max(20, r.width() - ind - 30 - cw)
+            tw = max(20, r.width() - ind - 16 - cw)
             p.setFont(f)
             p.setPen(QColor(C_GOLD_HI) if sel else ui_c("#A8B3C6", "#4B5563"))
             p.drawText(QRectF(r.left() + ind, r.top(), tw, r.height()),
@@ -19597,7 +21164,7 @@ class AchCatDelegate(QStyledItemDelegate):
             f2.setPixelSize(10.5)
             p.setFont(f2)
             p.setPen(QColor(C_GOLD) if sel else ui_c("#6E7A8F", "#7B8593"))
-            p.drawText(QRectF(r.right() - cw - 10, r.top(), cw, r.height()),
+            p.drawText(QRectF(r.right() - cw - 6, r.top(), cw, r.height()),
                        Qt.AlignRight | Qt.AlignVCenter, cnt)
             p.restore()
             return
@@ -19648,6 +21215,216 @@ class AchModel(QAbstractListModel):
         if role == Qt.UserRole:
             return self.rows[idx.row()]
         return None
+
+
+# ── 资历对比（2026-12-21 新增，口径对齐魔盒 /pvx/achievements/compare）──
+CMP_COL_W = 66          # 每个对比角色列宽
+CMP_PTS_W = 58          # 资历列宽（图标 + 点数，在角色列左侧，右对齐）
+CMP_ROW_H = 50
+CMP_MAX_ROLES = 4
+
+
+class CmpListView(QListView):
+    """对比列表：自带固定表头（viewportMargins 给表头留位，列宽与行严格对齐）"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._header = None
+
+    def set_header(self, h):
+        self._header = h
+        if h is not None:
+            h.setParent(self)
+            self.setViewportMargins(0, h.height(), 0, 0)
+            self._place_header()
+
+    def _place_header(self):
+        if self._header is not None:
+            # 表头宽度跟视口一致：右侧给竖向滚动条让位，列才和行对齐
+            self._header.setGeometry(0, 0, self.viewport().width(), self._header.height())
+            self._header.raise_()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_header()
+
+
+class CmpRowDelegate(QStyledItemDelegate):
+    """资历对比行：图标 / 名称+描述 | 资历（图标+点数） | 各角色完成标记（金色✓ / 空心圈）"""
+
+    def __init__(self, icons=None, parent=None):
+        super().__init__(parent)
+        self.icons = icons
+        self.ncols = 2
+
+    def sizeHint(self, opt, idx):
+        return QSize(240, CMP_ROW_H)
+
+    def paint(self, p, opt, idx):
+        row = idx.data(Qt.UserRole)
+        if not isinstance(row, dict):
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        light = bool(LIGHT_UI["on"])
+        r = QRectF(opt.rect)
+        hover = bool(opt.state & QStyle.State_MouseOver)
+        if hover:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(22, 19, 15, 14) if light else QColor(255, 255, 255, 14))
+            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 7, 7)
+        p.setPen(QPen(QColor(22, 19, 15, 16) if light else QColor(255, 255, 255, 14), 1))
+        p.drawLine(QPointF(r.left() + 8, r.bottom() - 0.5),
+                   QPointF(r.right() - 8, r.bottom() - 0.5))
+
+        n = max(1, int(self.ncols or 1))
+        x0 = r.right() - n * CMP_COL_W                 # 角色列起点
+        px = x0 - 8.0 - CMP_PTS_W                      # 资历列（紧挨角色列左侧）
+
+        # 图标 30px
+        ic = 30.0
+        ix = r.left() + 8.0
+        iy = r.top() + (r.height() - ic) / 2.0
+        ipath = QPainterPath()
+        ipath.addRoundedRect(QRectF(ix, iy, ic, ic), 5, 5)
+        pm = self.icons.get(row.get("icon") or 0) if self.icons else None
+        if pm is not None and not pm.isNull():
+            p.save()
+            p.setClipPath(ipath)
+            sp = pm.scaled(int(ic), int(ic), Qt.KeepAspectRatioByExpanding,
+                           Qt.SmoothTransformation)
+            p.drawPixmap(int(ix + (ic - sp.width()) / 2.0),
+                         int(iy + (ic - sp.height()) / 2.0), sp)
+            p.restore()
+        else:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(*GOLD_RGB, 34) if light else QColor(*GOLD_RGB, 26))
+            p.drawRoundedRect(QRectF(ix, iy, ic, ic), 5, 5)
+            f0 = QFont("Microsoft YaHei UI")
+            f0.setPixelSize(12)
+            f0.setBold(True)
+            p.setFont(f0)
+            p.setPen(QColor(C_GOLD))
+            p.drawText(QRectF(ix, iy, ic, ic), Qt.AlignCenter,
+                       str(row.get("name") or "?")[:1])
+        p.setPen(QPen(ui_c("#3A4250", "#C9BEAA"), 1.0))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(ipath)
+
+        # 名称 / 描述
+        tx = ix + ic + 10.0
+        tw = max(60.0, px - tx - 8.0)
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(12)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(ui_c("#E4ECF8", "#2B2721"))
+        p.drawText(QRectF(tx, r.top() + 6, tw, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetrics(f).elidedText(str(row.get("name") or ""),
+                                              Qt.ElideRight, int(tw)))
+        desc = str(row.get("desc") or "")
+        if desc:
+            f2 = QFont("Microsoft YaHei UI")
+            f2.setPixelSize(10)
+            p.setFont(f2)
+            p.setPen(ui_c("#8C97AB", "#6B6455"))
+            p.drawText(QRectF(tx, r.top() + 25, tw, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                       QFontMetrics(f2).elidedText(desc, Qt.ElideRight, int(tw)))
+
+        # 资历（图标在左、点数右对齐；和角色卡的「鼎 + 点数」一致）
+        pt = str(int(row.get("point") or 0))
+        f3 = QFont("Microsoft YaHei UI")
+        f3.setPixelSize(12)
+        f3.setBold(True)
+        p.setFont(f3)
+        p.setPen(QColor(C_GOLD))
+        fm3 = QFontMetrics(f3)
+        nw = fm3.horizontalAdvance(pt)
+        right = px + CMP_PTS_W - 6.0
+        icon = _ach_point_icon_pm(12)
+        iw = icon.width() if not icon.isNull() else 0
+        ncy = r.top() + r.height() / 2.0
+        p.drawText(QRectF(right - nw, ncy - 10, nw + 1, 20),
+                   Qt.AlignRight | Qt.AlignVCenter, pt)
+        if iw:
+            p.drawPixmap(int(right - nw - 3 - iw),
+                         int(ncy - icon.height() / 2.0), icon)
+
+        # 各角色完成标记
+        done_list = row.get("done") or []
+        cy = r.top() + r.height() / 2.0
+        for i in range(n):
+            cx = x0 + i * CMP_COL_W + CMP_COL_W / 2.0
+            done = bool(done_list[i]) if i < len(done_list) else False
+            if done:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(C_GOLD))
+                p.drawEllipse(QPointF(cx, cy), 8.5, 8.5)
+                p.setPen(QPen(QColor("#21180A"), 1.8, Qt.SolidLine,
+                              Qt.RoundCap, Qt.RoundJoin))
+                p.setBrush(Qt.NoBrush)
+                ck = QPainterPath()
+                ck.moveTo(cx - 3.9, cy + 0.2)
+                ck.lineTo(cx - 1.2, cy + 3.0)
+                ck.lineTo(cx + 4.2, cy - 3.0)
+                p.drawPath(ck)
+            else:
+                p.setPen(QPen(ui_c("#5C6779", "#B9AF9C"), 1.4))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(QPointF(cx, cy), 8.0, 8.0)
+        p.restore()
+
+
+class CmpHeader(QWidget):
+    """对比列表表头：成就 | 资历 | 角色（名 + 全库完成度）"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(36)
+        self.cols = []          # [(角色名, 完成度文字)]
+
+    def set_cols(self, cols):
+        self.cols = list(cols or [])
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        r = QRectF(self.rect())
+        n = max(1, len(self.cols))
+        x0 = r.right() - n * CMP_COL_W
+        px = x0 - 8.0 - CMP_PTS_W
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(10.5)
+        p.setFont(f)
+        p.setPen(ui_c("#7C879B", "#8A8375"))
+        p.drawText(QRectF(r.left() + 8, 0, 160, r.height()),
+                   Qt.AlignLeft | Qt.AlignVCenter, "成就")
+        p.drawText(QRectF(px, 0, CMP_PTS_W - 6, r.height()),
+                   Qt.AlignRight | Qt.AlignVCenter, "资历")
+        f1 = QFont("Microsoft YaHei UI")
+        f1.setPixelSize(10.5)
+        f1.setBold(True)
+        f2 = QFont("Microsoft YaHei UI")
+        f2.setPixelSize(9)
+        for i, (nm, pct) in enumerate(self.cols[:n]):
+            cx = x0 + i * CMP_COL_W
+            p.setFont(f1)
+            p.setPen(ui_c("#DCE4F0", "#3F3A32"))
+            p.drawText(QRectF(cx, 2, CMP_COL_W, 17), Qt.AlignCenter,
+                       QFontMetrics(f1).elidedText(str(nm or ""), Qt.ElideRight,
+                                                   CMP_COL_W - 6))
+            p.setFont(f2)
+            p.setPen(QColor(C_GOLD))
+            p.drawText(QRectF(cx, 19, CMP_COL_W, 14), Qt.AlignCenter, str(pct or ""))
+        p.setPen(QPen(QColor(22, 19, 15, 20) if LIGHT_UI["on"]
+                      else QColor(255, 255, 255, 16), 1))
+        p.drawLine(QPointF(r.left() + 8, r.bottom() - 0.5),
+                   QPointF(r.right() - 8, r.bottom() - 0.5))
+        p.end()
 
 
 class RankWorker(QThread):
@@ -20042,6 +21819,30 @@ class HiddenPtsWorker(QThread):
             self.ok.emit({})
 
 
+class AchDiffWorker(QThread):
+    """拉资历宝典成就难度评分（金钱/时间/性价比/综合难度，免登录）"""
+    status = Signal(str)
+    ok = Signal(object, object)     # items, dims
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        try:
+            dims = BoxApi.achievement_difficulty_dimensions()
+            items = BoxApi.achievement_difficulty_all(
+                on_progress=lambda a, b: self.status.emit(
+                    f"正在加载成就难度 {a}/{b}"),
+                stop=lambda: self._stop, workers=8)
+            self.ok.emit(items, dims)
+        except Exception:
+            self.ok.emit({}, [])
+
+
 class TierDetailWorker(QThread):
     """补全隐藏 / 绝版成就的名字和描述
 
@@ -20290,7 +22091,8 @@ class AchDetailDialog(QDialog):
             fin = sum(1 for _, d in subs if d)
             line = QFrame()
             line.setFixedHeight(1)
-            line.setStyleSheet("background:rgba(255,255,255,0.08);")
+            line.setStyleSheet("background:%s;" % QiyuDetailDialog._qss(
+                "rgba(255,255,255,0.08)", "rgba(22,19,15,0.13)"))
             v.addWidget(line)
 
             sh2 = QLabel(f"包含 {len(subs)} 项 · 已完成 {fin} 项")
@@ -20335,7 +22137,8 @@ class AchDetailDialog(QDialog):
         if self.guide_url:
             line2 = QFrame()
             line2.setFixedHeight(1)
-            line2.setStyleSheet("background:rgba(255,255,255,0.08);")
+            line2.setStyleSheet("background:%s;" % QiyuDetailDialog._qss(
+                "rgba(255,255,255,0.08)", "rgba(22,19,15,0.13)"))
             v.addWidget(line2)
 
             top = QHBoxLayout()
@@ -20532,179 +22335,937 @@ class AchDetailDialog(QDialog):
             self.move(e.globalPosition().toPoint() - self._drag)
 
 
+_ACH_POINT_ICONS = {}
+_ACH_SEAL_PM = None
+
+
+def _ach_point_icon_pm(px=16, dark=False):
+    """成就点数右侧的资历鼎图标。
+
+    2026-12-21：用户指出「印章和图标分享制图那就有」——鼎图标直接取自分享制图
+    的 ach_base.png 底图（已抠成独立透明资源 ach_ding.png，形状与游戏内一致），
+    再按需染成深色；回退才用旧的 ach_seniority.png。
+    """
+    light = bool(LIGHT_UI["on"])
+    key = (px, dark, light)
+    pm = _ACH_POINT_ICONS.get(key)
+    if pm is None:
+        # 2026-12-21：优先用矢量素材 icon_points.svg（透明底的银铜小鼎），
+        # 之前从 ach_base.png 抠的 ach_ding.png 带不透明黑底，缩小后像黑方块。
+        if _ach_svg("icon_points.svg") is not None:
+            raw = _ach_svg_pm("icon_points.svg", max(8, int(px) * 2), max(8, int(px) * 2))
+            pm = raw.scaled(max(8, int(px)), max(8, int(px)),
+                            Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            _ACH_POINT_ICONS[key] = pm
+            return pm
+        p = res_file("jcl_data", "icons", "ach_ding.png") or \
+            res_file("jcl_data", "icons", "ach_seniority.png")
+        base = QPixmap(p) if p else QPixmap()
+        if base.isNull():
+            return QPixmap()
+        if dark:
+            pm = QPixmap(base.size())
+            pm.fill(Qt.transparent)
+            pa = QPainter(pm)
+            pa.setRenderHint(QPainter.SmoothPixmapTransform)
+            pa.drawPixmap(0, 0, base)
+            pa.setCompositionMode(QPainter.CompositionMode_SourceIn)
+            pa.fillRect(pm.rect(), QColor("#413C34") if light else QColor("#E8DCC0"))
+            pa.end()
+            pm = pm.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        else:
+            pm = base.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        _ACH_POINT_ICONS[key] = pm
+    return pm
+
+
+def _ach_seal_pm():
+    """完成印章：复用分享制图的 ach_stamp.png（游戏内同款红章）。"""
+    global _ACH_SEAL_PM
+    if _ACH_SEAL_PM is None:
+        p = res_file("gen_img", "ach_stamp.png")
+        _ACH_SEAL_PM = QPixmap(p) if p else QPixmap()
+    return _ACH_SEAL_PM
+
+
+_ACH_SVG_R = {}
+_ACH_SVG_PM = {}
+
+
+def _ach_svg(name):
+    """按需加载 jcl_data/ach_svg 下的矢量素材（缺 QtSvg 或素材缺失时返回 None 走回退）"""
+    if name in _ACH_SVG_R:
+        return _ACH_SVG_R[name]
+    rr = None
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+        p = res_file("jcl_data", "ach_svg", name)
+        if p:
+            tmp = QSvgRenderer(p)
+            if tmp.isValid():
+                rr = tmp
+    except Exception:
+        rr = None
+    _ACH_SVG_R[name] = rr
+    return rr
+
+
+def _ach_svg_render(p, name, rect, opacity=1.0):
+    """用 QSvgRenderer 把矢量素材铺进 rect（自动拉伸到 rect）"""
+    rr = _ach_svg(name)
+    if rr is None:
+        return False
+    try:
+        rr.setAspectRatioMode(Qt.IgnoreAspectRatio)
+        p.save()
+        if opacity < 1.0:
+            p.setOpacity(p.opacity() * opacity)
+        rr.render(p, QRectF(rect))
+        p.restore()
+        return True
+    except Exception:
+        try:
+            p.restore()
+        except Exception:
+            pass
+        return False
+
+
+def _ach_svg_pm(name, w, h):
+    """把矢量素材渲染成透明底 QPixmap（给九宫格卡框用）"""
+    key = (name, int(w), int(h))
+    pm = _ACH_SVG_PM.get(key)
+    if pm is not None:
+        return pm
+    pm = QPixmap(max(1, int(w)), max(1, int(h)))
+    pm.fill(Qt.transparent)
+    rr = _ach_svg(name)
+    if rr is not None:
+        try:
+            rr.setAspectRatioMode(Qt.IgnoreAspectRatio)
+            pa = QPainter(pm)
+            pa.setRenderHint(QPainter.Antialiasing)
+            rr.render(pa, QRectF(0, 0, pm.width(), pm.height()))
+            pa.end()
+        except Exception:
+            pass
+    _ACH_SVG_PM[key] = pm
+    return pm
+
+
+_ACH_CARD_PAL = {
+    True: {   # 墨白（浅色主题）：照游戏内隐元秘鉴的米黄纸卡
+        "card_top": "#F2F0E4", "card_bot": "#EBE8D9", "border": "#B4B1A2",
+        "inner": "#CBC7B6", "fret": "#C0BCB0", "icon_bd": "#7C7869",
+        "title": "#33302A", "desc": "#3A352B", "divider": "#CDCBBE",
+        "track": "#DDDACF", "bar_l": "#D3963C", "bar_m": "#DFD06A", "bar_r": "#EAE78F",
+        "bar_txt": "#332C20", "bar_edge": "#706B60", "points": "#2A291E",
+        "exp_l": "#E3DACB", "exp_l2": "#D2BDA8", "exp_c": "#C4AB95", "exp_r": "#E6DFD2",
+        "tri": "#FBF7EA", "wing": "#C9A47C",
+        "chk": "#4C473D", "chk_bg": "#F5F3E8", "chk_fg": "#3A362E",
+        "tag_bg": "#7A5C28", "tag_fg": "#F0DCAE", "hsk": 18,
+        "diff_k": "#7C7361", "diff_v": "#3F3626", "diff_star": "#A67C32",
+        "diff_star_off": "#CBC4B2", "diff_sep": "#BEB6A2",
+    },
+    False: {  # 玄夜（深色主题）：同一套排版换暗纸底
+        "card_top": "#322E27", "card_bot": "#2A2721", "border": "#4C463C",
+        "inner": "#3E3A32", "fret": "#5A5244", "icon_bd": "#8C8572",
+        "title": "#EFE5D2", "desc": "#B9B09E", "divider": "#4A443A",
+        "track": "#443E34", "bar_l": "#C79A4B", "bar_m": "#CDB35C", "bar_r": "#D9CD6E",
+        "bar_txt": "#221D15", "bar_edge": "#6B5A3C", "points": "#EDE3D0",
+        "exp_l": "#4A4034", "exp_l2": "#5C4C3C", "exp_c": "#6E5B48", "exp_r": "#4F4538",
+        "tri": "#F5EEDD", "wing": "#8E775C",
+        "chk": "#C9BFA8", "chk_bg": "#2C2822", "chk_fg": "#EFE5D2",
+        "tag_bg": "#6E5222", "tag_fg": "#F0DCAE", "hsk": 12,
+        "diff_k": "#A09783", "diff_v": "#E6D9BF", "diff_star": "#C6A66C",
+        "diff_star_off": "#5C5446", "diff_sep": "#5A5245",
+    },
+}
+
+# ── 资历宝典「成就难度评分」本地缓存（2026-12-22）────────────────
+# 来源：cms.jx3box.com/api/cms/pvx/wiki_achievement_difficulty/*
+# 与成就百科 /achievement/list 分开存储，免登录、不花 JX3API 额度。
+_ACH_DIFF = {"dims": [], "labels": {}, "items": {}, "at": 0}
+BOX_DIFF_TTL = 7 * 86400
+
+
+def _ach_diff_path():
+    return BoxApi.data_dir() / "box_ach_diff.json"
+
+
+def _ach_diff_labels(dims):
+    out = {}
+    for d in dims or []:
+        k = str(d.get("dimension_key") or "")
+        sl = sorted(d.get("score_labels") or [],
+                    key=lambda x: int(x.get("min") or 0))
+        if k and sl:
+            out[k] = [(int(x.get("min") or 0), str(x.get("label") or ""))
+                      for x in sl]
+    return out
+
+
+def _ach_diff_label(key, score):
+    """分数 → 档位文案（取 min <= score 的最高一档）"""
+    if score is None:
+        return ""
+    try:
+        sc = int(score)
+    except (TypeError, ValueError):
+        return ""
+    label = ""
+    for mn, name in _ACH_DIFF["labels"].get(key) or []:
+        if sc >= mn:
+            label = name
+    return label
+
+
+def _ach_diff_reload():
+    """读磁盘难度缓存；成功返回 True"""
+    try:
+        obj = json.loads(_ach_diff_path().read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    dims = obj.get("dims") or []
+    items = {}
+    for k, v in (obj.get("items") or {}).items():
+        try:
+            items[int(k)] = v
+        except (TypeError, ValueError):
+            pass
+    _ACH_DIFF["dims"] = dims
+    _ACH_DIFF["labels"] = _ach_diff_labels(dims)
+    _ACH_DIFF["items"] = items
+    _ACH_DIFF["at"] = float(obj.get("at") or 0)
+    return True
+
+
+def _ach_diff_save(dims, items):
+    try:
+        p = _ach_diff_path()
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(
+            {"at": int(time.time()), "v": 1, "dims": dims or [],
+             "items": {str(k): v for k, v in (items or {}).items()}},
+            ensure_ascii=False), encoding="utf-8")
+        os.replace(str(tmp), str(p))
+    except Exception:
+        return False
+    _ACH_DIFF["dims"] = dims or []
+    _ACH_DIFF["labels"] = _ach_diff_labels(dims)
+    _ACH_DIFF["items"] = dict(items or {})
+    _ACH_DIFF["at"] = time.time()
+    return True
+
+
+_ach_diff_reload()
+
+
 class AchCardDelegate(QStyledItemDelegate):
-    """成就卡：图标 + 名称 + 描述 + 子进度 + 点数 / 完成印章"""
-    ROW_H = 90
+    """成就卡：照游戏内隐元秘鉴卡片 1:1 复刻（2026-12-21 按矢量素材 + 展开界面改版）
+
+    - 卡框 / 图标框 / 进度条 / 展开带优先用 jcl_data/ach_svg 下的矢量素材
+      （QSvgRenderer 直绘，素材缺失或冻结包缺 QtSvg 时退回代码绘制同款样式）。
+    - 可展开成就在卡片内部向下撑开：描述下面直接列出子成就勾选格（3 列，
+      已完成打勾、未完成空框，和游戏内一样），底部是 tan 色展开带 + 上下三角。
+      不再像之前那样在卡片下方另插一行行子项。
+    - 分享按钮和标题前的收藏♥ 按要求不带。
+    """
+    ROW_H = 94         # 普通卡（游戏 190px 的 0.5 倍）
+    ROW_H_EXP = 108    # 可展开卡（收起态）：底部多一条展开带
+    GRID_ROW = 34      # 展开后子成就勾选格的行高
+    GRID_COLS = 3      # 三列（和游戏内一致）
+    GRID_Y0 = 84       # 勾选格第一行相对卡顶的 y（必须让开图标框下沿）
+    # 资历宝典难度行塞进原卡高内：描述下方、进度条 / 展开带上方，不改卡片高度
+    DIFF_Y = 60
+    DIFF_Y_EXP = 62
+    DIFF_LINE_H = 14
+
+    show_diff = False   # 仅「难易分析」激活时才显示资历宝典评分行
 
     def __init__(self, icons=None, parent=None):
         super().__init__(parent)
         self.icons = icons
         self.rank = False
+        self.show_diff = False
+
+    def _diff_of(self, d):
+        if not self.show_diff:
+            return None
+        try:
+            return _ACH_DIFF["items"].get(int(d.get("id") or 0))
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def expand_height(cls, nrows):
+        # 头部 + 勾选格区（从 GRID_Y0 起每行 GRID_ROW） + 底部展开带余量 8
+        return cls.GRID_Y0 + max(1, int(nrows)) * cls.GRID_ROW + 32
+
+    @classmethod
+    def _grid_geo(cls, rect):
+        w = rect.width()
+        gx = rect.left() + w * 0.045
+        cw = w * 0.90 / float(cls.GRID_COLS)
+        return gx, cw
+
+    @classmethod
+    def cell_at(cls, row, rect, pos):
+        """命中展开卡里的哪个子成就勾选格"""
+        if not row or not row.get("expanded"):
+            return None
+        nrows = int(row.get("sub_rows") or 0)
+        cells = row.get("sub_cells") or []
+        if nrows <= 0 or not cells:
+            return None
+        gx, cw = cls._grid_geo(rect)
+        y0 = rect.top() + cls.GRID_Y0
+        if pos.y() < y0 or pos.y() >= y0 + nrows * cls.GRID_ROW:
+            return None
+        ci = int((pos.x() - gx) // cw)
+        ri = int((pos.y() - y0) // cls.GRID_ROW)
+        if ci < 0 or ci >= cls.GRID_COLS or ri < 0 or ri >= nrows:
+            return None
+        k = ri * cls.GRID_COLS + ci
+        return cells[k] if 0 <= k < len(cells) else None
+
+    SERIES_SZ = 40.0
+    SERIES_GAP = 10.0
+    SERIES_ROW = 50.0
+    SERIES_COLS = 10
+
+    @classmethod
+    def _series_geo(cls, rect):
+        sx = rect.left() + rect.width() * 0.06
+        y0 = rect.top() + cls.GRID_Y0 + 8.0
+        return sx, y0, cls.SERIES_SZ, cls.SERIES_GAP, cls.SERIES_ROW
+
+    @classmethod
+    def series_cell_at(cls, row, rect, pos):
+        """命中展开卡里的哪个阶梯/系列成就缩略图标"""
+        if not row or not row.get("expanded") or not row.get("is_series"):
+            return None
+        cells = row.get("series_cells") or []
+        if not cells:
+            return None
+        sx, y0, sz, gap, srow = cls._series_geo(rect)
+        for k, c in enumerate(cells):
+            ri, ci = divmod(k, cls.SERIES_COLS)
+            ir = QRectF(sx + ci * (sz + gap), y0 + ri * srow, sz, sz).adjusted(-2.0, -2.0, 2.0, 2.0)
+            if ir.contains(pos):
+                return c
+        return None
 
     def sizeHint(self, opt, idx):
+        d = idx.data(Qt.UserRole) or {}
+        if d.get("has_subs"):
+            if d.get("expanded"):
+                if d.get("is_series"):
+                    nrows = max(1, int(d.get("sub_rows") or 1))
+                    return QSize(200, int(self.GRID_Y0 + nrows * self.SERIES_ROW + 44))
+                return QSize(200, self.expand_height(int(d.get("sub_rows") or 1)))
+            return QSize(200, self.ROW_H_EXP)
         return QSize(200, self.ROW_H)
 
+    # ── 素材直绘 / 回退 ──────────────────────────────
+    def _card_frame_svg(self, p, r):
+        """card_frame.svg 九宫格铺满卡片（四角回纹不随卡片拉高变形）"""
+        pm = _ach_svg_pm("card_frame.svg", 1200, 264)
+        if pm.isNull():
+            return False
+        W, H = r.width(), r.height()
+        m = 26.0
+        if W < 2 * m + 4 or H < 2 * m + 2:
+            p.drawPixmap(r, pm, QRectF(0, 0, 1200, 264))
+            return True
+        cols = ((0.0, 72.0, 0.0, m), (72.0, 1056.0, m, W - 2 * m),
+                (1128.0, 72.0, W - m, m))
+        rows = ((0.0, 72.0, 0.0, m), (72.0, 120.0, m, H - 2 * m),
+                (192.0, 72.0, H - m, m))
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        for scx, scw, dcx, dcw in cols:
+            for scy, sch, dcy, dch in rows:
+                p.drawPixmap(QRectF(r.left() + dcx, r.top() + dcy, dcw, dch),
+                             pm, QRectF(scx, scy, scw, sch))
+        p.restore()
+        return True
+
+    def _fret_corners(self, p, rr, col):
+        """内框四角的小回纹（card_frame.svg 缺失时的回退）"""
+        p.save()
+        p.setBrush(Qt.NoBrush)
+        col.setAlpha(170)
+        p.setPen(QPen(col, 1.0))
+        fr = QPainterPath()
+        fr.moveTo(15.0, 2.5)
+        fr.lineTo(2.5, 2.5)
+        fr.lineTo(2.5, 15.0)
+        fr.moveTo(6.0, 2.5)
+        fr.lineTo(6.0, 6.0)
+        fr.lineTo(2.5, 6.0)
+        fr.addRect(QRectF(9.0, 5.5, 3.0, 3.0))
+        for cx, cy, sx, sy in ((rr.left(), rr.top(), 1, 1),
+                               (rr.right(), rr.top(), -1, 1),
+                               (rr.left(), rr.bottom(), 1, -1),
+                               (rr.right(), rr.bottom(), -1, -1)):
+            p.save()
+            p.translate(cx, cy)
+            p.scale(sx, sy)
+            p.drawPath(fr)
+            p.restore()
+        p.restore()
+
+    def _icon_ornament(self, p, c, s, col):
+        """图标背后的菱形花框（icon_frame.svg 缺失时的回退）"""
+        p.save()
+        p.translate(c)
+        p.setBrush(Qt.NoBrush)
+        col.setAlpha(200)
+        p.setPen(QPen(col, 1.0))
+        for rad in (s * 0.88, s * 0.74):
+            p.save()
+            p.rotate(45)
+            hw = rad / 1.41421356
+            p.drawRect(QRectF(-hw, -hw, hw * 2.0, hw * 2.0))
+            p.restore()
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        for ang in (0, 90, 180, 270):
+            p.save()
+            p.rotate(ang)
+            p.translate(s * 0.88, 0)
+            p.rotate(45)
+            p.drawRect(QRectF(-s * 0.05, -s * 0.05, s * 0.10, s * 0.10))
+            p.restore()
+        p.restore()
+
+    def _expand_band(self, p, r, w, hh, C, light, expanded=False):
+        """底部展开带：浅色主题用 divider_expand.svg（翅膀 + 三角），其余走代码绘制"""
+        bh = max(18.0, min(hh * 0.185, 21.0))
+        bx = r.left() + w * 0.13
+        br = r.left() + w * 0.905
+        by = r.bottom() - 5.0 - bh
+        band = QRectF(bx, by, max(60.0, br - bx), bh)
+        if light:
+            p.save()
+            if expanded:   # 展开后三角朝上（垂向翻转）
+                cx = band.center().x()
+                cy = band.center().y()
+                p.translate(cx, cy)
+                p.scale(1.0, -1.0)
+                p.translate(-cx, -cy)
+            ok = _ach_svg_render(p, "divider_expand.svg", band)
+            p.restore()
+            if ok:
+                return by
+        path = QPainterPath()
+        path.addRoundedRect(band, 2.0, 2.0)
+        g = QLinearGradient(band.topLeft(), band.topRight())
+        g.setColorAt(0.0, QColor(C["exp_l"]))
+        g.setColorAt(0.20, QColor(C["exp_l2"]))
+        g.setColorAt(0.50, QColor(C["exp_c"]))
+        g.setColorAt(0.80, QColor(C["exp_l2"]))
+        g.setColorAt(1.0, QColor(C["exp_r"]))
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.fillPath(path, QBrush(g))
+        vg = QLinearGradient(band.topLeft(), band.bottomLeft())
+        vg.setColorAt(0.0, QColor(255, 255, 255, 34))
+        vg.setColorAt(0.45, QColor(255, 255, 255, 0))
+        vg.setColorAt(1.0, QColor(0, 0, 0, 22))
+        p.fillPath(path, QBrush(vg))
+
+        cx = band.center().x()
+        cy = band.center().y()
+        tw = max(10.0, bh * 0.86)
+        th = max(6.0, bh * 0.52)
+        tri = QPainterPath()
+        if expanded:
+            tri.moveTo(cx - tw / 2.0, cy + th / 2.0)
+            tri.lineTo(cx + tw / 2.0, cy + th / 2.0)
+            tri.lineTo(cx, cy - th / 2.0)
+        else:
+            tri.moveTo(cx - tw / 2.0, cy - th / 2.0)
+            tri.lineTo(cx + tw / 2.0, cy - th / 2.0)
+            tri.lineTo(cx, cy + th / 2.0)
+        tri.closeSubpath()
+        p.setPen(QPen(QColor(0, 0, 0, 40), 1.0))
+        p.setBrush(QColor(C["tri"]))
+        p.drawPath(tri)
+
+        wp = QPen(QColor(C["wing"]), 1.3)
+        wp.setCapStyle(Qt.RoundCap)
+        p.setPen(wp)
+        p.setBrush(Qt.NoBrush)
+        for sgn in (-1, 1):
+            for k in range(2):
+                x0 = cx + sgn * (w * 0.058 + k * w * 0.016)
+                ww = w * 0.011
+                w2 = QPainterPath()
+                w2.moveTo(x0 - ww, cy - th * 0.30)
+                w2.lineTo(x0, cy + th * 0.34)
+                w2.lineTo(x0 + ww, cy - th * 0.30)
+                p.drawPath(w2)
+        p.restore()
+        return by
+
+    def _progress_bar(self, p, r, w, hh, C, tx, cur, tot, by=None, light=True, bw=None):
+        """金色渐变进度条（progress_track.svg + progress_bar.svg 按进度裁切），条上居中叠 cur/tot"""
+        bh = max(7.0, hh * 0.074)
+        if bw is None:
+            bw = max(80.0, w * 0.375)
+        br = QRectF(tx, (r.top() + hh * 0.842) if by is None else by, bw, bh)
+        frac = max(0.0, min(1.0, cur / float(tot or 1)))
+        drawn = False
+        if light and _ach_svg("progress_track.svg") is not None:
+            p.save()
+            _ach_svg_render(p, "progress_track.svg", br)
+            if frac > 0:
+                clip = QPainterPath()
+                clip.addRoundedRect(br, bh / 2.0, bh / 2.0)
+                cut = QPainterPath()
+                cut.addRect(QRectF(br.left(), br.top() - 1.0, br.width() * frac, bh + 2.0))
+                clip = clip.intersected(cut)
+                p.setClipPath(clip)
+                _ach_svg_render(p, "progress_bar.svg", br)
+            p.restore()
+            drawn = True
+        if not drawn:
+            rad = bh / 2.0
+            p.save()
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(C["track"]))
+            p.drawRoundedRect(br, rad, rad)
+            if frac > 0:
+                clip = QPainterPath()
+                clip.addRoundedRect(br, rad, rad)
+                p.setClipPath(clip)
+                g = QLinearGradient(br.topLeft(), br.topRight())
+                g.setColorAt(0.0, QColor(C["bar_l"]))
+                g.setColorAt(0.55, QColor(C["bar_m"]))
+                g.setColorAt(1.0, QColor(C["bar_r"]))
+                p.fillRect(QRectF(br.left(), br.top(), br.width() * frac, br.height()), QBrush(g))
+                p.fillRect(QRectF(br.left(), br.top(), br.width() * frac, bh * 0.42),
+                           QColor(255, 255, 255, 34))
+                p.setClipping(False)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(C["bar_edge"]), 1.0))
+            p.drawRoundedRect(br.adjusted(0.5, 0.5, -0.5, -0.5), rad, rad)
+            p.restore()
+        p.save()
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(max(9, int(round(hh * 0.112))))
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor(C["bar_txt"]))
+        p.drawText(QRectF(br.left(), br.center().y() - bh * 1.35, br.width(), bh * 2.7),
+                   Qt.AlignCenter, f"{cur}/{tot}")
+        p.restore()
+
+    def _rank_tag(self, p, r, C):
+        tag = QRectF(r.right() - 56, r.top() + 8, 40, 18)
+        tp = QPainterPath()
+        tp.addRoundedRect(tag, 3, 3)
+        p.save()
+        p.fillPath(tp, QColor(122, 92, 40, 200))
+        fq = QFont("Microsoft YaHei UI")
+        fq.setPixelSize(10)
+        p.setFont(fq)
+        p.setPen(QColor(C["tag_fg"]))
+        p.drawText(tag, Qt.AlignCenter, "排名")
+        p.restore()
+
+    # ── 资历宝典难度评分行（金钱 / 时间成本 / 性价比 / 综合难度）──
+    def _paint_diff_line(self, p, r, d, C, tx, y, right=None, compact=False):
+        """配色跟随当前皮肤（墨白纸卡 / 玄夜暗纸）。
+
+        2026-12-22：魔盒资历宝典对未评分成就（如 13014「山城一盏听风雨」、
+        13016「制茶大师」，CMS 接口 difficulty=null）仍列出四个维度 + 横杠，
+        这里保持同款显示「金钱 — 时间成本 — 性价比 — 综合难度 —」，不再只画一句占位。
+        """
+        if not self.show_diff:
+            return
+        df = self._diff_of(d) or {}
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(9 if compact else 10)
+        fm = QFontMetrics(f)
+        x = tx
+        if right is None:
+            # 让开右侧的「点数 + 鼎」：点数位置不随难易分析开关变动
+            right = min(r.right() - max(10.0, r.width() * 0.028),
+                        r.left() + r.width() * 0.78)
+        y0 = r.top() + y
+        bh = self.DIFF_LINE_H
+        p.save()
+        p.setFont(f)
+
+        def draw(text, color):
+            nonlocal x
+            p.setPen(QColor(color))
+            p.drawText(QRectF(x, y0, fm.horizontalAdvance(text) + 3, bh),
+                       Qt.AlignLeft | Qt.AlignVCenter, text)
+            x += fm.horizontalAdvance(text)
+
+        sep = " · " if compact else "   ·   "
+        first = True
+        for label, key in (("金钱", "money"), ("时间成本", "time"),
+                           ("性价比", "cost_effectiveness")):
+            val = _ach_diff_label(key, df.get(key)) or "—"
+            head = "" if first else sep
+            txt = head + label + " " + val
+            if x + fm.horizontalAdvance(txt) > right:
+                break
+            if head:
+                draw(head, C["diff_sep"])
+            draw(label + " ", C["diff_k"])
+            draw(val, C["diff_v"])
+            first = False
+
+        ov = df.get("overall")
+        if ov is not None:
+            try:
+                v = int(ov) / 10.0
+            except (TypeError, ValueError):
+                v = 0.0
+            n = max(0, min(5, int(round(v))))
+            stars = "◆" * n + "◇" * (5 - n)
+            head = "" if first else sep
+            txt = head + "综合难度 " + stars + f" {v:.1f}"
+            if x + fm.horizontalAdvance(txt) <= right:
+                if head:
+                    draw(head, C["diff_sep"])
+                draw("综合难度 ", C["diff_k"])
+                for k, ch in enumerate(stars):
+                    draw(ch, C["diff_star"] if k < n else C["diff_star_off"])
+                draw(f" {v:.1f}", C["diff_v"])
+        else:
+            head = "" if first else sep
+            txt = head + "综合难度 —"
+            if x + fm.horizontalAdvance(txt) <= right:
+                if head:
+                    draw(head, C["diff_sep"])
+                draw("综合难度 ", C["diff_k"])
+                draw("—", C["diff_v"])
+        p.restore()
+
+    # ── 展开后的子成就勾选格（游戏内：3 列方框 + 名称） ──
+    def _paint_grid(self, p, r, d, C, light):
+        cells = d.get("sub_cells") or []
+        if not cells:
+            return
+        gx, cw = self._grid_geo(r)
+        box = 15.0
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(12)
+        p.save()
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        for k, c in enumerate(cells):
+            ri, ci = divmod(k, self.GRID_COLS)
+            x = gx + ci * cw
+            cy = r.top() + self.GRID_Y0 + ri * self.GRID_ROW + self.GRID_ROW * 0.5
+            br = QRectF(x, cy - box / 2.0, box, box)
+            p.save()
+            p.setRenderHint(QPainter.Antialiasing)
+            # 方框（游戏里是深灰描边 + 纸底色）
+            p.setPen(QPen(QColor(C["chk"]), 1.4))
+            p.setBrush(QColor(C["chk_bg"]))
+            p.drawRect(br.adjusted(0.7, 0.7, -0.7, -0.7))
+            if c.get("done"):
+                # 已完成的勾（略微探出方框右上角，和截图一致）
+                p.setPen(QPen(QColor(C["chk_fg"]), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.setBrush(Qt.NoBrush)
+                ck = QPainterPath()
+                ck.moveTo(br.left() + 2.4, cy + 0.8)
+                ck.lineTo(br.left() + 6.2, cy + 4.4)
+                ck.lineTo(br.right() + 2.6, cy - 5.4)
+                p.drawPath(ck)
+            tw = max(24.0, cw - box - 10.0)
+            nm = fm.elidedText(str(c.get("name") or ""), Qt.ElideRight, int(tw))
+            p.setPen(QColor(C["title"]))
+            p.drawText(QRectF(br.right() + 5.0, cy - 10.0, tw, 20.0),
+                       Qt.AlignLeft | Qt.AlignVCenter, nm)
+            p.restore()
+        p.restore()
+
+    def _paint_series_strip(self, p, r, d, C, light):
+        """展开后的阶梯/系列成就图标条（游戏内同款：浅底凹槽 + 横排小图标 + 完成红章 + 选中金框）"""
+        cells = d.get("series_cells") or []
+        if not cells:
+            return
+        nrows = max(1, (len(cells) + self.SERIES_COLS - 1) // self.SERIES_COLS)
+        sx, y0, sz, gap, srow = self._series_geo(r)
+        tray = QRectF(r.left() + r.width() * 0.04, y0 - 8.0,
+                      r.width() * 0.92, nrows * srow + 12.0)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(0, 0, 0, 26) if light else QColor(255, 255, 255, 22), 1.0))
+        p.setBrush(QColor(0, 0, 0, 12) if light else QColor(255, 255, 255, 10))
+        p.drawRoundedRect(tray, 4.0, 4.0)
+        for k, c in enumerate(cells):
+            ri, ci = divmod(k, self.SERIES_COLS)
+            ir = QRectF(sx + ci * (sz + gap), y0 + ri * srow, sz, sz)
+            p.save()
+            if c.get("selected"):
+                glow = QRectF(ir).adjusted(-3.0, -3.0, 3.0, 3.0)
+                p.setPen(QPen(QColor("#E3B448"), 2.4))
+                p.setBrush(QColor(227, 180, 72, 48))
+                p.drawRoundedRect(glow, 4.0, 4.0)
+            ipath = QPainterPath()
+            ipath.addRoundedRect(ir, 2.0, 2.0)
+            pm = self.icons.get(c.get("icon") or 0) if self.icons else None
+            if pm is not None and not pm.isNull():
+                p.save()
+                p.setClipPath(ipath)
+                dp = max(1.0, float(getattr(p, "devicePixelRatioF", lambda: 1.0)()))
+                sp = pm.scaled(max(1, round(sz * dp)), max(1, round(sz * dp)),
+                               Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                sw, sh = sp.width() / dp, sp.height() / dp
+                p.drawPixmap(QRectF(ir.left() + (sz - sw) / 2.0, ir.top() + (sz - sh) / 2.0, sw, sh),
+                             sp, QRectF(sp.rect()))
+                p.restore()
+            else:
+                p.fillPath(ipath, QColor(C["track"]))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor("#D8A642") if c.get("selected") else QColor(C["icon_bd"]), 1.2))
+            p.drawPath(ipath)
+            if c.get("done"):
+                badge = QRectF(ir.left() + 2.0, ir.bottom() - 15.0, ir.width() - 4.0, 13.0)
+                p.setPen(QPen(QColor(C_SEAL), 1.2))
+                p.setBrush(QColor(255, 248, 236, 210) if light else QColor(32, 20, 18, 200))
+                p.drawRoundedRect(badge, 2.0, 2.0)
+                bf = QFont("Microsoft YaHei UI")
+                bf.setPixelSize(9)
+                bf.setBold(True)
+                p.setFont(bf)
+                p.setPen(QColor(C_SEAL))
+                p.drawText(badge, Qt.AlignCenter, "完成")
+            p.restore()
+        p.restore()
+
+    @classmethod
+    def icon_rect(cls, row, rect):
+        """返回卡片左侧主图标矩形（与 paint() 一致），供点击命中判断。"""
+        r = QRectF(rect).adjusted(0, 1, 0, -3)
+        w = r.width()
+        has_subs = bool(row.get("has_subs"))
+        hh = cls.ROW_H_EXP if has_subs else cls.ROW_H
+        s = 44.0
+        ix = r.left() + max(14.0, w * 0.035)
+        iy = r.top() + (hh - s) / 2.0
+        if has_subs:
+            iy -= max(1.0, hh * 0.02)
+        return QRectF(ix, iy, s, s)
+
+    # ── 主绘制 ──────────────────────────────────────
     def paint(self, p, opt, idx):
         d = idx.data(Qt.UserRole) or {}
-        r = QRectF(opt.rect).adjusted(0, 2, 0, -3)
+        r = QRectF(opt.rect).adjusted(0, 1, 0, -3)
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.setRenderHint(QPainter.TextAntialiasing)
 
+        light = bool(LIGHT_UI["on"])
+        C = _ACH_CARD_PAL[light]
         done = bool(d.get("done"))
         hov = bool(opt.state & QStyle.State_MouseOver)
+        w = r.width()
+        has_subs = bool(d.get("has_subs"))
+        expanded = bool(has_subs and d.get("expanded"))
+        # hh = 头部排版基准高度：卡片展开撑高时头部元素保持和收起态一模一样
+        # 难度评分行塞进原卡高内，卡片不再增高
+        df = self._diff_of(d)
+        hh = self.ROW_H_EXP if has_subs else self.ROW_H
 
+        # 1) 纸卡底 + 双线框 + 四角回纹
         card = QPainterPath()
-        card.addRoundedRect(r, 10, 10)
-        _sk = skin_of(CUR_SKIN["key"])
-        flat = bool(_sk.get("flat"))
-        if flat:
-            # 2026-11-25：原来未完成卡刷 #FFFFFF，比纸卡还白 8 阶，
-            # 一整列成就就是一片白纸块。未完成取「比卡片亮一档」的 card_hi
-            # （墨白 #FCFBF8），已完成压回 card，靠明度差分辨状态。
-            # 别的 flat 皮肤（云白）没有 card_hi，回退到它自己的 card。
-            _card = _sk.get("card") or "#FBF9F4"
-            p.fillPath(card, QColor((_sk.get("card_hi") or _card) if not done else _card))
-            p.setPen(QPen(QColor(0, 0, 0, 8 if done else 12), 1.0))
-            p.drawPath(card)
-        else:
-            g = QLinearGradient(r.topLeft(), r.bottomRight())
-            if LIGHT_UI["on"]:
-                # 浅底上：已完成是一块很淡的灰，未完成才带金；整卡再压一层纯白提亮
-                if done:
-                    g.setColorAt(0.0, QColor(0, 0, 0, 10))
-                    g.setColorAt(1.0, QColor(0, 0, 0, 5))
-                else:
-                    g.setColorAt(0.0, QColor(*GOLD_RGB, 46 if hov else 26))
-                    g.setColorAt(1.0, QColor(0, 0, 0, 5))
-            elif done:
-                g.setColorAt(0.0, QColor(255, 255, 255, 14))
-                g.setColorAt(1.0, QColor(255, 255, 255, 7))
-            else:
-                g.setColorAt(0.0, QColor(*GOLD_RGB, 30 if hov else 17))
-                g.setColorAt(1.0, QColor(255, 255, 255, 7))
+        card.addRoundedRect(r, 3, 3)
+        if not (light and self._card_frame_svg(p, r)):
+            g = QLinearGradient(r.topLeft(), r.bottomLeft())
+            g.setColorAt(0.0, QColor(C["card_top"]))
+            g.setColorAt(1.0, QColor(C["card_bot"]))
             p.fillPath(card, QBrush(g))
-            if self.rank:
-                p.setPen(QPen(QColor(*GOLD_RGB, (150 if not done else 70) if LIGHT_UI["on"]
-                                     else (108 if not done else 40)), 1.2))
-            else:
-                p.setPen(QPen(QColor(*GOLD_RGB, (110 if not done else 55) if LIGHT_UI["on"]
-                                     else (46 if not done else 24)), 1.0))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(C["border"]), 1.0))
             p.drawPath(card)
+            inner = QPainterPath()
+            inner.addRoundedRect(r.adjusted(5, 5, -5, -5), 2, 2)
+            p.setPen(QPen(QColor(C["inner"]), 1.0))
+            p.drawPath(inner)
+            self._fret_corners(p, r.adjusted(5, 5, -5, -5), QColor(C["fret"]))
+        if hov:
+            p.fillPath(card, QColor(255, 255, 255, C["hsk"]))
 
-        # 五甲卡：右上角「排名」标签
         if self.rank:
-            tag = QRectF(r.right() - 50, r.top() + 8, 38, 18)
-            tp = QPainterPath()
-            tp.addRoundedRect(tag, 3, 3)
-            p.fillPath(tp, lit_accent(210) if flat else QColor(122, 92, 40, 200))
-            fq = QFont("Microsoft YaHei UI")
-            fq.setPixelSize(10)
-            p.setFont(fq)
-            p.setPen(QColor("#EAF7F4") if flat else QColor("#F0DCAE"))
-            p.drawText(tag, Qt.AlignCenter, "排名")
+            self._rank_tag(p, r, C)
 
-        # 图标
-        s = 56.0
-        ix = r.left() + 12
-        iy = r.top() + (r.height() - s) / 2
+        # 2) 左侧图标 + 素材金属外框（固定 44px，避免普通卡 94 与可展开卡 108 图标一大一小）
+        s = 44.0
+        ix = r.left() + max(14.0, w * 0.035)
+        iy = r.top() + (hh - s) / 2.0
+        if has_subs:
+            iy -= max(1.0, hh * 0.02)
+        fs = s * 1.5
+        frame_r = QRectF(ix + s / 2.0 - fs / 2.0, iy + s / 2.0 - fs / 2.0, fs, fs)
+        if _ach_svg("icon_frame.svg") is None:
+            self._icon_ornament(p, QPointF(ix + s / 2.0, iy + s / 2.0), s, QColor(C["fret"]))
+        ir = QRectF(ix, iy, s, s)
         ipath = QPainterPath()
-        ipath.addRoundedRect(QRectF(ix, iy, s, s), 9, 9)
+        ipath.addRoundedRect(ir, 2.0, 2.0)
         pm = self.icons.get(d.get("icon") or 0) if self.icons else None
         if pm is not None and not pm.isNull():
             p.save()
             p.setClipPath(ipath)
-            sp = pm.scaled(int(s), int(s), Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            p.drawPixmap(int(ix + (s - sp.width()) / 2), int(iy + (s - sp.height()) / 2), sp)
+            # 按 painter 的物理 DPR 缩放位图，避免 125% 屏下 48px 源图被放大发虚
+            dp = max(1.0, float(getattr(p, "devicePixelRatioF", lambda: 1.0)()))
+            sp = pm.scaled(max(1, round(s * dp)), max(1, round(s * dp)),
+                           Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            sw, sh = sp.width() / dp, sp.height() / dp
+            p.drawPixmap(QRectF(ix + (s - sw) / 2.0, iy + (s - sh) / 2.0, sw, sh),
+                         sp, QRectF(sp.rect()))
             p.restore()
-            # 2026-11-26：用户要求「完成的不要变淡颜色」——已完成的图标保持
-            # 原图鲜艳，不再盖半透明白纱 / 黑纱。状态只靠右侧印章区分。
-        p.setPen(QPen(QColor(0, 0, 0, 16) if flat else QColor(*GOLD_RGB, 60), 1.0))
         p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(C["icon_bd"]), 1.2))
         p.drawPath(ipath)
+        if _ach_svg("icon_frame.svg") is not None:
+            # 外框压在图标上（内孔透明，正好露出图标）
+            _ach_svg_render(p, "icon_frame.svg", frame_r,
+                            opacity=1.0 if light else 0.78)
 
-        # 文字区
-        tx = ix + s + 12
-        right_w = 66.0
-        tw = max(40.0, r.right() - 14 - right_w - tx)
+        # 3) 文字区：标题 / 分割线 / 描述
+        tx = ix + s + max(12.0, w * 0.030)
+        title_right = r.left() + w * 0.74
+        tw = max(50.0, min(r.right() - max(86.0, w * 0.19), title_right) - tx)
         f = QFont("Microsoft YaHei UI")
         f.setPixelSize(13)
         f.setBold(True)
         p.setFont(f)
-        # 2026-11-26：已完成标题/描述不再变淡（用户要求），和未完成同为正文色。
-        p.setPen(ui_c("#F2E9D6", "#16130F"))
-        p.drawText(QRectF(tx, r.top() + 10, tw, 19),
+        p.setPen(QColor(C["title"]))
+        p.drawText(QRectF(tx, r.top() + hh * 0.15, tw, 19),
                    Qt.AlignLeft | Qt.AlignVCenter,
                    QFontMetrics(f).elidedText(str(d.get("name") or ""),
                                               Qt.ElideRight, int(tw)))
+        dy = r.top() + hh * 0.415
+        p.setPen(QPen(QColor(C["divider"]), 1.0))
+        p.drawLine(QPointF(tx - 4, dy), QPointF(r.right() - max(10.0, w * 0.03), dy))
 
         f2 = QFont("Microsoft YaHei UI")
         f2.setPixelSize(11)
         p.setFont(f2)
-        p.setPen(ui_c("#8792A8", "#5B554C"))
+        p.setPen(QColor(C["desc"]))
         desc = str(d.get("desc") or "")
         if desc:
-            p.drawText(QRectF(tx, r.top() + 31, tw, 16),
+            d_right = (r.left() + w * 0.588) if done else (r.right() - max(86.0, w * 0.20))
+            dw = max(60.0, d_right - tx)
+            desc_y = 45.0 if (has_subs and self.show_diff) else 42.0
+            p.drawText(QRectF(tx, r.top() + desc_y, dw, 16),
                        Qt.AlignLeft | Qt.AlignVCenter,
-                       QFontMetrics(f2).elidedText(desc, Qt.ElideRight, int(tw)))
-
-        # 子成就进度（对应游戏里的 1/99）
+                       QFontMetrics(f2).elidedText(desc, Qt.ElideRight, int(dw)))
         cur = int(d.get("cur") or 0)
         tot = int(d.get("tot") or 0)
-        if tot > 0 and not done:
-            by = r.top() + 57
-            barw = max(60.0, min(tw - 52, 250.0))
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(0, 0, 0, 26) if LIGHT_UI["on"] else QColor(255, 255, 255, 26))
-            p.drawRoundedRect(QRectF(tx, by, barw, 4), 2, 2)
-            if cur > 0:
-                w = barw * min(1.0, cur / tot)
-                p.setBrush(QColor(C_GOLD))
-                p.drawRoundedRect(QRectF(tx, by, max(w, 2.5), 4), 2, 2)
-            f3 = QFont("Microsoft YaHei UI")
-            f3.setPixelSize(10)
-            p.setFont(f3)
-            p.setPen(ui_c("#95A0B4", "#6B7684"))
-            p.drawText(QRectF(tx + barw + 6, by - 5, 60, 14),
-                       Qt.AlignLeft | Qt.AlignVCenter, f"{cur}/{tot}")
+        pt = int(d.get("point") or 0)
+        # 计算右侧「点数 + 鼎」左边缘，避免收起态进度条压住资历数字
+        pt_left = r.right() - max(12.0, w * 0.028)
+        if pt:
+            _isz = 25
+            _icon = _ach_point_icon_pm(_isz)
+            _f4 = QFont("Microsoft YaHei UI")
+            _f4.setPixelSize(17)
+            _f4.setBold(True)
+            _nw = QFontMetrics(_f4).horizontalAdvance(str(pt))
+            _iw = _icon.width() if not _icon.isNull() else 0
+            pt_left = pt_left - _iw - (4 if _iw else 0) - _nw
+        # 可展开卡（收起态）同时有进度条与难度行时：进度条放难度行右侧且避开资历数字
+        diff_bar = bool(self.show_diff and has_subs and not expanded and tot > 0 and not done)
+        _d_bw = max(90.0, min(140.0, w * 0.20))
+        _d_bx = (pt_left - (14.0 if pt else 0.0)) - _d_bw
+        diff_right = (_d_bx - 10.0) if diff_bar else None
+        if self.show_diff:
+            self._paint_diff_line(p, r, d, C, tx,
+                                  self.DIFF_Y_EXP if has_subs else self.DIFF_Y,
+                                  right=diff_right, compact=diff_bar)
 
-        # 右侧：完成印章 / 点数
-        cx = r.right() - 12
+        # 4) 底部槽位：展开带 / 子成就勾选格 / 进度条
+        if has_subs:
+            band_top = self._expand_band(p, r, w, hh, C, light, expanded=expanded)
+            if expanded:
+                if d.get("is_series"):
+                    self._paint_series_strip(p, r, d, C, light)
+                else:
+                    self._paint_grid(p, r, d, C, light)
+            elif tot > 0 and not done:
+                bh = max(7.0, hh * 0.074)
+                if diff_bar:
+                    self._progress_bar(p, r, w, hh, C, _d_bx, cur, tot,
+                                       by=band_top - bh - 5.0, bw=_d_bw, light=light)
+                else:
+                    gap = max(4.0, hh * 0.04)
+                    self._progress_bar(p, r, w, hh, C, tx, cur, tot,
+                                       by=band_top - gap - bh, light=light)
+        elif tot > 0 and not done:
+            self._progress_bar(p, r, w, hh, C, tx, cur, tot, light=light)
+
+        # 5) 右侧：完成红章（真实素材 ach_stamp.png；缺失回退 stamp_done.svg / 代码）
         if done:
-            p.save()
-            p.translate(cx - 33, r.center().y())
-            p.rotate(-12)
-            seal = QRectF(-25, -13, 50, 26)
-            p.setPen(QPen(QColor(C_SEAL), 1.7))
-            p.setBrush(Qt.NoBrush)
-            sp2 = QPainterPath()
-            sp2.addRoundedRect(seal, 4, 4)
-            p.drawPath(sp2)
-            fs = QFont("KaiTi")
-            fs.setPixelSize(14)
-            fs.setBold(True)
-            p.setFont(fs)
-            p.setPen(QColor(C_SEAL))
-            p.drawText(seal, Qt.AlignCenter, "完成")
-            p.restore()
-        else:
-            pt = int(d.get("point") or 0)
-            if pt:
-                f4 = QFont("Microsoft YaHei UI")
-                f4.setPixelSize(16)
-                f4.setBold(True)
-                p.setFont(f4)
-                p.setPen(QColor(C_GOLD))
-                p.drawText(QRectF(cx - 58, r.top() + 28, 58, 20),
-                           Qt.AlignRight | Qt.AlignVCenter, str(pt))
-                f5 = QFont("Microsoft YaHei UI")
-                f5.setPixelSize(10)
-                p.setFont(f5)
-                p.setPen(ui_c("#6E788C", "#7B8593"))
-                p.drawText(QRectF(cx - 58, r.top() + 48, 58, 14),
-                           Qt.AlignRight | Qt.AlignVCenter, "成就点")
+            # 印章位置与尺寸恒定，不随「难易分析」开关或卡片行高(94/108)变动
+            cx = r.left() + w * 0.76
+            cy = r.top() + 32.0
+            sh = 44.0
+            st = _ach_seal_pm()
+            if not st.isNull():
+                sw = sh * st.width() / max(1, st.height())
+                p.save()
+                p.setOpacity(0.92 if light else 0.82)
+                p.drawPixmap(QRectF(cx - sw / 2.0, cy - sh / 2.0, sw, sh),
+                             st, QRectF(st.rect()))
+                p.restore()
+            else:
+                if not _ach_svg_render(p, "stamp_done.svg",
+                                       QRectF(cx - sh * 1.05, cy - sh / 2.0, sh * 2.1, sh),
+                                       opacity=0.92 if light else 0.8):
+                    p.save()
+                    p.translate(cx, cy)
+                    p.rotate(-10)
+                    seal = QRectF(-32, -13, 64, 26)
+                    p.setPen(QPen(QColor(C_SEAL), 2.0))
+                    p.setBrush(Qt.NoBrush)
+                    sp2 = QPainterPath()
+                    sp2.addRoundedRect(seal, 5, 5)
+                    p.drawPath(sp2)
+                    fs2 = QFont("STKaiti")
+                    fs2.setPixelSize(15)
+                    fs2.setBold(True)
+                    p.setFont(fs2)
+                    p.setPen(QColor(C_SEAL))
+                    p.drawText(seal, Qt.AlignCenter, "已完成")
+                    p.restore()
+
+        # 6) 右侧：点数 + 鼎（完成与否都显示，和游戏一致）
+        pt = int(d.get("point") or 0)
+        if pt:
+            # 固定尺寸：避免普通卡(94)与可展开卡(108)右侧资历数字/鼎图标一大一小
+            isz = 25
+            icon = _ach_point_icon_pm(isz)
+            f4 = QFont("Microsoft YaHei UI")
+            f4.setPixelSize(17)
+            f4.setBold(True)
+            p.setFont(f4)
+            p.setPen(QColor(C["points"]))
+            num = str(pt)
+            fm = QFontMetrics(f4)
+            nw = fm.horizontalAdvance(num)
+            iw = icon.width() if not icon.isNull() else 0
+            right = r.right() - max(12.0, w * 0.028)
+            cyy = r.top() + hh * 0.60   # 点数位置恒定，不随难易分析开关变化
+            nx = right - iw - (4 if iw else 0) - nw
+            p.drawText(QRectF(nx, cyy - 13, nw + 2, 26),
+                       Qt.AlignRight | Qt.AlignVCenter, num)
+            if iw:
+                p.drawPixmap(int(right - iw), int(cyy - icon.height() / 2.0), icon)
         p.restore()
+
 
 
 def notify(parent, title, text, kind="info"):
@@ -20918,14 +23479,19 @@ class KeepOpenMenu(QMenu):
     """
     def mouseReleaseEvent(self, e):
         act = self.actionAt(e.pos())
-        if act is not None and act.isEnabled() and act.isCheckable():
-            checked = not act.isChecked()
-            act.setChecked(checked)
-            # PySide6 把 triggered 暴露成无参信号，带 bool emit 会抛 TypeError；
-            # 各回调都是 lambda _=False，无参触发即可，checked 状态已由 setChecked 写好。
-            act.triggered.emit()
-            e.accept()
-            return
+        if act is not None and act.isEnabled():
+            if act.isCheckable():
+                checked = not act.isChecked()
+                act.setChecked(checked)
+                # PySide6 把 triggered 暴露成无参信号，带 bool emit 会抛 TypeError；
+                # 各回调都是 lambda _=False，无参触发即可，checked 状态已由 setChecked 写好。
+                act.triggered.emit()
+                e.accept()
+                return
+            if bool(act.property("keep_open")):
+                act.triggered.emit()
+                e.accept()
+                return
         super().mouseReleaseEvent(e)
 
     def ko_add_menu(self, title):
@@ -21307,6 +23873,94 @@ class _PetGridDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class PetOcrResultDialog(QDialog):
+    """秘鉴识别结果弹窗：明确写入的目标角色，可选择「保留写入」或「撤销本次写入」。
+
+    按 Esc / 关窗一律按「保留写入」处理，避免误撤销刚写入的记录。
+    """
+
+    def __init__(self, parent, role_label, lines, can_undo=True, keep_text="保留写入"):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setModal(True)
+        self._drag = None
+        self.undo = False
+        wrap = QVBoxLayout(self)
+        wrap.setContentsMargins(28, 24, 28, 30)
+        card = GlassCard(self, 20, C_GOLD, solid=True)
+        wrap.addWidget(card)
+        sh = QGraphicsDropShadowEffect(self)
+        sh.setBlurRadius(46)
+        sh.setOffset(0, 10)
+        sh.setColor(QColor(0, 0, 0, 200))
+        card.setGraphicsEffect(sh)
+        v = QVBoxLayout(card)
+        v.setContentsMargins(26, 24, 26, 22)
+        v.setSpacing(12)
+        t = QLabel("宠物识别结果")
+        t.setObjectName("dlgTitle")
+        v.addWidget(t)
+        box = QFrame()
+        box.setObjectName("noteBox")
+        bh = QHBoxLayout(box)
+        bh.setContentsMargins(13, 11, 13, 11)
+        bh.setSpacing(9)
+        ic = QLabel("→")
+        ic.setStyleSheet(f"color:{C_GOLD};font-size:14px;font-weight:700;")
+        tx = QLabel("写入角色：" + str(role_label or "未选择角色"))
+        tx.setWordWrap(True)
+        tx.setStyleSheet(f"color:{C_GOLD};font-size:13px;font-weight:700;")
+        bh.addWidget(ic, 0, Qt.AlignTop)
+        bh.addWidget(tx, 1)
+        v.addWidget(box)
+        for ln in (lines or []):
+            lb = QLabel(str(ln))
+            lb.setObjectName("dlgLine")
+            lb.setWordWrap(True)
+            v.addWidget(lb)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        if can_undo:
+            undo = QPushButton("撤销本次写入")
+            undo.setObjectName("ghostBtn")
+            undo.setCursor(Qt.PointingHandCursor)
+            undo.clicked.connect(self._do_undo)
+            row.addWidget(undo)
+        keep = QPushButton(str(keep_text or "保留写入"))
+        keep.setObjectName("priBtn")
+        keep.setCursor(Qt.PointingHandCursor)
+        keep.setDefault(True)
+        keep.clicked.connect(self.accept)
+        row.addWidget(keep)
+        v.addLayout(row)
+        self.setFixedWidth(520)
+
+    def _do_undo(self):
+        self.undo = True
+        self.done(2)
+
+    def reject(self):
+        self.accept()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.accept()
+            return
+        super().keyPressEvent(e)
+
+    def paintEvent(self, e):
+        return
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, e):
+        if self._drag and (e.buttons() & Qt.LeftButton):
+            self.move(e.globalPosition().toPoint() - self._drag)
+
+
 class PetDetailDialog(QDialog):
     """宠物详情弹窗：仿推栏宠物页（图2）—— 立绘 + 种类/途径/来源/分数/星级 +
     描述 + 获得线索 + 所属羁绊及成员；右上关闭，右下魔盒详情链接，
@@ -21377,7 +24031,8 @@ class PetDetailDialog(QDialog):
         portrait.setFixedSize(172, 220)
         portrait.setAlignment(Qt.AlignCenter)
         portrait.setStyleSheet(
-            "QLabel#petPortrait{border:2px solid %s;border-radius:10px;background:#1E2428;padding:0;}" % qc)
+            "QLabel#petPortrait{border:2px solid %s;border-radius:10px;background:%s;padding:0;}" % (
+                qc, QiyuDetailDialog._qss("#1E2428", "#EFE9DC")))
         icon_path = pet_tool.pet_icon_path(d.get("icon")) if pet_tool else ""
         if icon_path:
             pm = QPixmap(icon_path)
@@ -21490,7 +24145,7 @@ class PetDetailDialog(QDialog):
                     pqc = (pet_tool.QUALITY_COLORS if pet_tool else {}).get(pq, "#A8B0BC") if p_got else ("#A6ACB5" if light else "#5A6270")
                     mini.setStyleSheet(
                         f"QPushButton{{border:1.5px solid {pqc};border-radius:7px;"
-                        f"background:{'#16161A' if p_got else 'transparent'};padding:0;min-height:0;min-width:0;}}"
+                        f"background:{(QiyuDetailDialog._qss('#16161A', '#EFE9DC') if p_got else 'transparent')};padding:0;min-height:0;min-width:0;}}"
                         f"QPushButton:hover{{border-color:#C9A227;}}")
                     mpm = _pet_icon_pm(pp.get("icon"), 33, p_got, radius=5)
                     if mpm is not None:
@@ -21542,9 +24197,12 @@ class PetDetailDialog(QDialog):
             f"QPushButton#petOwnBtn{{padding:6px 14px;border-radius:8px;color:{self._fg()};"
             f"background:{own_bg};font-size:12px;font-weight:700;border:1px solid {C_GOLD};}}"
             f"QPushButton#petOwnBtn:hover{{background:{own_hov};}}"
-            "QPushButton#petBoxLink{padding:6px 14px;border-radius:8px;"
-            "font-size:12px;font-weight:600;background:#2B6CB0;color:#FFFFFF;border:none;}"
-            "QPushButton#petBoxLink:hover{background:#3182CE;}")
+            f"QPushButton#petBoxLink{{padding:6px 14px;border-radius:8px;"
+            f"font-size:12px;font-weight:600;"
+            f"background:{QiyuDetailDialog._qss('#2B6CB0', C_GOLD)};"
+            f"color:#FFFFFF;border:none;}}"
+            f"QPushButton#petBoxLink:hover{{"
+            f"background:{QiyuDetailDialog._qss('#3182CE', '#A4813B')};}}")
         self.setFixedWidth(548)
         self.adjustSize()
 
@@ -23952,36 +26610,6 @@ class MainWindow(QMainWindow):
                     if rule not in cur_ss:
                         w.setStyleSheet((cur_ss + "\n" + rule) if cur_ss else rule)
 
-    def _restart_app(self):
-        """换皮要换版式：重启自己（配置已写盘，起来就是新皮肤）"""
-        # 先释放单实例锁，否则新进程连上旧进程会被当成「重复打开」直接退出
-        try:
-            if _SINGLE_SERVER is not None:
-                _SINGLE_SERVER.close()
-        except Exception:
-            pass
-        try:
-            if getattr(sys, "frozen", False):
-                # onefile 下 sys.executable 指向临时解压副本，旧进程退出会删临时目录，
-                # 刚拉起的子进程二进制被删就闪退。真实 exe 必须从 exe_path() 取。
-                cmd = [jx3_updater.exe_path()] + [a for a in sys.argv[1:]
-                                                  if not a.startswith("--shot")]
-            else:
-                cmd = [sys.executable, os.path.abspath(__file__)] + [
-                    a for a in sys.argv[1:] if not a.startswith("--shot")]
-            # PyInstaller/Nuitka 的 onefile 环境变量必须清掉，否则子进程会以为
-            # 自己还在旧进程的临时解压目录里，卡在启动阶段。
-            env = os.environ.copy()
-            for k in list(env):
-                if (k.startswith("_PYI_") or k.startswith("NUITKA_ONEFILE")
-                        or k in ("_MEIPASS2",)):
-                    env.pop(k, None)
-            subprocess.Popen(cmd, close_fds=True, env=env)
-        except Exception:
-            traceback.print_exc()
-            return
-        QTimer.singleShot(80, lambda: QApplication.instance().quit())
-
     def _char_reskin_avatars(self):
         """换肤后重刷名片图：内置线稿的描边色是烧进 pixmap 的，得重新上色"""
         for c in getattr(self, "char_slots", []) or []:
@@ -24185,6 +26813,15 @@ class MainWindow(QMainWindow):
             # ChildAdded…），这里真正关心的只有按下、松开、滚轮三种。先把类型
             # 挡掉，别让每个无关事件都跑一遍下面的 getattr/isinstance 判断链。
             _t = ev.type()
+            if (_t == QEvent.MouseMove or _t == QEvent.Leave) and getattr(self, "rank_view", None) is not None and obj is self.rank_view.viewport():
+                if _t == QEvent.MouseMove:
+                    _p = ev.position().toPoint()
+                    if self._rank_avatar_hit(self.rank_view.indexAt(_p), _p):
+                        obj.setCursor(Qt.PointingHandCursor)
+                    else:
+                        obj.unsetCursor()
+                else:
+                    obj.unsetCursor()
             if _t == QEvent.Resize and obj is getattr(self, "dg_table", None):
                 # 秘境表：窗口/面板尺寸变化时列宽重新铺满整块区域
                 if not getattr(self, "_dg_resizing", False):
@@ -24228,6 +26865,20 @@ class MainWindow(QMainWindow):
                 _csc.horizontalScrollBar().setValue(
                     _csc.horizontalScrollBar().value() - ev.angleDelta().y() // 2)
                 return True
+            # 隐元秘鉴 / 五甲成就卡列表：ScrollPerPixel 下 Qt 默认一格滚 120px，
+            # 比一张 94~108px 的卡还高，一滚就跳过整张卡、显得跳跃不连贯。
+            # 缩到 0.35（一格约 42px，触控板小增量同系数平滑跟进），滚动更跟手。
+            if (_t == QEvent.Wheel and not (ev.modifiers() & Qt.ControlModifier)):
+                for _cl in (getattr(self, "box_cards", None),
+                            getattr(self, "wj_cards", None)):
+                    if _cl is None or not (obj is _cl or obj is _cl.viewport()):
+                        continue
+                    _dy = ev.angleDelta().y() or ev.pixelDelta().y()
+                    if _dy:
+                        _sb = _cl.verticalScrollBar()
+                        _sb.setValue(_sb.value() - int(round(_dy * 0.35)))
+                        ev.accept()
+                        return True
             if isinstance(obj, QAbstractButton) and _t in (
                     QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
                 on = _t == QEvent.MouseButtonPress
@@ -25027,13 +27678,13 @@ class MainWindow(QMainWindow):
 
         # ① 查询卡
         card = GlassCard(self, 18, C_JADE)
-        card.setFixedHeight(196)
+        card.setFixedHeight(144)
         cv = QVBoxLayout(card)
-        cv.setContentsMargins(24, 16, 24, 14)
-        cv.setSpacing(10)
+        cv.setContentsMargins(20, 12, 20, 10)
+        cv.setSpacing(8)
 
         head = QHBoxLayout()
-        head.setSpacing(9)
+        head.setSpacing(8)
         t = QLabel("科举答题")
         t.setObjectName("cardTitle")
         badge = QLabel("题库查询")
@@ -25073,7 +27724,7 @@ class MainWindow(QMainWindow):
         self.btn_exam_hud.setObjectName("examToggle")
         self.btn_exam_hud.setCheckable(True)
         self.btn_exam_hud.setCursor(Qt.PointingHandCursor)
-        self.btn_exam_hud.setFixedSize(98, 30)
+        self.btn_exam_hud.setFixedSize(84, 28)
         self.btn_exam_hud.clicked.connect(self.exam_toggle_hud)
         head.addWidget(self.btn_exam_hud)
 
@@ -25081,7 +27732,7 @@ class MainWindow(QMainWindow):
         self.btn_exam_auto.setObjectName("examToggle")
         self.btn_exam_auto.setCheckable(True)
         self.btn_exam_auto.setCursor(Qt.PointingHandCursor)
-        self.btn_exam_auto.setFixedSize(104, 30)
+        self.btn_exam_auto.setFixedSize(84, 28)
         self.btn_exam_auto.clicked.connect(self.exam_toggle_auto)
         head.addWidget(self.btn_exam_auto)
 
@@ -25091,7 +27742,7 @@ class MainWindow(QMainWindow):
         cv.addLayout(head)
 
         row = QHBoxLayout()
-        row.setSpacing(9)
+        row.setSpacing(8)
 
         # 2026-11-22：原先是一个带下拉菜单的「定位题目」，下拉里藏着
         # 「自动查找 / 手动框选」两项，实际用起来就是个空壳（点了不知道发生什么）。
@@ -25099,28 +27750,30 @@ class MainWindow(QMainWindow):
         self.btn_exam_find = QPushButton("定位题目")
         self.btn_exam_find.setObjectName("examFind")
         self.btn_exam_find.setCursor(Qt.PointingHandCursor)
-        self.btn_exam_find.setFixedSize(104, 44)
+        self.btn_exam_find.setFixedSize(88, 34)
         self.btn_exam_find.clicked.connect(self.exam_auto_find)
         row.addWidget(self.btn_exam_find)
 
         self.btn_exam_pick = QPushButton("手动框选")
         self.btn_exam_pick.setObjectName("examFind")
         self.btn_exam_pick.setCursor(Qt.PointingHandCursor)
-        self.btn_exam_pick.setFixedSize(88, 44)
+        self.btn_exam_pick.setFixedSize(88, 34)
         self.btn_exam_pick.clicked.connect(self.exam_pick_region)
         row.addWidget(self.btn_exam_pick)
 
         self.ed_exam = QLineEdit()
         self.ed_exam.setObjectName("examInput")
         self.ed_exam.setPlaceholderText("例如：初唐诗坛的“文章四友”指的是")
-        self.ed_exam.setFixedHeight(44)
+        self.ed_exam.setFixedHeight(34)
+        self.ed_exam.setStyleSheet("QLineEdit#examInput { height: 32px; border-radius: 8px; font-size: 13px; padding: 0 12px; }")
         self.ed_exam.returnPressed.connect(self.exam_search)
         row.addWidget(self.ed_exam, 1)
 
         self.btn_exam_paste = QPushButton("读剪贴板")
         self.btn_exam_paste.setObjectName("secBtn")
         self.btn_exam_paste.setCursor(Qt.PointingHandCursor)
-        self.btn_exam_paste.setFixedSize(92, 44)
+        self.btn_exam_paste.setFixedSize(86, 34)
+        self.btn_exam_paste.setStyleSheet("QPushButton#secBtn { border-radius: 8px; padding: 0 10px; font-size: 12.5px; min-height: 0; max-height: 32px; height: 32px; }")
         self.btn_exam_paste.setToolTip("把剪贴板里的题目粘进输入框并直接查询")
         self.btn_exam_paste.clicked.connect(self.exam_from_clipboard)
         row.addWidget(self.btn_exam_paste)
@@ -25128,13 +27781,13 @@ class MainWindow(QMainWindow):
         self.btn_exam = QPushButton("查询")
         self.btn_exam.setObjectName("examBtn")
         self.btn_exam.setCursor(Qt.PointingHandCursor)
-        self.btn_exam.setFixedSize(104, 44)
+        self.btn_exam.setFixedSize(84, 34)
         self.btn_exam.clicked.connect(self.exam_search)
         row.addWidget(self.btn_exam)
         cv.addLayout(row)
 
         his = QHBoxLayout()
-        his.setSpacing(8)
+        his.setSpacing(6)
         hc = QLabel("最近")
         hc.setObjectName("sectLabel")
         hc.setFixedWidth(28)
@@ -25148,7 +27801,8 @@ class MainWindow(QMainWindow):
         self.btn_exam_peek = QPushButton("预览")
         self.btn_exam_peek.setObjectName("miniBtn")
         self.btn_exam_peek.setCursor(Qt.PointingHandCursor)
-        self.btn_exam_peek.setFixedSize(56, 26)
+        self.btn_exam_peek.setFixedSize(52, 24)
+        self.btn_exam_peek.setStyleSheet("QPushButton#miniBtn { padding: 0; min-height: 0; max-height: 22px; height: 22px; }")
         self.btn_exam_peek.clicked.connect(self.exam_preview_region)
         his.addWidget(self.btn_exam_peek)
         self.lb_exam_auto = QLabel("")
@@ -25161,10 +27815,10 @@ class MainWindow(QMainWindow):
         # ①-b 百度 OCR 个人密钥：原先在设置页，挪到识别开关下面 ——
         #     换密钥就是「识别不准 → 换自己的额度」，放在这一页才顺手。
         kc = GlassCard(self, 18)
-        kc.setFixedHeight(70)
+        kc.setFixedHeight(54)
         krow = QHBoxLayout(kc)
-        krow.setContentsMargins(22, 0, 22, 0)
-        krow.setSpacing(9)
+        krow.setContentsMargins(20, 0, 20, 0)
+        krow.setSpacing(8)
 
         kt = QLabel("百度 OCR 密钥")
         kt.setObjectName("examKeyTitle")
@@ -25181,13 +27835,13 @@ class MainWindow(QMainWindow):
         # API Key / Secret Key：留空=用软件内置的那组；填了就覆盖
         self.ed_baidu_ak = QLineEdit()
         self.ed_baidu_ak.setPlaceholderText("API Key（留空用内置）")
-        self.ed_baidu_ak.setFixedHeight(38)
+        self.ed_baidu_ak.setFixedHeight(32)
         self.ed_baidu_ak.setText(str(self.cfg.get("baidu_ocr_ak") or ""))
         krow.addWidget(self.ed_baidu_ak, 1)
 
         self.ed_baidu_sk = QLineEdit()
         self.ed_baidu_sk.setPlaceholderText("Secret Key（留空用内置）")
-        self.ed_baidu_sk.setFixedHeight(38)
+        self.ed_baidu_sk.setFixedHeight(32)
         self.ed_baidu_sk.setEchoMode(QLineEdit.Password)
         self.ed_baidu_sk.setText(str(self.cfg.get("baidu_ocr_sk") or ""))
         krow.addWidget(self.ed_baidu_sk, 1)
@@ -25195,7 +27849,8 @@ class MainWindow(QMainWindow):
         btn_ocr_key = QPushButton("保存密钥")
         btn_ocr_key.setObjectName("secBtn")
         btn_ocr_key.setCursor(Qt.PointingHandCursor)
-        btn_ocr_key.setFixedSize(92, 38)
+        btn_ocr_key.setFixedSize(84, 32)
+        btn_ocr_key.setStyleSheet("QPushButton#secBtn { border-radius: 8px; padding: 0 10px; font-size: 12.5px; min-height: 0; max-height: 30px; height: 30px; }")
         btn_ocr_key.clicked.connect(self._on_baidu_key_save)
         krow.addWidget(btn_ocr_key)
 
@@ -26047,12 +28702,58 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1400, lambda b=self.btn_exam_copy_all, t=old: self._restore_btn_text(b, t))
 
     # ── 第 4 页：角色成就进度 ───────────────────────
+    def _box_role_avatar_url(self, role):
+        """魔盒「资历宝典」角色卡的门派默认头像 URL（隐元秘鉴角色卡用）。
+
+        规律（2026-12-21 对照魔盒 /pvx/achievements 前端脚本确认）：
+        https://cdn.jx3box.com/design/avatar/xisai/<门派id>-<体型编码>.png
+        门派 id 优先取魔盒角色 raw.mount（1天策 2万花 3纯阳 4七秀 5少林 6藏剑
+        7丐帮 8明教 9五毒 10唐门 18苍云 19长歌 20霸刀 21蓬莱 22凌雪 23衍天
+        24药宗 26刀宗 29万灵 38段氏 39无相），缺了按门派名反查；
+        体型编码 成男1 / 成女2 / 正太5 / 萝莉6（旧 3/4 在 _char_body_cn 里已归一）。
+        缺门派或体型时返回空串，由调用方退回本地兜底图。
+        """
+        role = role if isinstance(role, dict) else {}
+        raw = role.get("raw")
+        if not isinstance(raw, dict):
+            raw = {}
+        sid = ""
+        mount = raw.get("mount")
+        try:
+            if mount is not None and str(mount).strip():
+                sid = str(int(str(mount).strip()))
+        except (TypeError, ValueError):
+            sid = ""
+        if not sid:
+            sid = str(BOX_SCHOOL_ID.get(self._char_force_name(role), "") or "")
+        bid = BOX_BODY_ID.get(self._char_body_cn(role), "")
+        if not sid or not bid:
+            return ""
+        return BOX_XISAI_AVATAR_URL % (sid, bid)
+
+    def _ach_role_avatar(self, role):
+        """隐元秘鉴角色卡的三张图：魔盒门派默认头像（异步下载）、门派徽标、资历石碑。
+
+        2026-12-21 用户明确：头像用魔盒那套门派默认头像，不要推栏名片图。
+        只读本机已有的缓存/资源，不额外发请求（下载走通用头像 loader + 磁盘缓存）；
+        门派/体型未知或下载失败时用本地门派_体型立绘 / 门派纹章兜底。
+        """
+        role = role or {}
+        url = self._box_role_avatar_url(role)
+        p = self._char_default_avatar(role)
+        force = self._char_force_name(role)
+        school = (_school_icon_clean_path(force) or _school_vector_path(force)
+                  or "") if force else ""
+        return {"avatar": p or "", "avatar_url": url, "school": school,
+                "seniority": res_file("jcl_data", "icons", "ach_seniority.png") or ""}
+
     def _build_page_box(self):
         pg = QWidget()
         v = QVBoxLayout(pg)
-        # 2026-11-25：页签行上下压缩，让下方内容整体上移
-        v.setContentsMargins(0, 8, 0, 0)
-        v.setSpacing(6)
+        # 2026-12-21：页签改竖排在左侧、状态按钮下移到角色条右侧，顶部整行省掉，
+        # 整体上提；边距/间距再收紧一点
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(4)
 
         # ach_icons / equip_icons 已在 __init__ 统一创建，避免跨页懒加载依赖顺序
         if not hasattr(self, "ach_icons"):
@@ -26062,68 +28763,103 @@ class MainWindow(QMainWindow):
             self.equip_icons = IconCache(self, subdir="equip_icon")
             self.equip_icons.updated.connect(self._equip_icon_arrived)
 
-        # ── 顶栏：五个页签 + 角色 + 连接 ──
-        top = QHBoxLayout()
-        top.setSpacing(6)
+        # ── 页签：竖着一列放在各页分类栏左侧（2026-12-21 改；五甲页签恢复显示）──
         self.box_tabs = QButtonGroup(self)
         self.box_tabs.setExclusive(True)
         self.box_tab_btns = []
-        for i, nm in enumerate(("成就", "五甲", "奖励", "资历榜")):
-            b = BoxTab(nm)
+        self.box_tab_bar = QWidget()
+        self.box_tab_bar.setObjectName("boxTabBar")
+        tbv = QVBoxLayout(self.box_tab_bar)
+        tbv.setContentsMargins(0, 0, 0, 0)
+        tbv.setSpacing(6)
+        for i, nm in enumerate(("成就", "五甲", "奖励", "对比", "资历榜")):
+            # 字也竖排（每个字一行），按钮窄条竖着排成一列
+            b = BoxTab("\n".join(nm))
             b.setObjectName("boxTab")
+            b.setFixedSize(30, 74)   # 就是把原来横着的 74×30 框竖过来
             self.box_tabs.addButton(b, i)
             self.box_tab_btns.append(b)
-            top.addWidget(b)
+            tbv.addWidget(b)
+        tbv.addStretch(1)
         self.box_tab_btns[0].setChecked(True)
         self.box_tabs.idClicked.connect(self._box_tab_changed)
-        top.addStretch(1)
 
+        # 状态 + 刷新 / 魔盒原站：从顶栏挪到角色条最右侧（2026-12-21），
+        # 数据就绪单独一行，刷新和魔盒原站一行
         self.box_dot = QLabel()
         self.box_dot.setFixedSize(7, 7)
         self.box_dot.setStyleSheet("background:#6E788C;border-radius:3px;")
         self.box_state = QLabel("未连接")
         self.box_state.setStyleSheet("color:#7C879B;font-size:10.5px;")
-        top.addWidget(self.box_dot)
-        top.addWidget(self.box_state)
-        top.addSpacing(6)
+        self.box_state.setFixedWidth(158)
 
         self.btn_box_refresh = QPushButton("刷新")
         self.btn_box_refresh.setObjectName("miniBtn")
         self.btn_box_refresh.setCursor(Qt.PointingHandCursor)
-        # 和右边「魔盒原站」同高，右侧这组按钮才是一条线
+        # 和右边「魔盒原站」同高，这组按钮才是一条线
         self.btn_box_refresh.setFixedSize(54, MainWindow.SRC_BTN_H)
         self.btn_box_refresh.setEnabled(False)
         self.btn_box_refresh.clicked.connect(lambda: self.box_connect())
-
         self.btn_box_connect = self._src_link(BOX_ACH_URL, "")
+        self.btn_box_connect.setText(" 资历宝典")
 
-        top.addWidget(self.btn_box_refresh)
-        top.addWidget(self.btn_box_connect)
-        top.addSpacing(22)             # 与卡片内边距一致，按钮右缘对齐下面四栏
-        v.addLayout(top)
+        side = QWidget()
+        sv = QVBoxLayout(side)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(5)
+        sr1 = QHBoxLayout()
+        sr1.setContentsMargins(0, 0, 0, 0)
+        sr1.setSpacing(5)
+        sr1.addWidget(self.box_dot)
+        sr1.addWidget(self.box_state)
+        sr2 = QHBoxLayout()
+        sr2.setContentsMargins(0, 0, 0, 0)
+        sr2.setSpacing(6)
+        sr2.addStretch(1)
+        sr2.addWidget(self.btn_box_refresh)
+        sr2.addWidget(self.btn_box_connect)
+        sv.addLayout(sr1)
+        sv.addLayout(sr2)
+        side_holder = QWidget()
+        shv = QVBoxLayout(side_holder)
+        shv.setContentsMargins(0, 0, 0, 0)
+        shv.addStretch(1)
+        shv.addWidget(side)
+        shv.addStretch(1)
+        side_holder.setFixedWidth(170)
 
         # 角色：只显示当前这一个，右边「切换角色」按钮换号
-        self.role_wall = RoleWall()
+        self.role_wall = RoleWall(avatar_resolver=self._ach_role_avatar)
         self.role_wall.picked.connect(self._box_pick_role)
         self.role_wall.ctx.connect(self._box_role_menu)
         self.role_wall.menu_action.connect(self._box_role_action)
         self.role_wall.tier_picked.connect(self._box_tier_pick)
         self.role_wall.hide()
-        v.addWidget(self.role_wall)
+
+        # 角色卡 + 三栏总览 + 最右状态/按钮 排一行
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(10)
+        head_row.addWidget(self.role_wall, 1)
+        head_row.addWidget(side_holder, 0)
+        v.addLayout(head_row)
 
         self.box_stack = QStackedWidget()
         self.box_stack.addWidget(self._build_pane_ach())
         self.box_stack.addWidget(self._build_pane_wujia())
         self.box_stack.addWidget(self._build_pane_reward())
-        # 资历榜：原来在左侧导航单独一页，按用户要求挪到这排页签的第四格
+        # 2026-12-21：资历对比（对齐魔盒 /pvx/achievements/compare），入口在左侧页签「资历榜」上面
+        self.box_stack.addWidget(self._build_pane_cmp())
+        # 资历榜：原来在左侧导航单独一页，按用户要求挪到这排页签最后一格
         self.page_rank = self._build_page_rank()
         self.box_stack.addWidget(self.page_rank)
-        v.addWidget(self.box_stack, 1)
-
-        tip = QLabel("数据取自魔盒已同步的成就记录 · 登录状态只留在本机 %APPDATA%\\JX3KeyMover")
-        tip.setAlignment(Qt.AlignCenter)
-        tip.setStyleSheet("color:#59657A;font-size:10.5px;padding-bottom:4px;")
-        v.addWidget(tip)
+        # 竖排页签 + 内容
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(8)
+        body.addWidget(self.box_tab_bar, 0)
+        body.addWidget(self.box_stack, 1)
+        v.addLayout(body, 1)
 
         # 状态（保留懒加载前由角色页 / demo 预先写入的状态，避免被覆盖清零）
         self.box_token = getattr(self, "box_token", "") or ""
@@ -26153,6 +28889,7 @@ class MainWindow(QMainWindow):
         self.box_hidden, self.box_hidden_seen = _load_hidden_pts()
         self.box_hidden_pts = 0
         self._hidden_job = None
+        self._diff_job = None
         self.wiki_cache = self._wiki_load()
         self._wiki_job = None
         self._wiki_id_job = None
@@ -26166,6 +28903,8 @@ class MainWindow(QMainWindow):
         self.box_cur_cat = ""
         self.box_cur_sub = ""
         self.box_expanded = set()
+        # 2026-12-21：可展开成就卡的展开状态（存成就 id）；与左边分类树的 box_expanded 分开
+        self.ach_expanded = set()
         self.box_cur_page = 0
         self._box_worker = None
         self._box_filling = False
@@ -26188,8 +28927,11 @@ class MainWindow(QMainWindow):
     def _box_tab_changed(self, i):
         self.box_cur_page = int(i)
         self.box_stack.setCurrentIndex(int(i))
+        # 第三格「对比」：进入时对齐角色并重算
+        if int(i) == 3:
+            self._cmp_enter()
         # 第四格「资历榜」：首次切到时拉一次榜单（meta + 榜单 + 自己名次）
-        if int(i) == 3 and not getattr(self, 'rank_loaded', False):
+        if int(i) == 4 and not getattr(self, 'rank_loaded', False):
             self._rank_reload()
         if getattr(self, "box_items", None):
             self._box_refresh_page(int(i))
@@ -26286,21 +29028,13 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
 
-        card, w = self._build_side_card()
-        self.ach_badge = w["badge"]
-        self.lb_ach_tier = w["tier"]
-        self.lb_ach_frac = w["frac"]
-        self.box_bar = w["bar"]
-        self.lb_box_pct = w["pct"]
-        self.ach_stat = w["stat"]
-        self.lb_ach_tip = w["stat"]["tip"]
-        v.addWidget(card)
-
+        # 2026-12-21：左侧 188px 大圆环卡整块撤掉。资历 / 完成度已经在顶部
+        # 角色卡里显示，这里只留一枚小字状态（隐藏成就点数预热时要写它）。
         # 中：分类
         cc = GlassCard(self, 18)
-        cc.setFixedWidth(204)
+        cc.setFixedWidth(264)
         cv = QVBoxLayout(cc)
-        cv.setContentsMargins(7, 12, 7, 8)
+        cv.setContentsMargins(9, 12, 9, 8)
         cv.setSpacing(6)
 
         ct = QLabel("成就分类")
@@ -26333,29 +29067,36 @@ class MainWindow(QMainWindow):
         tb = QHBoxLayout()
         tb.setSpacing(7)
 
-        self.cmb_box_scene = QComboBox()
-        self.cmb_box_scene.setObjectName("boxCombo")
-        self.cmb_box_scene.setFixedSize(96, 30)
-        self.cmb_box_scene.setCursor(Qt.PointingHandCursor)
-        self.cmb_box_scene.addItem("全部地图 ▾", "")
-        round_combo_popup(self.cmb_box_scene)
+        self.cmb_box_scene = MapPickerButton()
+        self.cmb_box_scene.setMinimumWidth(148)
+        self.cmb_box_scene.addItem("全部地图", "")
         self.cmb_box_scene.currentIndexChanged.connect(lambda _=None: self._box_apply_filter())
 
-        self.cmb_box_state = QComboBox()
+        self.cmb_box_state = ArrowCombo()
         self.cmb_box_state.setObjectName("boxCombo")
-        self.cmb_box_state.setFixedSize(110, 30)
+        self.cmb_box_state.setFixedHeight(30)
+        self.cmb_box_state.setMinimumWidth(120)
         self.cmb_box_state.setCursor(Qt.PointingHandCursor)
-        self.cmb_box_state.addItem("只看未完成 ▾", "undone")
-        self.cmb_box_state.addItem("显示全部 ▾", "all")
-        self.cmb_box_state.addItem("只看已完成 ▾", "done")
+        self.cmb_box_state.addItem("只看未完成", "undone")
+        self.cmb_box_state.addItem("显示全部", "all")
+        self.cmb_box_state.addItem("只看已完成", "done")
         round_combo_popup(self.cmb_box_state)
+        combo_fit_popup(self.cmb_box_state)
         self.cmb_box_state.currentIndexChanged.connect(lambda _=None: self._box_apply_filter())
+
+        # 难易分析开关：默认关闭，激活后成就卡才显示资历宝典评分行
+        self.btn_box_diff = QPushButton("难易分析")
+        self.btn_box_diff.setObjectName("diffToggle")
+        self.btn_box_diff.setCheckable(True)
+        self.btn_box_diff.setCursor(Qt.PointingHandCursor)
+        self.btn_box_diff.setFixedSize(84, 30)
+        self.btn_box_diff.toggled.connect(self._box_diff_toggled)
 
         self.ed_box_search = QLineEdit()
         self.ed_box_search.setObjectName("examInput")
         self.ed_box_search.setPlaceholderText("搜索成就")
         self.ed_box_search.setFixedHeight(30)
-        self.ed_box_search.setMinimumWidth(112)
+        self.ed_box_search.setFixedWidth(168)
 
         # 上面四栏点中后，这里出现一枚「五甲成就 ✕」，点掉就回到全部
         self.btn_box_tier = QPushButton("")
@@ -26368,20 +29109,25 @@ class MainWindow(QMainWindow):
 
         tb.addWidget(self.cmb_box_scene)
         tb.addWidget(self.cmb_box_state)
+        tb.addWidget(self.btn_box_diff)
         tb.addWidget(self.btn_box_tier)
-        tb.addWidget(self.ed_box_search, 1)
+        tb.addWidget(self.ed_box_search)
+        tb.addStretch(1)
         rv.addLayout(tb)
 
-        self.lb_box_stat = QLabel("选中左侧分类查看成就")
+        # 2026-12-21：用户要求删掉筛选栏下那行「任务·未完成…/共…」。
+        # 保留控件但隐藏，别动各处 setText（无连接时的提示还要能写进去）。
+        self.lb_box_stat = QLabel("")
         self.lb_box_stat.setStyleSheet("color:#6E788C;font-size:11px;padding-left:2px;")
         rv.addWidget(self.lb_box_stat)
+        self.lb_box_stat.hide()
 
         self.box_model = AchModel(self)
         self.box_cards = QListView()
         self.box_cards.setObjectName("boxList")
         self.box_cards.setModel(self.box_model)
         self.box_cards.setItemDelegate(AchCardDelegate(self.ach_icons, self.box_cards))
-        self.box_cards.setUniformItemSizes(True)
+        self.box_cards.setUniformItemSizes(False)   # 展开行（子成就/展开带）行高不同
         self.box_cards.setMouseTracking(True)
         self.box_cards.setFrameShape(QFrame.NoFrame)
         self.box_cards.setSelectionMode(QListView.NoSelection)
@@ -26405,15 +29151,7 @@ class MainWindow(QMainWindow):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
 
-        card, w = self._build_side_card(dim=True)
-        self.wj_badge = w["badge"]
-        self.lb_wj_tier = w["tier"]
-        self.lb_wj_frac = w["frac"]
-        self.wj_bar = w["bar"]
-        self.lb_wj_pct = w["pct"]
-        self.wj_stat = w["stat"]
-        v.addWidget(card)
-
+        # 2026-12-21：左侧「五甲 0/623」总览卡按要求删掉，直接分类 + 卡片
         cc = GlassCard(self, 18)
         cc.setFixedWidth(204)
         cv = QVBoxLayout(cc)
@@ -26444,14 +29182,16 @@ class MainWindow(QMainWindow):
 
         tb = QHBoxLayout()
         tb.setSpacing(7)
-        self.cmb_wj_state = QComboBox()
+        self.cmb_wj_state = ArrowCombo()
         self.cmb_wj_state.setObjectName("boxCombo")
-        self.cmb_wj_state.setFixedSize(112, 30)
+        self.cmb_wj_state.setFixedHeight(30)
+        self.cmb_wj_state.setMinimumWidth(120)
         self.cmb_wj_state.setCursor(Qt.PointingHandCursor)
-        self.cmb_wj_state.addItem("只看未完成 ▾", "undone")
-        self.cmb_wj_state.addItem("显示全部 ▾", "all")
-        self.cmb_wj_state.addItem("只看已完成 ▾", "done")
+        self.cmb_wj_state.addItem("只看未完成", "undone")
+        self.cmb_wj_state.addItem("显示全部", "all")
+        self.cmb_wj_state.addItem("只看已完成", "done")
         round_combo_popup(self.cmb_wj_state)
+        combo_fit_popup(self.cmb_wj_state)
         self.cmb_wj_state.currentIndexChanged.connect(lambda _=None: self._wj_apply_filter())
 
         self.ed_wj_search = QLineEdit()
@@ -26474,7 +29214,7 @@ class MainWindow(QMainWindow):
         wjd = AchCardDelegate(self.ach_icons, self.wj_cards)
         wjd.rank = True
         self.wj_cards.setItemDelegate(wjd)
-        self.wj_cards.setUniformItemSizes(True)
+        self.wj_cards.setUniformItemSizes(False)
         self.wj_cards.setMouseTracking(True)
         self.wj_cards.setFrameShape(QFrame.NoFrame)
         self.wj_cards.setSelectionMode(QListView.NoSelection)
@@ -26514,12 +29254,14 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.lb_rw_stat)
         tb.addStretch(1)
 
-        self.cmb_rw_type = QComboBox()
+        self.cmb_rw_type = ArrowCombo()
         self.cmb_rw_type.setObjectName("boxCombo")
-        self.cmb_rw_type.setFixedSize(112, 30)
+        self.cmb_rw_type.setFixedHeight(30)
+        self.cmb_rw_type.setMinimumWidth(120)
         self.cmb_rw_type.setCursor(Qt.PointingHandCursor)
-        self.cmb_rw_type.addItem("全部 ▾", "")
+        self.cmb_rw_type.addItem("全部", "")
         round_combo_popup(self.cmb_rw_type)
+        combo_fit_popup(self.cmb_rw_type)
         self.cmb_rw_type.currentIndexChanged.connect(lambda _=None: self._reward_apply_filter())
 
         self.ed_rw_search = QLineEdit()
@@ -26554,13 +29296,653 @@ class MainWindow(QMainWindow):
         v.addWidget(rc, 1)
         return pg
 
+    # ── 页签四：资历对比（2026-12-21 新增，口径对齐魔盒「亲友对比」）──
+    def _build_pane_cmp(self):
+        pg = QWidget()
+        v = QVBoxLayout(pg)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+
+        # 顶部：对比角色（当前角色固定第一个，最多 4 个）
+        top = GlassCard(self, 14)
+        top.setFixedHeight(42)
+        th = QHBoxLayout(top)
+        th.setContentsMargins(12, 0, 12, 0)
+        th.setSpacing(8)
+        cap = QLabel("对比角色")
+        cap.setStyleSheet(f"color:{C_GOLD};font-size:11.5px;font-weight:700;")
+        th.addWidget(cap)
+        self.cmp_chip_scroll = QScrollArea()
+        self.cmp_chip_scroll.setObjectName("cmpChips")
+        self.cmp_chip_scroll.setFrameShape(QFrame.NoFrame)
+        self.cmp_chip_scroll.setWidgetResizable(True)
+        self.cmp_chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.cmp_chip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.cmp_chip_scroll.setStyleSheet(
+            "QScrollArea{background:transparent;border:none;}"
+            "QScrollArea>QWidget>QWidget{background:transparent;}"
+            "QScrollBar:horizontal{height:4px;background:transparent;margin:0;}"
+            "QScrollBar::handle:horizontal{background:rgba(128,128,128,0.35);"
+            "border-radius:2px;min-width:24px;}"
+            "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{width:0;}")
+        self.cmp_chip_scroll.viewport().setStyleSheet("background:transparent;")
+        self.cmp_chip_scroll.setFixedHeight(34)
+        holder = QWidget()
+        holder.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.cmp_chip_box = QHBoxLayout(holder)
+        self.cmp_chip_box.setContentsMargins(0, 0, 0, 2)
+        self.cmp_chip_box.setSpacing(6)
+        self.cmp_chip_box.addStretch(1)
+        self.cmp_chip_scroll.setWidget(holder)
+        th.addWidget(self.cmp_chip_scroll, 1)
+        self.lb_cmp_hint = QLabel("当前角色固定参与 · 最多 4 个")
+        self.lb_cmp_hint.setStyleSheet(
+            f"color:{ui_c('#7C879B', '#8A8375').name()};font-size:10px;")
+        th.addWidget(self.lb_cmp_hint)
+        v.addWidget(top)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(10)
+
+        # 左：成就分类
+        cc = GlassCard(self, 18)
+        cc.setFixedWidth(204)
+        cv = QVBoxLayout(cc)
+        cv.setContentsMargins(7, 12, 7, 8)
+        cv.setSpacing(6)
+        ct = QLabel("成就分类")
+        ct.setStyleSheet(
+            f"color:{C_GOLD};font-size:11.5px;font-weight:700;padding-left:7px;")
+        cv.addWidget(ct)
+        self.cmp_cats = QListWidget()
+        self.cmp_cats.setObjectName("achCats")
+        self.cmp_cats.setItemDelegate(AchCatDelegate(self.cmp_cats))
+        self.cmp_cats.setUniformItemSizes(False)   # 一级 40px / 子级 28px
+        self.cmp_cats.setMouseTracking(True)
+        self.cmp_cats.setFrameShape(QFrame.NoFrame)
+        self.cmp_cats.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.cmp_cats.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.cmp_cats.setSelectionMode(QListWidget.SingleSelection)
+        self.cmp_cats.currentRowChanged.connect(self._cmp_cat_changed)
+        self.cmp_cats.itemClicked.connect(self._cmp_cat_clicked)
+        cv.addWidget(self.cmp_cats, 1)
+        body.addWidget(cc)
+
+        # 右：筛选 + 对比矩阵
+        rc = GlassCard(self, 18)
+        rv = QVBoxLayout(rc)
+        rv.setContentsMargins(12, 10, 10, 8)
+        rv.setSpacing(6)
+
+        tb = QHBoxLayout()
+        tb.setSpacing(7)
+
+        self.cmp_cmb_state = ArrowCombo()
+        self.cmp_cmb_state.setObjectName("boxCombo")
+        self.cmp_cmb_state.setFixedHeight(30)
+        self.cmp_cmb_state.setMinimumWidth(136)
+        self.cmp_cmb_state.setCursor(Qt.PointingHandCursor)
+        self.cmp_cmb_state.addItem("显示全部", "all")
+        round_combo_popup(self.cmp_cmb_state)
+        combo_fit_popup(self.cmp_cmb_state)
+        self.cmp_cmb_state.currentIndexChanged.connect(
+            lambda _=None: self._cmp_apply_filter())
+
+        self.cmp_cmb_scene = MapPickerButton()
+        self.cmp_cmb_scene.setMinimumWidth(112)
+        self.cmp_cmb_scene.addItem("全部地图", "")
+        self.cmp_cmb_scene.currentIndexChanged.connect(
+            lambda _=None: self._cmp_apply_filter())
+
+        self.ed_cmp_search = QLineEdit()
+        self.ed_cmp_search.setObjectName("examInput")
+        self.ed_cmp_search.setPlaceholderText("搜索成就")
+        self.ed_cmp_search.setFixedHeight(30)
+        self.ed_cmp_search.setMinimumWidth(100)
+        self._cmp_debounce = QTimer(self)
+        self._cmp_debounce.setSingleShot(True)
+        self._cmp_debounce.setInterval(180)
+        self._cmp_debounce.timeout.connect(self._cmp_apply_filter)
+        self.ed_cmp_search.textChanged.connect(lambda _=None: self._cmp_debounce.start())
+
+        self.btn_cmp_reset = QPushButton("重置")
+        self.btn_cmp_reset.setObjectName("miniBtn")
+        self.btn_cmp_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_cmp_reset.setFixedHeight(30)
+        self.btn_cmp_reset.clicked.connect(self._cmp_reset)
+
+        tb.addWidget(self.cmp_cmb_state)
+        tb.addWidget(self.cmp_cmb_scene)
+        tb.addWidget(self.ed_cmp_search, 1)
+        tb.addWidget(self.btn_cmp_reset)
+        rv.addLayout(tb)
+
+        # 状态小字：平时隐藏，只在无数据 / 亲友角色还在补读时显示
+        self.lb_cmp_stat = QLabel("")
+        self.lb_cmp_stat.setStyleSheet(
+            f"color:{ui_c('#7C879B', '#8A8375').name()};font-size:10.5px;padding-left:2px;")
+        self.lb_cmp_stat.hide()
+        rv.addWidget(self.lb_cmp_stat)
+
+        self.cmp_model = AchModel(self)
+        self.cmp_cards = CmpListView()
+        self.cmp_cards.setObjectName("cmpList")
+        self.cmp_cards.setModel(self.cmp_model)
+        self.cmp_delegate = CmpRowDelegate(self.ach_icons, self.cmp_cards)
+        self.cmp_cards.setItemDelegate(self.cmp_delegate)
+        self.cmp_cards.setUniformItemSizes(True)
+        self.cmp_cards.setMouseTracking(True)
+        self.cmp_cards.setFrameShape(QFrame.NoFrame)
+        self.cmp_cards.setSelectionMode(QListView.NoSelection)
+        self.cmp_cards.setVerticalScrollMode(QListView.ScrollPerPixel)
+        self.cmp_cards.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.cmp_cards.setStyleSheet("QListView{background:transparent;border:none;}")
+        self.cmp_header = CmpHeader()
+        self.cmp_cards.set_header(self.cmp_header)
+        self.cmp_cards.clicked.connect(self._cmp_card_clicked)
+        rv.addWidget(self.cmp_cards, 1)
+
+        body.addWidget(rc, 1)
+        v.addLayout(body, 1)
+
+        # 状态
+        self.cmp_roles_sel = []          # 按展示顺序选中的 jx3id，第一个固定为当前角色
+        self.cmp_cat = ""
+        self.cmp_sub = ""
+        self.cmp_expanded = set()
+        self._cmp_filling = False
+        self._cmp_chip_btns = {}
+        self._cmp_universe = []
+        return pg
+
+    # ── 对比：角色选择 ──────────────────────────────────────
+    def _cmp_role_name(self, role):
+        return str((role or {}).get("name") or (role or {}).get("jx3id") or "未命名")
+
+    def _cmp_primary_jid(self):
+        r = getattr(self, "box_role", None) or {}
+        jid = str(r.get("jx3id") or "")
+        if jid:
+            return jid
+        roles = getattr(self, "box_roles", None) or []
+        act = int(getattr(getattr(self, "role_wall", None), "active", 0) or 0)
+        if 0 <= act < len(roles):
+            return str(roles[act].get("jx3id") or "")
+        return ""
+
+    def _cmp_chip_qss(self, checked):
+        if LIGHT_UI["on"]:
+            if checked:
+                return ("QPushButton{background:#5B554C;border:1px solid #5B554C;"
+                        "border-radius:8px;color:#F7F4ED;font-size:11px;font-weight:600;"
+                        "padding:0 10px;height:26px;min-height:26px;max-height:26px;}")
+            return ("QPushButton{background:#EFEBE3;border:1px solid rgba(22,19,15,0.12);"
+                    "border-radius:8px;color:#4E473E;font-size:11px;font-weight:600;"
+                    "padding:0 10px;height:26px;min-height:26px;max-height:26px;}"
+                    "QPushButton:hover{background:#E6E0D5;"
+                    "border-color:rgba(22,19,15,0.22);}")
+        if checked:
+            return ("QPushButton{color:#21180A;background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+                    "stop:0 #EFD493,stop:1 #C9A24E);"
+                    "border:1px solid rgba(217,185,106,0.90);"
+                    "border-radius:8px;font-size:11px;font-weight:700;"
+                    "padding:0 10px;height:26px;min-height:26px;max-height:26px;}")
+        return ("QPushButton{color:#8C97AB;background:rgba(255,255,255,0.045);"
+                "border:1px solid rgba(255,255,255,0.07);border-radius:8px;"
+                "font-size:11px;font-weight:600;"
+                "padding:0 10px;height:26px;min-height:26px;max-height:26px;}"
+                "QPushButton:hover{color:#EAF0FA;background:rgba(255,255,255,0.09);}")
+
+    def _cmp_sync_roles(self, reset_state=False):
+        """对齐当前角色列表：当前角色排第一，其余按角色顺序补到最多 4 个。
+
+        取消勾选的角色记在 cfg["cmp_roles_off"] 里，下次进来保持原样。
+        """
+        roles = getattr(self, "box_roles", None) or []
+        byid = {str(r.get("jx3id") or ""): r for r in roles}
+        primary = self._cmp_primary_jid()
+        if primary and primary not in byid:
+            primary = ""
+        if not primary and roles:
+            primary = str(roles[0].get("jx3id") or "")
+        off = set(str(x) for x in (self.cfg.get("cmp_roles_off") or []))
+        sel = [primary] if primary else []
+        for r in roles:
+            j = str(r.get("jx3id") or "")
+            if not j or j in sel or j in off:
+                continue
+            if len(sel) >= CMP_MAX_ROLES:
+                break
+            sel.append(j)
+        self.cmp_roles_sel = sel
+        prev_primary = getattr(self, "_cmp_last_primary", None)
+        self._cmp_last_primary = primary
+        if prev_primary is not None and prev_primary != primary:
+            reset_state = True      # 换了主角色，按角色筛的状态项重新指向，先回「显示全部」
+        self._cmp_rebuild_chips()
+        self._cmp_rebuild_state_combo(reset=reset_state)
+
+    def _cmp_rebuild_chips(self):
+        box = getattr(self, "cmp_chip_box", None)
+        if box is None:
+            return
+        while box.count():
+            it = box.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._cmp_chip_btns = {}
+        primary = self._cmp_primary_jid()
+        sel = set(self.cmp_roles_sel or [])
+        for role in (getattr(self, "box_roles", None) or []):
+            jid = str(role.get("jx3id") or "")
+            if not jid:
+                continue
+            is_primary = (jid == primary)
+            nm = self._cmp_role_name(role)
+            b = QPushButton((nm + " · 当前") if is_primary else nm)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(26)
+            b.setChecked(jid in sel)
+            b.setStyleSheet(self._cmp_chip_qss(jid in sel))
+            b.setToolTip("当前角色固定参与对比" if is_primary else
+                         ("点掉就不参与对比" if jid in sel else "点一下加入对比（最多 4 个）"))
+            b.clicked.connect(lambda _=False, j=jid: self._cmp_chip_clicked(j))
+            box.addWidget(b)
+            self._cmp_chip_btns[jid] = b
+        box.addStretch(1)
+
+    def _cmp_chip_clicked(self, jid):
+        primary = self._cmp_primary_jid()
+        if jid == primary:
+            self._cmp_rebuild_chips()       # 当前角色不能取消，恢复选中态
+            return
+        off = set(str(x) for x in (self.cfg.get("cmp_roles_off") or []))
+        if jid in off:
+            if len(self.cmp_roles_sel or []) >= CMP_MAX_ROLES:
+                self.lb_cmp_hint.setText(f"最多 {CMP_MAX_ROLES} 个角色，先点掉一个再选")
+                QTimer.singleShot(2600, self._cmp_reset_hint)
+                self._cmp_rebuild_chips()
+                return
+            off.discard(jid)
+        else:
+            off.add(jid)
+        self.cfg["cmp_roles_off"] = sorted(off)
+        self._save_cfg()
+        self._cmp_sync_roles(reset_state=True)
+        self._cmp_refresh()
+        self._cmp_fetch_missing()
+
+    def _cmp_reset_hint(self):
+        lb = getattr(self, "lb_cmp_hint", None)
+        if lb is not None:
+            lb.setText("当前角色固定参与 · 最多 4 个")
+
+    def _cmp_rebuild_state_combo(self, reset=False):
+        cmb = getattr(self, "cmp_cmb_state", None)
+        if cmb is None:
+            return
+        cur = "all" if reset else str(cmb.currentData() or "all")
+        roles = getattr(self, "box_roles", None) or []
+        byid = {str(r.get("jx3id") or ""): r for r in roles}
+        sel = [jid for jid in (self.cmp_roles_sel or []) if jid in byid]
+        cmb.blockSignals(True)
+        cmb.clear()
+        cmb.addItem("显示全部", "all")
+        cmb.addItem("共同未完成", "none")
+        cmb.addItem("全员已完成", "all_done")
+        for i, jid in enumerate(sel):
+            nm = self._cmp_role_name(byid[jid])
+            cmb.addItem(f"{nm} · 已完成", f"r{i}_done")
+            cmb.addItem(f"{nm} · 未完成", f"r{i}_undone")
+        idx = cmb.findData(cur)
+        cmb.setCurrentIndex(idx if idx >= 0 else 0)
+        cmb.blockSignals(False)
+        combo_fit_popup(cmb)
+
+    # ── 对比：数据 ──────────────────────────────────────────
+    def _cmp_done_for(self, jid):
+        jid = str(jid or "")
+        if not jid:
+            return set()
+        if jid == self._cmp_primary_jid():
+            d = getattr(self, "box_done", None)
+            if d:
+                return d
+            return self.box_role_done.get(jid) or set()
+        return self.box_role_done.get(jid) or set()
+
+    def _cmp_sel_roles(self):
+        roles = getattr(self, "box_roles", None) or []
+        byid = {str(r.get("jx3id") or ""): r for r in roles}
+        out = []
+        for jid in (self.cmp_roles_sel or []):
+            if jid in byid:
+                out.append((jid, byid[jid], self._cmp_done_for(jid)))
+        return out
+
+    def _cmp_fetch_missing(self):
+        """选中角色里还没拿到已同步成就的，后台补读一次（魔盒免费接口，一号一次）"""
+        tok = getattr(self, "box_token", "") or ""
+        if not tok or tok == "demo":
+            return
+        primary = self._cmp_primary_jid()
+        for jid in (self.cmp_roles_sel or []):
+            if not jid or jid == primary:
+                continue
+            if jid in self.box_role_done:
+                continue
+            try:
+                self._box_stats_one(jid)
+            except Exception:
+                pass
+
+    def _cmp_enter(self):
+        if not hasattr(self, "cmp_cards"):
+            return
+        self._cmp_sync_roles()
+        self._cmp_refresh()
+        self._cmp_fetch_missing()
+
+    def _cmp_on_data(self):
+        """成就库 / 角色已完成成就更新后，对比页开着就重算"""
+        if not hasattr(self, "cmp_cards"):
+            return
+        if getattr(self, "box_cur_page", 0) != 3:
+            return
+        try:
+            self._cmp_sync_roles()
+            self._cmp_refresh()
+            self._cmp_fetch_missing()
+        except Exception:
+            pass
+
+    def _cmp_refresh(self):
+        if not hasattr(self, "cmp_cards"):
+            return
+        items = getattr(self, "box_items", None) or []
+        self._cmp_universe = [it for it in items if self._in_total(it)]
+        self._cmp_fill_scenes()
+        self._cmp_rebuild_cats()
+        self._cmp_apply_filter()
+
+    def _cmp_fill_scenes(self):
+        cmb = getattr(self, "cmp_cmb_scene", None)
+        if cmb is None:
+            return
+        cur = cmb.currentData()
+        names = sorted({ach_item_scene(it)
+                        for it in (self._cmp_universe or []) if ach_item_scene(it)})
+        cmb.blockSignals(True)
+        cmb.clear()
+        cmb.addItem("全部地图", "")
+        for nm in names:
+            cmb.addItem(nm, nm)
+        i = cmb.findData(cur)
+        cmb.setCurrentIndex(max(0, i))
+        cmb.blockSignals(False)
+        cmb.setEnabled(bool(names))
+        cmb.update()
+
+    def _cmp_cat_scope_ids(self, cid, sub=""):
+        if not cid:
+            return None
+        if sub:
+            return set(((self.box_details or {}).get(cid) or {}).get(sub) or ())
+        return set((self.box_catset or {}).get(cid) or ())
+
+    def _cmp_add_cat_row(self, cid, name, done, total, kind="cat",
+                         expanded=False, has_subs=False, parent=""):
+        item = QListWidgetItem()
+        item.setData(Qt.UserRole, {"id": cid, "name": name, "done": done,
+                                   "total": total, "kind": kind,
+                                   "expanded": expanded, "has_subs": has_subs,
+                                   "parent": parent})
+        d = AchCatDelegate
+        item.setSizeHint(QSize(0, d.SUB_H if kind == "sub" else d.ROW_H))
+        self.cmp_cats.addItem(item)
+
+    def _cmp_rebuild_cats(self):
+        lw = getattr(self, "cmp_cats", None)
+        if lw is None:
+            return
+        self._cmp_filling = True
+        lw.blockSignals(True)
+        lw.clear()
+        universe = getattr(self, "_cmp_universe", None) or []
+        uset = {it["id"] for it in universe}
+        primary = self._cmp_primary_jid()
+        done = self._cmp_done_for(primary) if primary else set()
+        done_n = sum(1 for it in universe if it["id"] in done)
+        self._cmp_add_cat_row("", "全部成就", done_n, len(universe), "all")
+        cats = []
+        for cid, ids in (self.box_catset or {}).items():
+            scoped = set(ids) & uset
+            if scoped:
+                cats.append((cid, scoped))
+        cats.sort(key=lambda p: self.box_order.get(p[0], _int_key(p[0])))
+        for cid, ids in cats:
+            sub_names = {}
+            subs = []
+            for key, sub_ids in ((self.box_details or {}).get(cid) or {}).items():
+                if key == "__subs__":
+                    continue
+                si = set(sub_ids) & uset
+                if si:
+                    subs.append((key, si))
+            for s in (((self.box_details or {}).get(cid) or {}).get("__subs__") or []):
+                if isinstance(s, (tuple, list)) and s:
+                    sub_names[str(s[0])] = str(s[1] if len(s) > 1 else s[0])
+            exp = cid in (self.cmp_expanded or set())
+            self._cmp_add_cat_row(cid, self.box_catname.get(cid, cid),
+                                  sum(1 for aid in ids if aid in done), len(ids),
+                                  "cat", expanded=exp, has_subs=bool(subs))
+            if exp:
+                for key, si in subs:
+                    self._cmp_add_cat_row(key, sub_names.get(key) or key,
+                                          sum(1 for aid in si if aid in done), len(si),
+                                          "sub", parent=cid)
+        lw.blockSignals(False)
+        self._cmp_filling = False
+        want_id = self.cmp_sub or self.cmp_cat
+        want_kind = "sub" if self.cmp_sub else ("all" if not self.cmp_cat else "cat")
+        row = 0
+        for i in range(lw.count()):
+            d = lw.item(i).data(Qt.UserRole) or {}
+            if d.get("id") == want_id and d.get("kind") == want_kind:
+                row = i
+                break
+        lw.blockSignals(True)
+        lw.setCurrentRow(row)
+        lw.blockSignals(False)
+
+    def _cmp_cat_changed(self, row):
+        if getattr(self, "_cmp_filling", False) or row < 0:
+            return
+        it = self.cmp_cats.item(row)
+        if it is None:
+            return
+        d = it.data(Qt.UserRole) or {}
+        kind = d.get("kind")
+        if kind == "hint":
+            return
+        if kind == "sub":
+            self.cmp_cat = str(d.get("parent") or "")
+            self.cmp_sub = str(d.get("id") or "")
+        else:
+            self.cmp_cat = str(d.get("id") or "")
+            self.cmp_sub = ""
+        self._cmp_apply_filter()
+
+    def _cmp_cat_clicked(self, item):
+        """点一级分类 = 展开/收起子分类（和成就页一样）"""
+        d = item.data(Qt.UserRole) or {}
+        if d.get("kind") != "cat" or not d.get("has_subs"):
+            return
+        cid = str(d.get("id") or "")
+        if not cid:
+            return
+        exp = getattr(self, "cmp_expanded", None)
+        if exp is None:
+            exp = self.cmp_expanded = set()
+        if cid in exp:
+            exp.discard(cid)
+        else:
+            exp.add(cid)
+        self._cmp_rebuild_cats()
+
+    def _cmp_reset(self):
+        for w in (getattr(self, "ed_cmp_search", None),):
+            if w is not None:
+                w.blockSignals(True)
+                w.clear()
+                w.blockSignals(False)
+        cmb = getattr(self, "cmp_cmb_scene", None)
+        if cmb is not None:
+            cmb.blockSignals(True)
+            cmb.setCurrentIndex(0)
+            cmb.blockSignals(False)
+        st = getattr(self, "cmp_cmb_state", None)
+        if st is not None:
+            st.blockSignals(True)
+            st.setCurrentIndex(0)
+            st.blockSignals(False)
+        self.cmp_cat = ""
+        self.cmp_sub = ""
+        self.cmp_expanded = set()
+        self._cmp_rebuild_cats()
+        self._cmp_apply_filter()
+
+    def _cmp_card_clicked(self, idx):
+        row = idx.data(Qt.UserRole) or {}
+        aid = row.get("id")
+        if aid:
+            self._open_ach_detail(aid)
+
+    def _cmp_role_global(self, done, ptmap):
+        """全库口径：完成条数 / 总条数 / 资历（库内点数 + 隐藏成就点）"""
+        universe = getattr(self, "_cmp_universe", None) or []
+        total = len(universe)
+        done_n = sum(1 for it in universe if it["id"] in done)
+        pts = sum(int(ptmap.get(a, 0)) for a in done)
+        lib = ptmap
+        hid = getattr(self, "box_hidden", {}) or {}
+        pts += sum(int(p) for a, p in hid.items() if a in done and a not in lib)
+        pct = (done_n / float(total)) if total else 0.0
+        return done_n, total, pts, pct
+
+    def _cmp_stat_set(self, msg=""):
+        """对比页状态小字：空串直接隐藏，不占位"""
+        lb = getattr(self, "lb_cmp_stat", None)
+        if lb is None:
+            return
+        lb.setText(msg or "")
+        lb.setVisible(bool(msg))
+
+    def _cmp_set_empty(self, msg):
+        model = getattr(self, "cmp_model", None)
+        if model is None:
+            return
+        self.cmp_header.set_cols([])
+        self.cmp_delegate.ncols = max(1, len(self.cmp_roles_sel or []))
+        model.set_rows([])
+        self._cmp_stat_set(msg)
+
+    def _cmp_apply_filter(self):
+        model = getattr(self, "cmp_model", None)
+        if model is None:
+            return
+        items = getattr(self, "box_items", None) or []
+        if not items:
+            self._cmp_set_empty("先在「角色信息」页连接魔盒读到成就后，才能对比")
+            return
+        universe = getattr(self, "_cmp_universe", None) or []
+        if not universe:
+            universe = self._cmp_universe = [it for it in items if self._in_total(it)]
+        sel = self._cmp_sel_roles()
+        if not sel:
+            self._cmp_set_empty("没有可对比的角色")
+            return
+        ptmap = {it["id"]: int(it.get("point") or 0) for it in items}
+
+        # 1) 分类 / 地图 / 关键词范围（不看状态筛选，用来算交叉统计和短板）
+        scoped = universe
+        if self.cmp_cat:
+            sids = self._cmp_cat_scope_ids(self.cmp_cat, self.cmp_sub)
+            if sids is not None:
+                scoped = [it for it in scoped if it["id"] in sids]
+        scene = str(self.cmp_cmb_scene.currentData() or "")
+        if scene:
+            scoped = [it for it in scoped if ach_item_scene(it) == scene]
+        kw = self.ed_cmp_search.text().strip().lower()
+        if kw:
+            scoped = [it for it in scoped
+                      if kw in str(it.get("name") or "").lower()
+                      or kw in str(it.get("desc") or "").lower()]
+
+        # 2) 状态筛选：共同未完成 / 全员已完成 / 某角色已完成或未完成
+        st = str(self.cmp_cmb_state.currentData() or "all")
+        dones = [d for _, _, d in sel]
+        rows = []
+        for it in scoped:
+            aid = it["id"]
+            flags = [aid in d for d in dones]
+            if st == "none":
+                if any(flags):
+                    continue
+            elif st == "all_done":
+                if not all(flags):
+                    continue
+            elif st.startswith("r"):
+                try:
+                    ri_s, mode = st[1:].split("_", 1)
+                    ri = int(ri_s)
+                except Exception:
+                    ri, mode = -1, ""
+                if 0 <= ri < len(flags):
+                    if mode == "done" and not flags[ri]:
+                        continue
+                    if mode == "undone" and flags[ri]:
+                        continue
+            rows.append({"id": aid, "name": it.get("name") or "",
+                         "desc": it.get("desc") or "",
+                         "point": int(it.get("point") or 0),
+                         "icon": it.get("icon") or 0, "done": flags})
+        rows.sort(key=lambda r: (-r["point"], r["id"]))
+
+        # 3) 表头：角色名 + 全库完成度
+        n = len(sel)
+        self.cmp_delegate.ncols = n
+        cols = []
+        for _jid, role, done in sel:
+            _dn, _tot, _pts, pct = self._cmp_role_global(done, ptmap)
+            cols.append((self._cmp_role_name(role),
+                         ("%.1f%%" % (pct * 100)) if _tot else "—"))
+        self.cmp_header.set_cols(cols)
+
+        self.cmp_cards.setUpdatesEnabled(False)
+        model.set_rows(rows)
+        self.cmp_cards.setUpdatesEnabled(True)
+        self.cmp_cards.scrollToTop()
+
+        # 4) 状态小字：不再显示「范围/匹配」计数，只在亲友角色还在补读时提示
+        primary = self._cmp_primary_jid()
+        missing = [self._cmp_role_name(role) for jid, role, _d in sel
+                   if jid != primary and jid not in self.box_role_done]
+        self._cmp_stat_set(
+            ("正在补读 " + "、".join(missing[:2]) + " 的成就…") if missing else "")
+
     def _box_set_state(self, text, color="#6E788C"):
         self.box_state.setText(text)
+        self.box_state.setToolTip(text)
         self.box_dot.setStyleSheet(f"background:{color};border-radius:3px;")
 
     def _box_icon_arrived(self):
         for v in (getattr(self, "box_cards", None), getattr(self, "wj_cards", None),
-                  getattr(self, "rw_cards", None)):
+                  getattr(self, "rw_cards", None), getattr(self, "cmp_cards", None)):
             if v is not None:
                 try:
                     v.viewport().update()
@@ -26663,11 +30045,16 @@ class MainWindow(QMainWindow):
         self.role_wall.set_tiers(None)
         self._box_set_state(f"已连接 · {len(self.box_roles)} 个角色", C_OK)
         self._box_stats_apply()             # 先把缓存/已知的资历铺上去
-        QTimer.singleShot(220, lambda i=idx: self._box_load(i))
+        self._cmp_on_data()
+        def _first_load(i=idx):
+            # 这 220ms 内用户可能已经手动切了号：别把旧号又排进队列抢回来
+            if int(getattr(self.role_wall, "active", i) or 0) == i:
+                self._box_load(i)
+        QTimer.singleShot(220, _first_load)
         QTimer.singleShot(1400, self._box_stats_all)   # 其余角色的资历后台补
 
     def _box_pick_role(self, i):
-        """点卡片 / 点「切换角色」切号（点当前这张不重新加载）"""
+        """「切换角色」菜单选中某号后切过去（点当前这张不重新加载）"""
         if i < 0 or i >= len(self.box_roles):
             return
         cur = str((self.box_role or {}).get("jx3id") or "")
@@ -26866,6 +30253,7 @@ class MainWindow(QMainWindow):
         # 空集也算结果：说明这个号没在魔盒同步过成就，卡片上要写清楚
         self.box_role_done[str(jid)] = s
         self._box_stats_apply()
+        self._cmp_on_data()
 
     def _box_stat_finished(self, w=None):
         if w is None:
@@ -26895,9 +30283,16 @@ class MainWindow(QMainWindow):
         if getattr(self, "rank_lb_self", None) is not None and \
                 getattr(self, "rank_all_roles", None):
             self._rank_find_self()
+        # 对比页把当前角色固定为第一个，换号后跟着换主角色
+        self._cmp_on_data()
 
+        # 2026-12-22：磁盘兜底——box_token.json 已有登录态但 self.box_token
+        # 还没经「连接魔盒」赋值时（如换机同步后重启），也能直接读成就。
+        tok = getattr(self, "box_token", "") or BoxApi.load_token()
+        if tok:
+            self.box_token = tok
         self._box_set_state("正在读取成就…", C_WARN)
-        w = BoxWorker("load", self, token=self.box_token, jx3id=role["jx3id"])
+        w = BoxWorker("load", self, token=tok, jx3id=role["jx3id"])
         w.status.connect(lambda s: self._box_set_state(s, C_WARN))
         w.progress.connect(lambda a, b: self._box_set_state(
             f"正在加载成就百科 {a}/{b}", C_WARN) if b else None)
@@ -26948,9 +30343,46 @@ class MainWindow(QMainWindow):
             self._box_set_state("数据已就绪", C_OK)
         self.btn_box_refresh.setEnabled(True)
         self._box_stats_apply()
+        self._cmp_on_data()
         # 攻略库慢一点启动，别和成就列表抢带宽
         QTimer.singleShot(4000, self._wiki_warm)
         QTimer.singleShot(1500, self._hidden_pts_warm)
+        QTimer.singleShot(2500, self._diff_warm)
+
+    # ── 资历宝典难度评分（金钱 / 时间成本 / 性价比 / 综合难度）──
+    def _diff_warm(self):
+        """本地难度缓存新鲜就直接用，否则后台拉一次（免登录、不花额度）"""
+        if not self.box_items:
+            return
+        if _ACH_DIFF["items"] and time.time() - _ACH_DIFF["at"] < BOX_DIFF_TTL:
+            return
+        if getattr(self, "_diff_job", None) is not None:
+            return
+        w = AchDiffWorker(self)
+        w.ok.connect(self._diff_done)
+        self._diff_job = w
+        w.start()
+
+    def _box_diff_toggled(self, on):
+        """「难易分析」开关：激活后成就卡才显示资历宝典评分行"""
+        d = self.box_cards.itemDelegate()
+        d.show_diff = bool(on)
+        self.box_model.layoutChanged.emit()
+        self.box_cards.doItemsLayout()
+        self.box_cards.viewport().update()
+
+    def _diff_done(self, items, dims):
+        w = getattr(self, "_diff_job", None)
+        _retire_slot(self, "_diff_job", w)
+        if not items or not dims:
+            return
+        _ach_diff_save(dims, items)
+        for m in (getattr(self, "box_model", None), getattr(self, "wj_model", None)):
+            if m is not None:
+                m.layoutChanged.emit()
+        for v in (getattr(self, "box_cards", None), getattr(self, "wj_cards", None)):
+            if v is not None:
+                v.viewport().update()
 
     # ── 隐藏成就点数（资历要算，成就百科列表里没有）────────
     def _box_update_hidden(self):
@@ -27000,8 +30432,24 @@ class MainWindow(QMainWindow):
                 except (TypeError, ValueError):
                     pass
 
+    @staticmethod
+    def _extract_series_groups(arr, groups):
+        for x in arr or []:
+            if isinstance(x, (list, tuple)):
+                ints = []
+                for y in x:
+                    if isinstance(y, (list, tuple)):
+                        MainWindow._extract_series_groups([y], groups)
+                    else:
+                        try:
+                            ints.append(int(y))
+                        except (TypeError, ValueError):
+                            pass
+                if len(ints) >= 2:
+                    groups.append(tuple(ints))
+
     def _box_build_index(self):
-        """建 id → 条目、分类 → 成就集合、子分类 → 集合 三张表"""
+        """建 id → 条目、分类 → 成就集合、子分类 → 集合、系列分组 四张表"""
         self.box_byid = {it["id"]: it for it in self.box_items}
         self.ach_items = [it for it in self.box_items if it.get("gen") != 2]
         self.ach_ids = {it["id"] for it in self.ach_items}
@@ -27010,6 +30458,8 @@ class MainWindow(QMainWindow):
         self.box_stats = {}
         self.box_catset = {}
         self.box_details = {}
+        self.box_series_of = {}
+        groups = []
 
         for k, m in (self.box_menus or {}).items():
             if not isinstance(m, dict):
@@ -27021,7 +30471,9 @@ class MainWindow(QMainWindow):
             subs = []
             for ch in (m.get("children") or []):
                 sids = set()
-                self._flatten_ids(ch.get("achievements"), sids)
+                arr = ch.get("achievements")
+                self._flatten_ids(arr, sids)
+                self._extract_series_groups(arr, groups)
                 allids |= sids
                 key = str(ch.get("id") or "")
                 if key:
@@ -27029,25 +30481,32 @@ class MainWindow(QMainWindow):
                     subs.append((key, str(ch.get("name") or ""),
                                  len(sids & self.box_done), len(sids)))
             if not subs:
-                self._flatten_ids(m.get("achievements"), allids)
+                arr = m.get("achievements")
+                self._flatten_ids(arr, allids)
+                self._extract_series_groups(arr, groups)
             self.box_catset[cid] = allids
             self.box_stats[cid] = (len(allids & self.box_done), len(allids))
             self.box_details.setdefault(cid, {})
             self.box_details[cid]["__subs__"] = subs
 
+        for grp in groups:
+            for sid in grp:
+                self.box_series_of.setdefault(sid, grp)
+
     def _box_fill_scene(self):
         """「全部地图」下拉：只列当前库里有成就的地图"""
         cur = self.cmb_box_scene.currentData()
-        names = sorted({it.get("scene") for it in self.ach_items if it.get("scene")})
+        names = sorted({ach_item_scene(it) for it in self.ach_items if ach_item_scene(it)})
         self.cmb_box_scene.blockSignals(True)
         self.cmb_box_scene.clear()
-        self.cmb_box_scene.addItem("全部地图 ▾", "")
+        self.cmb_box_scene.addItem("全部地图", "")
         for nm in names:
-            self.cmb_box_scene.addItem(f"{nm} ▾", nm)
+            self.cmb_box_scene.addItem(str(nm), nm)
         i = self.cmb_box_scene.findData(cur)
         self.cmb_box_scene.setCurrentIndex(max(0, i))
         self.cmb_box_scene.blockSignals(False)
         self.cmb_box_scene.setEnabled(bool(names))
+        self.cmb_box_scene.update()
 
     def _box_build_cat_list(self):
         self._box_filling = True
@@ -27331,6 +30790,7 @@ class MainWindow(QMainWindow):
             d = cache.get(str(aid)) or {}
             scene = ""
             anon = False
+            has_subs = False
             if it:
                 name = it.get("name") or ""
                 desc = it.get("desc") or ""
@@ -27338,6 +30798,7 @@ class MainWindow(QMainWindow):
                 point = int(it.get("point") or p or 0)
                 scene = it.get("scene") or ""
                 cur, tot = self._box_progress(it)
+                has_subs = bool(it.get("subs"))
             else:
                 nm = d.get("name") or ""
                 anon = not nm
@@ -27350,6 +30811,7 @@ class MainWindow(QMainWindow):
                 "idx": pos, "id": aid, "name": name, "desc": desc,
                 "done": aid in self.box_done, "point": point, "icon": icon,
                 "cur": cur, "tot": tot, "scene": scene, "anon": anon,
+                "has_subs": has_subs,
             })
         return rows
 
@@ -27378,7 +30840,7 @@ class MainWindow(QMainWindow):
 
         rows = []
         for r in all_rows:
-            if scene and r.get("scene") != scene:
+            if scene and ach_item_scene(r) != scene:
                 continue
             if kw and kw not in r["name"].lower() and kw not in r["desc"].lower():
                 continue
@@ -27394,7 +30856,7 @@ class MainWindow(QMainWindow):
             rows.sort(key=lambda r: (r["done"], -r["point"], r["name"]))
 
         self.box_cards.setUpdatesEnabled(False)
-        self.box_model.set_rows(rows)
+        self.box_model.set_rows(self._ach_expand_rows(rows))
         self.box_cards.setUpdatesEnabled(True)
         self.box_cards.scrollToTop()
 
@@ -27621,16 +31083,6 @@ class MainWindow(QMainWindow):
         total = len(wj)
         pct = done_n / total if total else 0.0
 
-        self.wj_badge.set_data(pct, 0)
-        self.wj_bar.set_value(pct)
-        self.lb_wj_tier.setText("五甲")
-        self.lb_wj_frac.setText(f"{done_n}/{total}")
-        self.lb_wj_frac.show()
-        self.lb_wj_pct.setText(f"已完成五甲：{done_n}")
-        self.wj_stat["done"].setText(str(done_n))
-        self.wj_stat["left"].setText(str(total - done_n))
-        self.wj_stat["tip"].setText("仅统计本服前 5 名达成的排名成就")
-
         self._wj_filling = True
         self.wj_cats.blockSignals(True)
         self.wj_cats.clear()
@@ -27659,7 +31111,7 @@ class MainWindow(QMainWindow):
     def _wj_card_clicked(self, idx):
         row = idx.data(Qt.UserRole) or {}
         if row:
-            self._open_ach_detail(row.get("id"))
+            self._ach_card_clicked(self.wj_cards, idx, self._wj_apply_filter)
 
     def _wj_apply_filter(self):
         items = getattr(self, "wj_items", None)
@@ -27685,11 +31137,12 @@ class MainWindow(QMainWindow):
                 "id": it["id"], "name": it["name"], "desc": it["desc"],
                 "done": is_done, "point": it["point"], "icon": it["icon"],
                 "cur": cur, "tot": tot,
+                "has_subs": bool(it.get("subs")),
             })
 
         rows.sort(key=lambda r: (r["done"], r["name"]))
         self.wj_cards.setUpdatesEnabled(False)
-        self.wj_model.set_rows(rows)
+        self.wj_model.set_rows(self._ach_expand_rows(rows))
         self.wj_cards.setUpdatesEnabled(True)
         self.wj_cards.scrollToTop()
 
@@ -27726,12 +31179,13 @@ class MainWindow(QMainWindow):
         cur = self.cmb_rw_type.currentData()
         self.cmb_rw_type.blockSignals(True)
         self.cmb_rw_type.clear()
-        self.cmb_rw_type.addItem("全部 ▾", "")
+        self.cmb_rw_type.addItem("全部", "")
         for t in sorted({r["type"] for r in rows}):
-            self.cmb_rw_type.addItem(f"{t} ▾", t)
+            self.cmb_rw_type.addItem(str(t), t)
         i = self.cmb_rw_type.findData(cur)
         self.cmb_rw_type.setCurrentIndex(max(0, i))
         self.cmb_rw_type.blockSignals(False)
+        combo_fit_popup(self.cmb_rw_type)
         self._reward_apply_filter()
 
     def _reward_apply_filter(self):
@@ -27756,19 +31210,161 @@ class MainWindow(QMainWindow):
         self.lb_rw_stat.setText(f"获得奖励：{got}/{len(rows)}")
 
     def _box_progress(self, it):
-        """子成就进度：游戏里那个 1/99"""
+        """成就进度（游戏卡底部的 cur/tot 进度条）：
+        ① 子成就型：已完成的子成就数 / 子成就总数（真实进度，保留）；
+        ② 计数型（无子成就、TriggerVal > 1，如“完成 200 场麻将对局”）：
+        接口不提供当前次数，只能画死 0/tot 的假进度——2026-12-22 用户要求
+        删掉这类显示不了的进度条，只保留能算出真实进度的子成就型。
+        已完成的成就不画进度条（游戏里只盖完成章）。"""
         if it["id"] in self.box_done:
             return 0, 0
         subs = it.get("subs") or []
-        if not subs:
-            return 0, 0
-        fin = sum(1 for s in subs if self._sub_id(s) in self.box_done)
-        return fin, len(subs)
+        if subs:
+            fin = sum(1 for s in subs if self._sub_id(s) in self.box_done)
+            return fin, len(subs)
+        return 0, 0
 
     def _box_card_clicked(self, idx):
         row = idx.data(Qt.UserRole) or {}
-        if row:
-            self._open_ach_detail(row.get("id"))
+        if not row:
+            return
+        self._ach_card_clicked(self.box_cards, idx, self._box_apply_filter)
+
+    def _ach_card_clicked(self, view, idx, refilter):
+        """成就卡点击：
+        - 点击左侧图标（含外框）→ 弹出成就详情；
+        - 展开态点到某个子成就勾选格 → 看该子成就详情；
+        - 有下拉（has_subs）：点击卡片其它位置 → 展开/收起；
+        - 无下拉（not has_subs）：点击卡片其它位置 → 无任何反应。"""
+        row = idx.data(Qt.UserRole) or {}
+        if not row:
+            return
+        aid = row.get("id")
+        try:
+            vp = view.viewport()
+            pos = vp.mapFromGlobal(QCursor.pos())
+            rc = QRectF(view.visualRect(idx))
+        except Exception:
+            pos = None
+            rc = None
+        if pos is not None and rc is not None:
+            ir = AchCardDelegate.icon_rect(row, rc).adjusted(-6.0, -6.0, 6.0, 6.0)
+            if ir.contains(pos):
+                self._open_ach_detail(aid)
+                return
+            if row.get("has_subs"):
+                if row.get("is_series"):
+                    sc = AchCardDelegate.series_cell_at(row, rc, pos)
+                    if sc is not None:
+                        sel = getattr(self, "ach_series_sel", None)
+                        if sel is None:
+                            sel = self.ach_series_sel = {}
+                        sel[row["series_key"]] = sc["id"]
+                        sb = view.verticalScrollBar()
+                        val = sb.value()
+                        refilter()
+                        sb.setValue(val)
+                        return
+                    self._ach_toggle_expand(row.get("series_key"), view, refilter)
+                    return
+                cel = AchCardDelegate.cell_at(row, rc, pos)
+                if cel is not None:
+                    self._open_ach_detail(cel.get("id"))
+                    return
+                self._ach_toggle_expand(aid, view, refilter)
+                return
+        return
+
+    def _ach_toggle_expand(self, aid, view, refilter):
+        if isinstance(aid, tuple):
+            key = aid
+        else:
+            try:
+                key = int(aid)
+            except (TypeError, ValueError):
+                return
+        exp = getattr(self, "ach_expanded", None)
+        if exp is None:
+            exp = self.ach_expanded = set()
+        if key in exp:
+            exp.discard(key)
+        else:
+            exp.add(key)
+        sb = view.verticalScrollBar()
+        val = sb.value()
+        refilter()
+        QTimer.singleShot(0, lambda: sb.setValue(min(val, sb.maximum())))
+
+    def _ach_subs_for_row(self, row):
+        """把一条可展开成就的子项翻成子行（展开时插到父行后面）"""
+        aid = row.get("id")
+        byid = getattr(self, "box_byid", {}) or {}
+        it = byid.get(aid) or {}
+        subs = it.get("subs") or []
+        if not subs:
+            for x in (getattr(self, "box_items", None) or []):
+                if x.get("id") == aid:
+                    subs = x.get("subs") or []
+                    break
+        out = []
+        for s in subs:
+            sid = self._sub_id(s)
+            if not sid:
+                continue
+            sit = byid.get(sid) or {}
+            nm = sit.get("name") or ""
+            if not nm and isinstance(s, (list, tuple)) and len(s) > 1:
+                nm = str(s[1] or "")
+            if not nm:
+                nm = f"子成就 #{sid}"
+            out.append({
+                "id": sid, "name": nm,
+                "desc": sit.get("desc") or "",
+                "icon": sit.get("icon") or row.get("icon") or 0,
+                "point": int(sit.get("point") or 0),
+                "done": sid in self.box_done,
+            })
+        return out
+
+    def _ach_expand_rows(self, rows):
+        """给每行标 expanded；展开中的可展开成就把子项或系列阶段挂在自身行上（卡片内部撑开）"""
+        exp = getattr(self, "ach_expanded", None)
+        if exp is None:
+            exp = self.ach_expanded = set()
+        out = []
+        for r in rows:
+            if r.get("kind") == "sub":
+                continue
+            key_exp = r.get("series_key") if r.get("is_series") else r.get("id")
+            ex = bool(r.get("has_subs")) and (key_exp in exp or r.get("id") in exp)
+            r["expanded"] = ex
+            if ex:
+                if r.get("is_series"):
+                    s_cells = []
+                    for sid in (r.get("series_ids") or []):
+                        sit = (getattr(self, "box_byid", {}) or {}).get(sid) or {}
+                        s_cells.append({
+                            "id": sid,
+                            "name": sit.get("name") or f"成就 #{sid}",
+                            "icon": sit.get("icon") or r.get("icon") or 0,
+                            "point": int(sit.get("point") or 0),
+                            "done": sid in self.box_done,
+                            "selected": (sid == r.get("id")),
+                        })
+                    r["series_cells"] = s_cells
+                    r["sub_rows"] = (len(s_cells) + AchCardDelegate.SERIES_COLS - 1) // AchCardDelegate.SERIES_COLS
+                    r.pop("sub_cells", None)
+                else:
+                    cells = self._ach_subs_for_row(r)
+                    r["sub_cells"] = cells
+                    r["sub_rows"] = (len(cells) + AchCardDelegate.GRID_COLS - 1) // AchCardDelegate.GRID_COLS
+                    r.pop("series_cells", None)
+            else:
+                r.pop("sub_cells", None)
+                r.pop("series_cells", None)
+                r["sub_rows"] = 0
+            out.append(r)
+        return out
 
     def _open_ach_detail(self, aid):
         """点成就 → 看描述和子项完成情况"""
@@ -28099,14 +31695,62 @@ class MainWindow(QMainWindow):
                 ids = self.box_catset.get(cid) or set()
 
         rows = []
+        seen_series = set()
+        series_of = getattr(self, "box_series_of", None) or {}
+        series_sel = getattr(self, "ach_series_sel", None) or {}
         for pos, it in enumerate(self.box_items):
             if ids is not None and it["id"] not in ids:
                 continue
             # 「全部成就」按总进度口径，不列节日 / 活动；但搜索时全库搜
             if ids is None and not kw and not self._in_total(it):
                 continue
-            if scene and it.get("scene") != scene:
+            if scene and ach_item_scene(it) != scene:
                 continue
+            sk = series_of.get(it["id"])
+            if sk and len(sk) >= 2:
+                if sk in seen_series:
+                    continue
+                members = [self.box_byid[sid] for sid in sk if sid in self.box_byid]
+                if len(members) >= 2:
+                    if kw and not any(kw in m["name"].lower() or kw in m["desc"].lower() for m in members):
+                        continue
+                    if state == "undone":
+                        cands = [m for m in members if m["id"] not in self.box_done]
+                    elif state == "done":
+                        cands = [m for m in members if m["id"] in self.box_done]
+                    else:
+                        cands = members
+                    if not cands:
+                        continue
+                    seen_series.add(sk)
+                    picked_id = series_sel.get(sk)
+                    active = None
+                    if picked_id is not None:
+                        for m in members:
+                            if m["id"] == picked_id:
+                                active = m
+                                break
+                    if active is None:
+                        undone_m = [m for m in cands if m["id"] not in self.box_done]
+                        active = undone_m[0] if undone_m else cands[-1]
+                    cur, tot = self._box_progress(active)
+                    is_done = active["id"] in self.box_done
+                    rows.append({
+                        "idx": pos,
+                        "id": active["id"],
+                        "name": active["name"],
+                        "desc": active["desc"],
+                        "done": is_done,
+                        "point": active["point"],
+                        "icon": active["icon"],
+                        "cur": cur,
+                        "tot": tot,
+                        "has_subs": True,
+                        "is_series": True,
+                        "series_key": sk,
+                        "series_ids": list(sk),
+                    })
+                    continue
             is_done = it["id"] in self.box_done
             if state == "undone" and is_done:
                 continue
@@ -28125,6 +31769,7 @@ class MainWindow(QMainWindow):
                 "icon": it["icon"],
                 "cur": cur,
                 "tot": tot,
+                "has_subs": bool(it.get("subs")),
             })
 
         if state == "all":
@@ -28134,7 +31779,7 @@ class MainWindow(QMainWindow):
             rows.sort(key=lambda r: (r["done"], -r["point"], r["name"]))
 
         self.box_cards.setUpdatesEnabled(False)
-        self.box_model.set_rows(rows)
+        self.box_model.set_rows(self._ach_expand_rows(rows))
         self.box_cards.setUpdatesEnabled(True)
         self.box_cards.scrollToTop()
 
@@ -28247,6 +31892,7 @@ class MainWindow(QMainWindow):
         self.btn_pd_star.setCursor(Qt.PointingHandCursor)
         self.btn_pd_star.setFixedSize(72, 30)
         self.btn_pd_star.setProperty("lockH", 30)
+        self.btn_pd_star.setProperty("seg", "1")
         self.btn_pd_star.setToolTip("只看特效挂件（原表名字后带 ★ 的）")
         self.btn_pd_star.toggled.connect(lambda _=None: self._pd_fill())
 
@@ -28256,15 +31902,18 @@ class MainWindow(QMainWindow):
         self.btn_pd_undone.setCursor(Qt.PointingHandCursor)
         self.btn_pd_undone.setFixedSize(74, 30)
         self.btn_pd_undone.setProperty("lockH", 30)
+        self.btn_pd_undone.setProperty("seg", "1")
         self.btn_pd_undone.setToolTip("只看还没勾的（还差哪些没刷到）")
         self.btn_pd_undone.toggled.connect(lambda _=None: self._pd_fill())
 
         self.ed_pd_search = QLineEdit()
         self.ed_pd_search.setObjectName("pdSearch")
         self.ed_pd_search.setPlaceholderText("搜索挂件")
+        self.ed_pd_search.setClearButtonEnabled(True)
         self.ed_pd_search.setFixedSize(196, 30)
         self.ed_pd_search.setProperty("lockH", 30)
         self.ed_pd_search.textChanged.connect(lambda _=None: self._pd_fill())
+        self.ed_pd_search.returnPressed.connect(self._pd_fill)
 
         self.btn_pd_reset = QPushButton("重置")
         self.btn_pd_reset.setObjectName("pdBtn")
@@ -30625,6 +34274,7 @@ class MainWindow(QMainWindow):
         self.rank_view.setFrameShape(QFrame.NoFrame)
         self.rank_view.setMouseTracking(True)
         self.rank_view.setStyleSheet("QListView{background:transparent;border:none;}")
+        self.rank_view.clicked.connect(self._rank_on_view_clicked)
         cv.addWidget(self.rank_view, 1)
         self._rank_av_timer = QTimer(self)
         self._rank_av_timer.setSingleShot(True)
@@ -30646,6 +34296,32 @@ class MainWindow(QMainWindow):
         self.rank_prev = {}          # 上一周榜单：roleKey -> {rank,...}
         self.rank_prev_week = ""
         return pg
+
+    def _rank_avatar_hit(self, idx, pos):
+        """判断坐标 pos 是否落在资历榜该行的头像热区内（与 _ZiliRankDelegate 对齐）。"""
+        if not idx.isValid() or getattr(self, 'rank_view', None) is None:
+            return False
+        rect = self.rank_view.visualRect(idx)
+        if not rect.isValid():
+            return False
+        card_left = rect.left() + 0.5
+        av_x = int(card_left) + 8 + _RANK_NUM_W + 4
+        return (av_x - 2) <= pos.x() <= (av_x + _RANK_AV_W + 2) and rect.top() <= pos.y() <= rect.bottom()
+
+    def _rank_on_view_clicked(self, idx):
+        if not idx.isValid() or getattr(self, 'rank_view', None) is None:
+            return
+        pos = self.rank_view.viewport().mapFromGlobal(QCursor.pos())
+        if not self._rank_avatar_hit(idx, pos):
+            return
+        row = idx.data(Qt.UserRole)
+        if isinstance(row, dict):
+            self._rank_open_role_card(row)
+
+    def _rank_open_role_card(self, row, demo_data=None):
+        dlg = ZiliRoleCardDialog(self, row, demo_data=demo_data)
+        dlg.show()
+        return dlg
 
     def _rank_on_avatar_got(self, _url=None, _img=None):
         if getattr(self, 'rank_view', None) is not None and self.rank_view.isVisible():
@@ -30904,6 +34580,11 @@ class MainWindow(QMainWindow):
                 'force': forces.get(r.get('forceId'), str(r.get('forceId', ''))),
                 'server': ('%s/%s' % (r.get('zoneName', ''), r.get('serverName', ''))).strip('/'),
                 'value': str(r.get('Value', '')),
+                'value_raw': r.get('Value', ''),
+                'role_id': str(r.get('roleId') or r.get('gameRoleId') or ''),
+                'person_id': str(r.get('personId') or ''),
+                'zone_name': str(r.get('zoneName') or ''),
+                'server_name': str(r.get('serverName') or ''),
                 'delta': delta or '',
                 'direction': direction or '',
             })
@@ -32173,6 +35854,13 @@ class MainWindow(QMainWindow):
         self.snap_search.setFixedHeight(28)
         self.snap_search.setStyleSheet("height:26px;min-height:26px;max-height:26px;")
         self.snap_search.returnPressed.connect(self._snap_apply)
+        # 与其它搜索框统一：输入即过滤（180ms 防抖），回车仍立即生效
+        self.snap_search_debounce = QTimer(self)
+        self.snap_search_debounce.setSingleShot(True)
+        self.snap_search_debounce.setInterval(180)
+        self.snap_search_debounce.timeout.connect(self._snap_apply)
+        self.snap_search.textChanged.connect(
+            lambda *_: self.snap_search_debounce.start())
         bh.addWidget(self.snap_search)
         bh.addStretch(1)
         self.snap_cols_btn = QPushButton('显示列 ▾')
@@ -32355,25 +36043,41 @@ class MainWindow(QMainWindow):
         seg_bg = _sk.get("frame") or _sk.get("card") or "#F0E7DE"
         seg_hover = _sk.get("card_hi") or _sk.get("panel") or "#FCFBF8"
         drop_bg = _sk.get("card") or seg_bg
+        seg_col = sub
+        seg_line_c = line
+        seg_line_hov = line
+        seg_hov_fg = fg
+        seg_sel_bd = 'transparent'
         if CUR_SKIN.get("key") == "ink":
             seg_sel = '#5B554C'
             seg_sel_fg = '#F7F4ED'
         else:
-            seg_sel = 'qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #0A84FF,stop:1 #6E5BFF)'
-            seg_sel_fg = '#FFFFFF'
+            # 2026-12-21：玄夜全站切换框统一铜金系（与名剑大会「我的战绩 / 排行榜」一致）
+            seg_bg = '#24211D'
+            seg_hover = '#2F2B25'
+            drop_bg = '#2E2A24'
+            seg_col = '#D2B37A'
+            seg_line_c = '#8A744C'
+            seg_line_hov = '#C6A66C'
+            seg_hov_fg = '#EAD7AE'
+            seg_sel = '#C6A66C'
+            seg_sel_fg = '#21180A'
+            seg_sel_bd = '#C6A66C'
         # 表格整块用 QFrame#setCard，框的底色/圆角/半透明全部继承全局 QSS 的
         # setCard 定义（build_qss 会按门派皮肤算好 alpha，跟名剑大会等界面同源）。
         # 这里不要再写死 setCard 实色——会盖掉全局的半透明规则，做成不透明。
         tab_qss = (
             "QPushButton#snapSeg{background:%s;border:1px solid %s;border-radius:8px;"
             "color:%s;font-size:12.5px;font-weight:600;padding:0 14px;min-width:58px;}"
-            "QPushButton#snapSeg:hover{color:%s;background:%s;}"
-            "QPushButton#snapSeg:checked{background:%s;color:%s;border-color:transparent;}"
+            "QPushButton#snapSeg:hover{color:%s;background:%s;border-color:%s;}"
+            "QPushButton#snapSeg:checked{background:%s;color:%s;border:1px solid %s;"
+            "font-weight:700;}"
             "QPushButton#snapDrop{background:%s;border:1px solid %s;"
             "border-radius:8px;color:%s;font-size:12px;padding:4px 10px;}"
             "QPushButton#snapDrop:hover{border-color:%s;}"
-            % (seg_bg, line, sub, fg, seg_hover, seg_sel, seg_sel_fg,
-               drop_bg, line, fg, accent))
+            % (seg_bg, seg_line_c, seg_col, seg_hov_fg, seg_hover, seg_line_hov,
+               seg_sel, seg_sel_fg, seg_sel_bd,
+               drop_bg, seg_line_c, seg_col, seg_line_hov))
         pg = getattr(self, "snap_page", None)
         if pg is not None:
             pg.setStyleSheet(tab_qss)
@@ -32464,6 +36168,12 @@ class MainWindow(QMainWindow):
         self.task_search.setFixedHeight(28)
         self.task_search.setStyleSheet("height:26px;min-height:26px;max-height:26px;")
         self.task_search.returnPressed.connect(self._task_apply)
+        self.task_search_debounce = QTimer(self)
+        self.task_search_debounce.setSingleShot(True)
+        self.task_search_debounce.setInterval(180)
+        self.task_search_debounce.timeout.connect(self._task_apply)
+        self.task_search.textChanged.connect(
+            lambda *_: self.task_search_debounce.start())
         bh.addWidget(self.task_search)
         bh.addStretch(1)
         self.task_cols_btn = QPushButton('显示列 ▾')
@@ -32609,12 +36319,17 @@ class MainWindow(QMainWindow):
         m.setStyleSheet(
             "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
         round_popup(m)
-        a = m.addAction('全选')
-        a.triggered.connect(lambda _=False: self._task_set_checks("all"))
-        a = m.addAction('全不选')
-        a.triggered.connect(lambda _=False: self._task_set_checks("none"))
-        a = m.addAction('反选')
-        a.triggered.connect(lambda _=False: self._task_set_checks("invert"))
+        role_acts = []
+        def _sync_checks():
+            for act, r in role_acts:
+                act.setChecked(self._task_is_checked(r))
+        def _do_bulk(mode):
+            self._task_set_checks(mode)
+            _sync_checks()
+        for label, mode in (('全选', 'all'), ('全不选', 'none'), ('反选', 'invert')):
+            a = m.addAction(label)
+            a.setProperty("keep_open", True)
+            a.triggered.connect(lambda _=False, md=mode: _do_bulk(md))
         m.addSeparator()
         rows = [r for r in self._task_rows if str(r.get("name") or "")]
         for r in rows:
@@ -32624,6 +36339,7 @@ class MainWindow(QMainWindow):
             a.setCheckable(True)
             a.setChecked(self._task_is_checked(r))
             a.triggered.connect(lambda _=False, x=r: self._task_toggle_role(x))
+            role_acts.append((a, r))
         btn = anchor if (anchor is not None and _qt_alive(anchor)) else self.task_table
         m.exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))
 
@@ -32745,7 +36461,12 @@ class MainWindow(QMainWindow):
             sub.addSeparator()
             a = sub.addAction("隐藏此列")
             a.setEnabled(key != "name")
-            a.triggered.connect(lambda _=False, x=key: self._task_toggle_col(x))
+            a.setProperty("keep_open", True)
+            def _hide_task_col(_=False, x=key, sm=sub):
+                self._task_toggle_col(x)
+                sm.hide()
+                m.removeAction(sm.menuAction())
+            a.triggered.connect(_hide_task_col)
         m.addSeparator()
         shown = set(vis)
         for key in self._task_order:
@@ -33029,7 +36750,8 @@ class MainWindow(QMainWindow):
         self.bag_search.returnPressed.connect(self._bag_search_go)
         self.bag_search.textChanged.connect(self._bag_search_changed)
         qh.addWidget(self.bag_search, 1)
-        self.bag_refresh_btn = QPushButton('刷新')
+        self.bag_refresh_btn = (SolidPillButton('刷新') if INK_UI['on']
+                                else QPushButton('刷新'))
         self.bag_refresh_btn.setObjectName('pzBtn')
         self.bag_refresh_btn.setFixedHeight(28)
         self.bag_refresh_btn.setCursor(Qt.PointingHandCursor)
@@ -33144,6 +36866,27 @@ class MainWindow(QMainWindow):
             "QPushButton#bagPageOn{background:%(accent)s;border:1px solid %(accent)s;"
             "border-radius:6px;color:#FFFFFF;font-size:11.5px;font-weight:700;padding:0 9px;}"
         ) % {"fg": fg, "sub": sub, "line": line, "sel": sel, "accent": accent}
+        if CUR_SKIN.get("key") != "ink":
+            # 2026-12-21：玄夜全站切换框统一铜金系（分类/只看/分页与其它页面同款）
+            qss += (
+                "QPushButton#bagCat{background:#24211D;border:1px solid #8A744C;"
+                "color:#D2B37A;}"
+                "QPushButton#bagCat:hover{background:#2F2B25;border-color:#C6A66C;"
+                "color:#EAD7AE;}"
+                "QPushButton#bagCat:checked{background:#C6A66C;border-color:#C6A66C;"
+                "color:#21180A;font-weight:700;}"
+                "QPushButton#bagScope{background:#24211D;border:1px solid #8A744C;"
+                "color:#D2B37A;}"
+                "QPushButton#bagScope:hover{background:#2F2B25;border-color:#C6A66C;"
+                "color:#EAD7AE;}"
+                "QPushButton#bagScope:checked{background:#C6A66C;border-color:#C6A66C;"
+                "color:#21180A;font-weight:700;}"
+                "QPushButton#bagPage{background:#24211D;border:1px solid #8A744C;"
+                "color:#D2B37A;}"
+                "QPushButton#bagPage:hover{background:#2F2B25;border-color:#C6A66C;"
+                "color:#EAD7AE;}"
+                "QPushButton#bagPageOn{background:#C6A66C;border:1px solid #C6A66C;"
+                "color:#21180A;font-weight:700;}")
         pg.setStyleSheet(qss)
         colors = self._bag_grid_colors()
         for chk in (getattr(self, "bag_all_chk", None),
@@ -33978,6 +37721,20 @@ class MainWindow(QMainWindow):
         self.btn_pet_ocr.clicked.connect(self._pet_ocr_start)
         tb.addWidget(self.btn_pet_ocr)
 
+        # 重置：撤销上次秘鉴识别 / 清空当前或全部角色的 OCR 识别与手动标记（保留成就反推）
+        self.btn_pet_reset = QPushButton("重置 ▾")
+        self.btn_pet_reset.setObjectName("pdBtn")
+        self.btn_pet_reset.setCursor(Qt.PointingHandCursor)
+        self.btn_pet_reset.setFixedSize(70, 30)
+        self.btn_pet_reset.setProperty("lockH", 30)
+        self.btn_pet_reset.setStyleSheet(
+            "QPushButton#pdBtn{height:28px;min-height:28px;max-height:28px;padding-top:0px;padding-bottom:0px;}")
+        self.btn_pet_reset.setToolTip(
+            "重置宠物拥有记录：清空 OCR 识别记录和手动标记，保留通过成就反推的拥有状态；\n"
+            "也可逐次撤销上一次「秘鉴识别」写入的记录")
+        self.btn_pet_reset.clicked.connect(self._pet_reset_menu)
+        tb.addWidget(self.btn_pet_reset)
+
         tb.addStretch(1)
         self.ed_pet_search = QLineEdit()
         self.ed_pet_search.setObjectName("pdSearch")
@@ -34243,6 +38000,297 @@ class MainWindow(QMainWindow):
             self._sync_schedule_push()
         self._pet_refresh()
 
+    # ── 宠物拥有记录：角色确认 / 撤销识别 / 重置（保留成就反推）──────────────
+    def _pet_role_items(self):
+        """角色下拉候选项 [(jx3id, 显示名, None)]，当前角色始终在列。"""
+        roles = []
+        try:
+            roles = list(self._char_visible_roles() or [])
+        except Exception:
+            roles = []
+        items, seen = [], set()
+        for r in roles:
+            if not isinstance(r, dict):
+                continue
+            jid = str(r.get("jx3id") or "").strip()
+            if not jid or jid in seen:
+                continue
+            seen.add(jid)
+            nm = _strip_role_server_suffix(r.get("name") or jid, r.get("server") or "")
+            srv = str(r.get("server") or "").strip()
+            items.append((jid, ("%s · %s" % (nm, srv)) if srv else nm, None))
+        cur = self._pet_role_key()
+        if cur and cur != "__none__" and cur not in seen:
+            items.insert(0, (cur, self._pet_role_label(cur), None))
+        return items
+
+    def _pet_role_label(self, rk):
+        """角色的可读标识：名字 · 区服（查不到时退回 jx3id）。"""
+        rk = str(rk or "").strip()
+        if not rk or rk == "__none__":
+            return "未选择角色"
+        roles = []
+        try:
+            roles += list(self._char_visible_roles() or [])
+        except Exception:
+            pass
+        try:
+            roles += list(getattr(self, "char_roles", None) or [])
+        except Exception:
+            pass
+        for r in roles:
+            if not isinstance(r, dict):
+                continue
+            if str(r.get("jx3id") or "").strip() == rk:
+                nm = _strip_role_server_suffix(r.get("name") or rk, r.get("server") or "")
+                srv = str(r.get("server") or "").strip()
+                return ("%s · %s" % (nm, srv)) if srv else nm
+        return rk
+
+    def _pet_ocr_legacy_last(self):
+        """把旧版 pet_ocr_last.json（只有 new_names 没有 new_ids）补成一条可撤销历史。"""
+        try:
+            fp = pet_tool.pet_owned_path().parent / "pet_ocr_last.json"
+            if not fp.exists():
+                return None
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            names = list(raw.get("new_names") or [])
+            rk = str(raw.get("role_key") or "")
+            if not rk or not names:
+                return None
+            pets = pet_tool.load_data().get("pets") or []
+            by_name = {}
+            for pet in pets:
+                nm = str(pet.get("name") or "").strip()
+                if nm:
+                    by_name.setdefault(nm, []).append(pet)
+            ids, nms = [], []
+            for nm in names:
+                ps = by_name.get(nm) or []
+                if not ps:
+                    continue
+                ps_sorted = sorted(ps, key=lambda p: (
+                    0 if int(p.get("only_have") or 0) == 0 else 1,
+                    -(int(p.get("score") or 0)),
+                    int(p.get("id") or 0),
+                ))
+                try:
+                    pid = int(ps_sorted[0].get("id") or 0)
+                except Exception:
+                    pid = 0
+                if pid:
+                    ids.append(pid)
+                    nms.append(nm)
+            if not ids:
+                return None
+            return {
+                "at": str(raw.get("generated_at") or ""),
+                "ts": -1,
+                "role_key": rk,
+                "role_name": self._pet_role_label(rk),
+                "new_ids": ids,
+                "new_names": nms,
+                "recognized": int(raw.get("recognized") or 0),
+                "undone": False,
+                "legacy": True,
+            }
+        except Exception:
+            return None
+
+    def _pet_ocr_records(self):
+        """识别写入历史（旧→新）；首次运行时一次性把旧 pet_ocr_last.json 迁移进来。"""
+        if not pet_tool:
+            return []
+        hp = pet_tool.pet_ocr_history_path()
+        if not hp.exists():
+            hist = []
+            lg = self._pet_ocr_legacy_last()
+            if lg:
+                hist.append(lg)
+            pet_tool.save_ocr_history(hist)
+            return hist
+        return pet_tool.load_ocr_history()
+
+    def _pet_ocr_undo_record(self, rec, confirm=False):
+        """撤销某次秘鉴识别写入：只移除该次新增的拥有标记，保留其他手动记录与成就反推。"""
+        if not pet_tool or not isinstance(rec, dict):
+            return False
+        rk = str(rec.get("role_key") or "")
+        ids = []
+        for x in (rec.get("new_ids") or ()):
+            try:
+                ids.append(int(x))
+            except Exception:
+                pass
+        rname = str(rec.get("role_name") or "") or self._pet_role_label(rk)
+        if not rk or not ids:
+            if confirm:
+                MessageDialog(self, "无法撤销",
+                              "这条识别记录没有保存宠物 ID，无法精确撤销；"
+                              "可用「重置当前角色」清空该角色的 OCR 识别与手动标记。",
+                              "warn").exec()
+            return False
+        if confirm:
+            names = list(rec.get("new_names") or [])
+            detail = "、".join(names[:12]) + (" 等" if len(names) > 12 else "")
+            dlg = ConfirmDialog(
+                self, "撤销秘鉴识别",
+                ["将撤销写入角色「%s」的上一次秘鉴识别：" % rname,
+                 "从「已拥有」手动记录中移除本次新增的 %d 只宠物，保留其他手动记录和成就反推结果。" % len(ids),
+                 "包含：" + (detail or "（无名称记录）")],
+                ok_text="撤销写入", accent=C_WARN,
+                note="只撤销这一次识别新增的标记，不会影响此前手动标记的宠物。")
+            if dlg.exec() != QDialog.Accepted:
+                return False
+        mp = self._pet_manual_map()
+        ent = mp.get(rk)
+        if ent:
+            add = set(ent.get("add") or ())
+            add -= set(ids)
+            ent["add"] = add
+            if not add and not set(ent.get("del") or ()):
+                mp.pop(rk, None)
+        self.pet_manual_all = mp
+        hist = self._pet_ocr_records()
+        def _rec_ids(h):
+            out = []
+            for x in (h.get("new_ids") or ()):
+                try:
+                    out.append(int(x))
+                except Exception:
+                    pass
+            return out
+        cands = [h for h in hist
+                 if not h.get("undone") and str(h.get("role_key") or "") == rk
+                 and _rec_ids(h) == ids]
+        target = None
+        for h in cands:
+            if h.get("ts") == rec.get("ts"):
+                target = h
+                break
+        if target is None and cands:
+            target = cands[0]
+        if target is not None:
+            target["undone"] = True
+        else:
+            r2 = dict(rec)
+            r2["undone"] = True
+            hist.append(r2)
+        if not getattr(self, "no_save", False):
+            pet_tool.save_manual_all(mp)
+            pet_tool.save_ocr_history(hist)
+            self._sync_schedule_push()
+        self._pet_refresh()
+        return True
+
+    def _pet_ocr_undo_last(self):
+        """撤销最近一次未撤销的秘鉴识别写入（确认后执行）。"""
+        if not pet_tool:
+            return
+        rec = None
+        for h in reversed(self._pet_ocr_records()):
+            if h.get("undone") or not h.get("new_ids"):
+                continue
+            rec = h
+            break
+        if rec is None:
+            MessageDialog(self, "撤销秘鉴识别", "没有可撤销的秘鉴识别记录。", "info").exec()
+            return
+        self._pet_ocr_undo_record(rec, confirm=True)
+
+    def _pet_reset_scope(self, rk=None):
+        """重置宠物拥有记录：rk 为空清空全部角色，否则只清该角色。
+
+        清空 OCR 识别记录和手动标记（pet_owned.json 里的 add/del），
+        保留通过魔盒成就反推的拥有状态（清空后即回到纯成就反推）。
+        """
+        if not pet_tool:
+            return
+        mp = self._pet_manual_map()
+        hist = self._pet_ocr_records()
+        if rk:
+            rk = str(rk)
+            label = self._pet_role_label(rk)
+            ent = mp.get(rk) or {}
+            na = len(ent.get("add") or ())
+            nd = len(ent.get("del") or ())
+            n_undo = sum(1 for h in hist
+                         if not h.get("undone") and str(h.get("role_key") or "") == rk
+                         and h.get("new_ids"))
+            title = "重置角色「%s」的宠物记录" % label
+            lines = [
+                "将清空该角色的 OCR 识别记录和手动标记（手动新增 %d 条、手动排除 %d 条）。" % (na, nd),
+                "保留通过成就反推的拥有状态：清空后该角色的宠物是否拥有只由魔盒已同步的成就决定。",
+            ]
+            if n_undo:
+                lines.append("同时清除该角色 %d 条可撤销的秘鉴识别记录。" % n_undo)
+            note = "清空该角色的 OCR 识别记录和手动标记，保留通过成就反推的拥有状态；此操作不可恢复。"
+        else:
+            na = sum(len((v or {}).get("add") or ()) for v in mp.values())
+            nd = sum(len((v or {}).get("del") or ()) for v in mp.values())
+            title = "重置全部角色的宠物记录"
+            lines = [
+                "将清空全部 %d 个角色的 OCR 识别记录和手动标记（手动新增 %d 条、手动排除 %d 条）。" % (len(mp), na, nd),
+                "保留通过成就反推的拥有状态：清空后所有角色的宠物是否拥有只由魔盒已同步的成就决定。",
+            ]
+            note = "清空全部角色的 OCR 识别记录和手动标记，保留通过成就反推的拥有状态；此操作不可恢复。"
+        dlg = ConfirmDialog(self, title, lines, ok_text="清空", accent=C_ERR, note=note)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        if rk:
+            mp.pop(rk, None)
+            hist = [h for h in hist
+                    if not (str(h.get("role_key") or "") == rk and not h.get("undone"))]
+        else:
+            mp.clear()
+            hist = []
+        self.pet_manual_all = mp
+        if not getattr(self, "no_save", False):
+            pet_tool.save_manual_all(mp)
+            pet_tool.save_ocr_history(hist)
+            self._sync_schedule_push()
+        self._pet_refresh()
+        MessageDialog(
+            self, "已重置宠物记录",
+            "已清空%s的 OCR 识别记录和手动标记，保留通过成就反推的拥有状态。"
+            % (("角色「%s」" % label) if rk else "全部角色"), "ok").exec()
+
+    def _pet_reset_menu(self):
+        """「重置 ▾」菜单：撤销上次识别 / 重置当前角色 / 重置全部角色。"""
+        if not pet_tool:
+            return
+        rk = self._pet_role_key()
+        mp = self._pet_manual_map()
+        hist = self._pet_ocr_records()
+        undo_rec = None
+        for h in reversed(hist):
+            if not h.get("undone") and h.get("new_ids"):
+                undo_rec = h
+                break
+        m = KeepOpenMenu(self)
+        m.setStyleSheet(
+            "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
+        round_popup(m)
+        if undo_rec is not None:
+            rname = str(undo_rec.get("role_name") or "") or self._pet_role_label(undo_rec.get("role_key"))
+            a = m.addAction("撤销上次秘鉴识别：%s · %d 只" % (rname, len(undo_rec.get("new_ids") or ())))
+            a.triggered.connect(lambda _=False, rec=undo_rec: self._pet_ocr_undo_record(rec, confirm=True))
+        else:
+            a = m.addAction("撤销上次秘鉴识别（暂无记录）")
+            a.setEnabled(False)
+        m.addSeparator()
+        ent = mp.get(rk) or {}
+        na, nd = len(ent.get("add") or ()), len(ent.get("del") or ())
+        rname = self._pet_role_label(rk) if rk and rk != "__none__" else "未选择角色"
+        a = m.addAction("重置当前角色：%s（清空 OCR 与手动标记）" % rname)
+        a.setEnabled(bool(rk and rk != "__none__"))
+        a.triggered.connect(lambda _=False, key=rk: self._pet_reset_scope(key))
+        a = m.addAction("重置全部角色（%d 个角色有手动记录）" % len(mp))
+        a.setEnabled(bool(mp) or bool(hist))
+        a.triggered.connect(lambda _=False: self._pet_reset_scope(None))
+        btn = self.btn_pet_reset if _qt_alive(getattr(self, "btn_pet_reset", None)) else self.btn_pet_ocr
+        m.exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))
+
     # ── 宠物秘鉴实时识别（框选游戏界面 → 边滚边识别 → 写入已拥有）──────────
     def _pet_ocr_restore_window(self):
         try:
@@ -34439,29 +38487,51 @@ class MainWindow(QMainWindow):
             return
         if getattr(self, "_pet_ocr_busy", False):
             return
-        rk = self._pet_role_key()
-        if not rk or rk == "__none__":
-            QMessageBox.information(self, "宠物识别", "请先在宠物页顶部选择要写入拥有记录的角色。")
+        cur = self._pet_role_key()
+        items = self._pet_role_items()
+        if not items:
+            MessageDialog(self, "宠物识别", "请先在宠物页顶部选择要写入拥有记录的角色。", "warn").exec()
             return
+        # 开始前确认写入角色：识别期间程序看不到游戏当前登录的是谁，
+        # 写错角色会让拥有记录混乱；这里明确列出目标角色并允许当场改选。
+        sel = SelectBox(items, value=(cur if any(k == cur for k, _, _ in items) else None),
+                        width=420, parent=self)
+        sel.setFixedSize(420, 36)
+        lbl_role = QLabel("本次识别结果将写入角色：")
+        lbl_role.setObjectName("dlgLine")
+        steps = QLabel("操作：在游戏内打开宠物秘鉴 → 筛选「已获得」→ 点击框选按钮框选秘鉴中间区域"
+                       "（不要框选喜爱宠物）→ 识别期间缓慢滚动列表。")
+        steps.setObjectName("dlgLine")
+        steps.setWordWrap(True)
+        dlg = ConfirmDialog(
+            self, "宠物秘鉴识别", [lbl_role, sel, steps],
+            ok_text="开始识别", accent=C_GOLD,
+            note="请确认游戏内当前登录的就是上面选中的角色；识别到的宠物会记入该角色的「已拥有」。")
+        if dlg.exec() != QDialog.Accepted:
+            return
+        rk = str(sel.value or "").strip()
+        if not rk:
+            return
+        if rk != cur:
+            # 与宠物页下拉保持一致：切到这次要写入的角色
+            self.pet_role_key = rk
+            try:
+                if hasattr(self, "pet_sel_role"):
+                    self.pet_sel_role.set_value(rk)
+            except Exception:
+                pass
+            if not getattr(self, "no_save", False):
+                self.cfg["pet_role_key"] = rk
+                try:
+                    self._save_cfg()
+                except Exception:
+                    pass
+            self._pet_ensure_done()
+            self._pet_refresh()
         pet_ocr = self._pet_ocr_ensure_pack()
         if pet_ocr is None:
             return
         self._pet_ocr_mod = pet_ocr
-        # 先出操作提示框；点「知道了」才进入识别浮窗
-        box = QMessageBox(self)
-        box.setWindowTitle("宠物秘鉴识别")
-        box.setIcon(QMessageBox.Information)
-        box.setText("请在游戏内打开宠物秘鉴，选择已获得，点击框选按钮框选宠物秘鉴的中间部分，"
-                    "注意不要框选喜爱宠物。")
-        btn_know = box.addButton("知道了", QMessageBox.AcceptRole)
-        box.setDefaultButton(btn_know)
-        box.exec()
-        try:
-            go = box.clickedButton() is btn_know
-        except Exception:
-            go = False
-        if not go:
-            return
         self._pet_ocr_busy = True
         self._pet_ocr_finishing = False
         self._pet_ocr_running = False
@@ -34854,15 +38924,39 @@ class MainWindow(QMainWindow):
                     pass
         self._pet_refresh()
 
+        rlabel = self._pet_role_label(rk)
+        rec_hist = {
+            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "ts": int(time.time()),
+            "role_key": rk,
+            "role_name": rlabel,
+            "new_ids": list(new_ids),
+            "new_names": list(new_names),
+            "recognized": len(names),
+            "already_owned": already,
+            "unmatched": list(unmatched),
+            "undone": False,
+        }
+        if changed:
+            try:
+                hist = self._pet_ocr_records()
+                hist.append(rec_hist)
+                if not getattr(self, "no_save", False):
+                    pet_tool.save_ocr_history(hist)
+            except Exception:
+                pass
+
         # 保存最近一次识别结果，方便排查（不含截图）
         try:
             out_dir = pet_tool.pet_owned_path().parent
             rec = {
-                "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "generated_at": rec_hist["at"],
                 "role_key": rk,
+                "role_name": rlabel,
                 "recognized": len(names),
                 "new_marked": len(new_ids),
                 "new_names": new_names,
+                "new_ids": list(new_ids),
                 "already_owned": already,
                 "unmatched": unmatched,
                 "stats": stats,
@@ -34874,7 +38968,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
-        # 结果提示
+        # 结果提示：明确写入目标角色；可当场「保留写入」或「撤销本次写入」
         lines = ["识别到已获得宠物 %d 只。" % len(names)]
         if names:
             tail = "本次新标记拥有 %d 只，此前已拥有 %d 只。" % (len(new_ids), already)
@@ -34892,7 +38986,20 @@ class MainWindow(QMainWindow):
         if stats.get("debug_saved"):
             lines.append("调试画面已保存：%s" % (pet_tool.pet_owned_path().parent / "pet_ocr_debug.jpg"))
         try:
-            QMessageBox.information(self, "宠物识别结果", "\n".join(lines))
+            dlg = PetOcrResultDialog(
+                self, rlabel, lines, can_undo=bool(new_ids),
+                keep_text=("保留写入" if new_ids else "知道了"))
+            dlg.exec()
+            if dlg.undo:
+                self._pet_ocr_undo_record(rec_hist)
+                try:
+                    MessageDialog(
+                        self, "已撤销本次写入",
+                        "已从角色「%s」的已拥有手动记录中移除本次新增的 %d 只宠物；"
+                        "此前的手动标记和通过成就反推的拥有状态都保留。" % (rlabel, len(new_ids)),
+                        "ok").exec()
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -35121,7 +39228,7 @@ class MainWindow(QMainWindow):
             self.ledger_filter_btns[fkey] = b
             lhead.addWidget(b)
         self.ledger_filter_btns["all"].setChecked(True)
-        self.ledger_show_sys = bool(self.cfg.get("ledger_sys_log", False))
+        self.ledger_show_sys = bool(self.cfg.get("ledger_sys_log", True))
         self.ledger_btn_sys = QPushButton("系统记录")
         self.ledger_btn_sys.setObjectName("ledgerSeg")
         self.ledger_btn_sys.setCheckable(True)
@@ -35519,7 +39626,12 @@ class MainWindow(QMainWindow):
                     merged.extend(comps)
             except Exception:
                 pass
-        merged.sort(key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0.0)), reverse=True)
+        # 同日内差值补偿（comp=True）置顶在每日明细最上方，其余记录仍按时间倒序
+        merged.sort(key=lambda x: (
+            str(x.get("date") or ""),
+            1 if x.get("comp") else 0,
+            float(x.get("ts") or 0.0),
+        ), reverse=True)
         return merged
 
     def _ledger_open_sys_manage(self):
@@ -36560,6 +40672,12 @@ class MainWindow(QMainWindow):
         self.dg_search.setFixedHeight(28)
         self.dg_search.setStyleSheet("height:26px;min-height:26px;max-height:26px;")
         self.dg_search.returnPressed.connect(self._dg_apply)
+        self.dg_search_debounce = QTimer(self)
+        self.dg_search_debounce.setSingleShot(True)
+        self.dg_search_debounce.setInterval(180)
+        self.dg_search_debounce.timeout.connect(self._dg_apply)
+        self.dg_search.textChanged.connect(
+            lambda *_: self.dg_search_debounce.start())
         bh.addWidget(self.dg_search)
         bh.addStretch(1)
         self.dg_cols_btn = QPushButton('显示列 ▾')
@@ -36944,9 +41062,15 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, x=key: self._dg_move(x, 1))
             a = sub.addAction("隐藏此列")
             a.setEnabled(key != "name")
-            a.triggered.connect(lambda _=False, x=key: (
-                self._dg_toggle_col(int(x[2:])) if x.startswith("d:")
-                else self._dg_toggle_base(x)))
+            a.setProperty("keep_open", True)
+            def _hide_dg_col(_=False, x=key, sm=sub):
+                if x.startswith("d:"):
+                    self._dg_toggle_col(int(x[2:]))
+                else:
+                    self._dg_toggle_base(x)
+                sm.hide()
+                m.removeAction(sm.menuAction())
+            a.triggered.connect(_hide_dg_col)
         m.addSeparator()
 
         # 未显示的基础列，勾选直接加回来
@@ -37167,12 +41291,17 @@ class MainWindow(QMainWindow):
         m.setStyleSheet(
             "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
         round_popup(m)
-        a = m.addAction('全选')
-        a.triggered.connect(lambda _=False: self._dg_set_checks("all"))
-        a = m.addAction('全不选')
-        a.triggered.connect(lambda _=False: self._dg_set_checks("none"))
-        a = m.addAction('反选')
-        a.triggered.connect(lambda _=False: self._dg_set_checks("invert"))
+        role_acts = []
+        def _sync_checks():
+            for act, r in role_acts:
+                act.setChecked(self._dg_is_checked(r))
+        def _do_bulk(mode):
+            self._dg_set_checks(mode)
+            _sync_checks()
+        for label, mode in (('全选', 'all'), ('全不选', 'none'), ('反选', 'invert')):
+            a = m.addAction(label)
+            a.setProperty("keep_open", True)
+            a.triggered.connect(lambda _=False, md=mode: _do_bulk(md))
         m.addSeparator()
         rows = [r for r in (getattr(self, "_dg_rows", []) or []) if str(r.get("name") or "")]
         for r in rows:
@@ -37182,6 +41311,7 @@ class MainWindow(QMainWindow):
             a.setCheckable(True)
             a.setChecked(self._dg_is_checked(r))
             a.triggered.connect(lambda _=False, x=r: self._dg_toggle_role(x))
+            role_acts.append((a, r))
         m.exec(self.dg_role_btn.mapToGlobal(QPoint(0, self.dg_role_btn.height() + 4)))
 
     def _dg_apply(self):
@@ -37455,28 +41585,47 @@ class MainWindow(QMainWindow):
         m.setStyleSheet(
             "QMenu::item{font-size:12px;padding:6px 24px 6px 12px;border-radius:6px;}")
         round_popup(m)
-        a = m.addAction('全选')
-        a.triggered.connect(lambda _=False: self._snap_set_checks("all"))
-        a = m.addAction('全不选')
-        a.triggered.connect(lambda _=False: self._snap_set_checks("none"))
-        a = m.addAction('反选')
-        a.triggered.connect(lambda _=False: self._snap_set_checks("invert"))
+        rows = sorted(
+            (r for r in self._snap_rows if str(r.get("name") or "")),
+            key=lambda r: (self._snap_num(r.get("time")), str(r.get("name") or "")),
+            reverse=True,
+        )
+        role_acts = []
+        a_all = None
+        def _sync_checks():
+            for act, r in role_acts:
+                act.setChecked(self._snap_is_checked(r))
+            if a_all is not None:
+                a_all.setChecked(bool(rows) and all(self._snap_is_checked(r) for r in rows))
+        def _do_bulk(mode):
+            self._snap_set_checks(mode)
+            _sync_checks()
+        for label, mode in (('全选', 'all'), ('全不选', 'none'), ('反选', 'invert')):
+            a = m.addAction(label)
+            a.setProperty("keep_open", True)
+            a.triggered.connect(lambda _=False, md=mode: _do_bulk(md))
         m.addSeparator()
-        rows = [r for r in self._snap_rows if str(r.get("name") or "")]
         all_on = bool(rows) and all(self._snap_is_checked(r) for r in rows)
-        a = m.addAction('总计（全部角色）')
-        a.setCheckable(True)
-        a.setChecked(all_on)
-        a.triggered.connect(lambda _=False: self._snap_set_checks(
-            "none" if all_on else "all"))
+        a_all = m.addAction('总计（全部角色）')
+        a_all.setCheckable(True)
+        a_all.setChecked(all_on)
+        def _toggle_all():
+            cur_all = bool(rows) and all(self._snap_is_checked(r) for r in rows)
+            self._snap_set_checks("none" if cur_all else "all")
+            _sync_checks()
+        a_all.triggered.connect(lambda _=False: _toggle_all())
         m.addSeparator()
+        def _toggle_one(x):
+            self._snap_toggle_role(x)
+            _sync_checks()
         for r in rows:
             nm = str(r.get("name") or "")
             where = " · ".join(x for x in (r.get("region"), r.get("server")) if x)
             a = m.addAction((nm + "　" + where) if where else nm)
             a.setCheckable(True)
             a.setChecked(self._snap_is_checked(r))
-            a.triggered.connect(lambda _=False, x=r: self._snap_toggle_role(x))
+            a.triggered.connect(lambda _=False, x=r: _toggle_one(x))
+            role_acts.append((a, r))
         btn = anchor if (anchor is not None and _qt_alive(anchor)) else self.snap_total
         m.exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))
 
@@ -39523,6 +43672,13 @@ class MainWindow(QMainWindow):
             # 非属性行会打断「同图标连续属性」的分组，重置去重基准
             if not re.search(r"(提高|增加)\d+", ln):
                 last_attr_icon[0] = ""
+            # 背包页复用本模板时，茗伊快照首行可能只有「物品名 + 精炼等级：x / y」，
+            # 标题栏已渲染名字与当前精炼，这类首行跳过，避免名称在正文重复一行。
+            if idx == 0 and s.get("name") and ln.startswith(str(s["name"])):
+                _rest = ln[len(str(s["name"])):].strip(" ：:\t")
+                if (not _rest or _rest.startswith(("精炼等级", "装备栏精炼",
+                                                   "未收集"))):
+                    continue
             # ── 用户要求不显示的行 ──
             if ln in ("不可交易",) or ln.startswith("总数："):
                 continue
@@ -40603,6 +44759,35 @@ class MainWindow(QMainWindow):
             self._ledger_cancel_edit(silent=True)
             self._ledger_refresh()
 
+    def _box_role_ach_synced(self, jid):
+        """本地是否已有该角色从魔盒同步来的成就数据（区分「未绑定魔盒」）
+
+        口径与卡片墙一致：done_ids.json 恢复出来的 box_role_done 或
+        box_role_stats 里有真实资历/完成数，才算绑定并同步过成就；
+        像「暗无天日」那样 stats 为 pts=None / done=None 的就是没同步。
+        """
+        jid = str(jid or "")
+        if not jid:
+            return False
+        ids = (getattr(self, "box_role_done", None) or {}).get(jid)
+        if ids and len(ids) > 0:
+            return True
+        st = ((getattr(self, "box_role_stats", None) or {})
+              or (self.cfg.get("box_role_stats") or {})).get(jid) or {}
+        if st.get("pts") is not None or (st.get("done") or 0) > 0:
+            return True
+        return False
+
+    def _box_unsynced_tip(self, name):
+        """点击名片资历，但角色没有绑定/同步魔盒成就时的提示"""
+        MessageDialog(
+            self, "该角色尚未绑定魔盒",
+            "「%s」没有在剑网3魔盒绑定并同步成就，\n"
+            "所以隐元秘鉴里看不到资历与成就明细（会显示为 0）。\n\n"
+            "需先在游戏内获取魔盒角色令牌，到剑网3魔盒网页绑定该角色并同步成就，\n"
+            "再回到软件点左上角「连接魔盒」读取。" % (name or "该角色"),
+            "warn").exec()
+
     def _open_stat_for_role(self, kind, jid, name):
         """名片四格点击跳转：装备分→配装，资历→隐元秘鉴，奇遇→奇遇，JJC→名剑大会，金钱→记账小本。
 
@@ -40658,20 +44843,25 @@ class MainWindow(QMainWindow):
                 self.cfg["box_role"] = role_jid
                 self._save_cfg()
             self._switch_page(3)
+            # 2026-12-22：魔盒角色墙里也会列出没绑定/没同步成就的角色，
+            # 点名片资历跳过去只会看到「0 资历」，这里明确提示原因。
+            if not self._box_role_ach_synced(role_jid):
+                nm = base or (role.get("name") or "该角色")
+                QTimer.singleShot(120, lambda n=nm: self._box_unsynced_tip(n))
             return
 
         if kind == "qiyu":
-            # 奇遇信息（页 9）用 QComboBox，data 就是 jx3id
+            # 奇遇信息（页 9）用自绘 SelectBox，value 就是 jx3id
             self._ensure_page(9)
             self._qiyu_fill_roles()
             cb = getattr(self, "qiyu_role_sel", None)
             if cb is not None:
-                idx = cb.findData(role_jid) if role_jid else -1
-                if idx < 0 and base:
-                    idx = next((i for i in range(cb.count())
-                                if (cb.itemText(i) or "").split(" · ")[0].strip() == base), -1)
-                if idx >= 0:
-                    cb.setCurrentIndex(idx)      # 会自动触发 _qiyu_pick_role
+                key = role_jid
+                if not any(str(k) == key for k, _t, _pm in cb.items) and base:
+                    key = next((str(k) for k, t, _pm in cb.items
+                                if str(t).split(" · ")[0].strip() == base), "")
+                if key:
+                    cb.set_value(key, notify=True)   # 触发 _qiyu_pick_role
             if str(getattr(self, "qiyu_jid", "") or "") != role_jid:
                 self.qiyu_jid = role_jid
                 self.cfg["qiyu_jid"] = role_jid
@@ -41745,21 +45935,15 @@ class MainWindow(QMainWindow):
 
         # 角色选择（2026-11-21）：奇遇进度是按角色算的，多号玩家要能自己切
         self.qiyu_jid = str(self.cfg.get("qiyu_jid") or "")
-        self.qiyu_role_sel = QComboBox()
-        self.qiyu_role_sel.setObjectName("qiyuCombo")
-        self.qiyu_role_sel.setFixedHeight(30)
-        # 主题 QSS 里的 min-width:96px 会盖掉 setMinimumWidth / setFixedWidth，
-        # 这里用控件级样式表把最小宽度顶上去，否则「名字 · 区服」会被裁掉半截
-        self.qiyu_role_sel.setMinimumWidth(150)
-        self.qiyu_role_sel.setStyleSheet(
-            "QComboBox#qiyuCombo { min-width: 150px; }")
-        self.qiyu_role_sel.setToolTip("")      # 下拉里的名字已经够看，不再弹悬停
-        round_combo_popup(self.qiyu_role_sel)
-        self.qiyu_role_sel.currentIndexChanged.connect(
-            lambda _i: self._qiyu_pick_role(self.qiyu_role_sel.currentData()))
+        # 2026-12-22：与其它页角色下拉统一为自绘 SelectBox（188×30）
+        self.qiyu_role_sel = SelectBox([], width=188, parent=self)
+        self.qiyu_role_sel.setObjectName("pdRoleBox")
+        self.qiyu_role_sel.setFixedSize(188, 30)
+        self.qiyu_role_sel.setProperty("lockH", 30)
+        self.qiyu_role_sel.changed.connect(self._qiyu_pick_role)
         top.addWidget(self.qiyu_role_sel)
 
-        self.qiyu_kind = QComboBox()
+        self.qiyu_kind = ArrowCombo()
         self.qiyu_kind.setObjectName("qiyuCombo")
         self.qiyu_kind.setFixedHeight(30)
         for txt, val in (("全部奇遇", ""), ("绝世奇遇", "perfect"),
@@ -41769,7 +45953,7 @@ class MainWindow(QMainWindow):
         self.qiyu_kind.currentIndexChanged.connect(lambda _i: self._qiyu_render())
         top.addWidget(self.qiyu_kind)
 
-        self.qiyu_state = QComboBox()
+        self.qiyu_state = ArrowCombo()
         self.qiyu_state.setObjectName("qiyuCombo")
         self.qiyu_state.setFixedHeight(30)
         for txt, val in (("全部状态", ""), ("已触发", "done"),
@@ -41779,7 +45963,8 @@ class MainWindow(QMainWindow):
         self.qiyu_state.currentIndexChanged.connect(lambda _i: self._qiyu_render())
         top.addWidget(self.qiyu_state)
 
-        self.btn_qiyu_sync = QPushButton("同步触发时间")
+        self.btn_qiyu_sync = (SolidPillButton("同步触发时间") if INK_UI["on"]
+                              else QPushButton("同步触发时间"))
         self.btn_qiyu_sync.setObjectName("charBtn")
         self.btn_qiyu_sync.setCursor(Qt.PointingHandCursor)
         self.btn_qiyu_sync.setFixedSize(112, 30)
@@ -41857,18 +46042,27 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def _qiyu_event_map(self):
-        """只读本机已有缓存，绝不发起付费查询"""
+        """只读当前角色在本机缓存里的奇遇触发时间，绝不发起付费查询
+
+        2026-12-22：以前遍历 char_card_cache 的全部角色合并 event，切到
+        半盏酒时仍顶着萤惑守心的追魂骨/入蛟宫/金风倾楼，且全算成「已触发」。
+        现在严格按 qiyu_jid 取自己那一份，换号各归各。
+        """
         if not hasattr(self, "char_card_cache"):
             self.char_card_cache = self._char_cache_load()
+        jid = str(getattr(self, "qiyu_jid", "") or
+                  (self._qiyu_role().get("jx3id") or ""))
+        if not jid:
+            return {}
+        v = (self.char_card_cache or {}).get(jid) or {}
         out = {}
-        for v in (self.char_card_cache or {}).values():
-            for e in ((v or {}).get("event") or []):
-                if not isinstance(e, dict):
-                    continue
-                nm = str(e.get("event") or "")
-                if nm and ((e.get("time") or 0) > (out.get(nm, {}).get("time") or 0)
-                           or nm not in out):
-                    out[nm] = e
+        for e in (v.get("event") or []):
+            if not isinstance(e, dict):
+                continue
+            nm = str(e.get("event") or "")
+            if nm and ((e.get("time") or 0) > (out.get(nm, {}).get("time") or 0)
+                       or nm not in out):
+                out[nm] = e
         return out
 
     def _qiyu_fill_roles(self):
@@ -41882,19 +46076,18 @@ class MainWindow(QMainWindow):
             return
         roles = self._char_visible_roles() or []
         keep = str(getattr(self, "qiyu_jid", "") or self.cfg.get("qiyu_jid") or "")
-        cb.blockSignals(True)
-        cb.clear()
+        items = []
         for r in roles:
             jid = str(r.get("jx3id") or "")
             nm = str(r.get("name") or jid or "未命名角色")
             srv = str(r.get("server") or "")
-            cb.addItem(f"{nm} · {srv}" if srv else nm, jid)
+            items.append((jid, f"{nm} · {srv}" if srv else nm, None))
         if not roles:
-            cb.addItem("未绑定角色", "")
-        idx = cb.findData(keep) if keep else -1
-        cb.setCurrentIndex(idx if idx >= 0 else 0)
-        cb.blockSignals(False)
-        self.qiyu_jid = str(cb.currentData() or "")
+            items = [("", "未绑定角色", None)]
+        cb.set_items(items, items[0][0])
+        if any(str(k) == keep for k, _t, _pm in items):
+            cb.set_value(keep)
+        self.qiyu_jid = str(cb.value or "")
 
     def _qiyu_pick_role(self, jid):
         """下拉换号：记住选择并立刻按新角色的成就重算触发状态"""
@@ -44100,7 +48293,14 @@ class MainWindow(QMainWindow):
         roles = self._char_visible_roles()
         if only is not None:
             roles = [roles[only]] if 0 <= only < len(roles) else []
-        if not roles or (not tok and not role_tokens):
+        if not roles:
+            return
+        if not tok and not role_tokens:
+            # 2026-12-22：浏览器里登录魔盒 ≠ 软件拿到 token，只有「连接魔盒」
+            # 才会把登录态存进 box_token.json。手动刷新时缺 token 以前是静默
+            # return，看起来像「点了没同步」，这里给一句明确指引；自动路径不打扰。
+            if force:
+                self._char_live("魔盒未连接：先点左上角「连接魔盒」，成就/奇遇才能同步", hold=10)
             return
         w = getattr(self, "_char_stat_worker", None)
         if w is not None:
@@ -45690,6 +49890,9 @@ class MainWindow(QMainWindow):
                 cmd = [os.path.abspath(sys.argv[0])]
             else:
                 cmd = [sys.executable, os.path.abspath(__file__)]
+            # 2026-12-22：合并旧的重复定义，透传非 --shot 启动参数（换肤/重置后
+            # 保持原来的调试/页面参数；--shot 绝不透传，免得新进程又去截图）。
+            cmd += [a for a in sys.argv[1:] if not a.startswith("--shot")]
             # onefile 重启的坑（实测 exit code 2，1 秒内闪退）：
             # 当前进程是 bootloader 解出来的子进程，环境里带着 NUITKA_ONEFILE_PARENT
             # （旧引导进程的 PID）。新进程继承后，bootloader 发现「父进程还活着且
@@ -45707,8 +49910,10 @@ class MainWindow(QMainWindow):
                 env.pop(k, None)
             subprocess.Popen(cmd, close_fds=True, env=env)
         except Exception:
-            pass
-        QApplication.quit()
+            # 启动新进程失败就留在原进程，不能把程序直接关掉
+            traceback.print_exc()
+            return
+        QTimer.singleShot(80, lambda: QApplication.instance().quit())
 
     # ── 云端同步 ──────────────────────────────────
     def _sync_apdir(self):
@@ -47634,6 +51839,11 @@ class MainWindow(QMainWindow):
                 _JJC_AVATAR_LOADER.stop_async()
         except Exception:
             pass
+        try:
+            if bag_stat is not None:
+                bag_stat.stop_loader_async()
+        except Exception:
+            pass
         super().closeEvent(e)
         # 因为关闭到托盘的关系，最后一个窗口关掉不会自动退进程，这里显式收尾
         if getattr(self, "_real_quit", False):
@@ -47920,7 +52130,8 @@ QLabel#qiyuStateBlocked {{ font-size: 10.5px; font-weight: 700; color: {C_WARN};
 QComboBox#qiyuCombo {{
     background: rgba(255,255,255,0.07);
     border: 1px solid rgba(255,255,255,0.14);
-    border-radius: 8px; padding: 3px 10px;
+    border-radius: 8px; padding: 0 24px 0 10px;
+    height: 28px; min-height: 28px; max-height: 28px;
     color: {C_TEXT}; font-size: 12.5px; min-width: 96px;
 }}
 QComboBox#qiyuCombo:hover {{ border-color: {C_GOLD}; }}
@@ -48408,6 +52619,10 @@ QPushButton#boxTab:checked {{
     border: 1px solid rgba(217,185,106,0.90);
     font-weight: 700;
 }}
+QWidget#boxTabBar QPushButton#boxTab {{
+    padding: 0 0; min-width: 30px; max-width: 30px;
+    min-height: 74px; max-height: 74px; height: 74px;
+}}
 
 QPushButton#subTab {{
     color: #9AA5B8;
@@ -48475,11 +52690,13 @@ QLineEdit#examInput:focus {{
 QPushButton#examBtn {{
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #12B886, stop:0.55 #23C79B, stop:1 #2FD6A5);
     border: none;
-    border-radius: 12px;
+    border-radius: 8px;
     color: #04160F;
-    font-size: 14.5px;
+    font-size: 13px;
     font-weight: 700;
     letter-spacing: 1px;
+    padding: 0;
+    min-height: 0;
 }}
 QPushButton#examBtn:hover {{
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #1ACB95, stop:0.55 #2CD9AC, stop:1 #52E4BB);
@@ -48525,10 +52742,14 @@ QLabel#examPick {{
 QPushButton#examToggle {{
     background: rgba(255,255,255,0.06);
     border: 1px solid rgba(255,255,255,0.13);
-    border-radius: 15px;
+    border-radius: 14px;
     color: #9AA8BE;
     font-size: 12px;
     font-weight: 600;
+    padding: 0;
+    min-height: 0;
+    max-height: 26px;
+    height: 26px;
 }}
 QPushButton#examToggle:hover {{ background: rgba(255,255,255,0.11); color: {C_TEXT}; }}
 QPushButton#examToggle:checked {{
@@ -48542,22 +52763,32 @@ QComboBox#boxCombo {{
     background: rgba(255,255,255,0.05);
     border: 1px solid rgba(255,255,255,0.12);
     border-radius: 9px;
-    padding: 0 8px;
+    padding: 0 22px 0 8px;
     color: {C_TEXT};
     font-size: 12.5px;
 }}
-QComboBox#boxCombo:hover {{ border-color: rgba(181,123,255,0.55); background: rgba(255,255,255,0.08); }}
+QComboBox#boxCombo:hover {{ border-color: rgba(255,255,255,0.24); background: rgba(255,255,255,0.08); }}
 QComboBox#boxCombo:disabled {{ color: #4E5872; }}
 QComboBox#boxCombo::drop-down {{ border: none; width: 10px; }}
+/* 地图筛选按钮自绘（外观同 boxCombo）：清掉全局 QPushButton 的 padding/min-height，避免被撑到 36px */
+QPushButton#mapPickBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 9px;
+    padding: 0;
+    min-height: 0;
+    max-height: 30px;
+    height: 30px;
+}}
 QComboBox#boxCombo QAbstractItemView {{
     background: #121A28;
     border: 1px solid rgba(255,255,255,0.14);
     border-radius: 9px;
     color: {C_TEXT};
-    selection-background-color: rgba(181,123,255,0.35);
     outline: none;
     padding: 4px;
 }}
+QComboBox#boxCombo QAbstractItemView::item {{ border-radius: 6px; }}
 QListView#boxList, QListWidget#boxList {{ background: transparent; border: none; outline: none; }}
 QListView#boxList::item, QListWidget#boxList::item {{ border: none; }}
 QListWidget#achCats {{ background: transparent; border: none; outline: none; }}
@@ -48568,13 +52799,12 @@ QListWidget#achCats QScrollBar::handle:vertical:hover {{ background: rgba(217,18
 
 QPushButton#examFind, QToolButton#examFind {{
     background: rgba(47,214,165,0.10);
-    border: 1.5px solid {C_SUB};
-    border-radius: 12px;
+    border: 1px solid {C_SUB};
+    border-radius: 8px;
     color: {C_TEXT};
     font-size: 12.5px;
     font-weight: 600;
-    padding-left: 10px;
-    padding-right: 16px;
+    padding: 0 10px;
 }}
 QPushButton#examFind:hover, QToolButton#examFind:hover {{
     background: rgba(47,214,165,0.24); border-color: {C_ACCENT}; }}
@@ -49434,8 +53664,10 @@ def _selftest():
                 if _k:
                     _bag[_k][0] += 1
                     _bag[_k][1] += _p
-            _want = {"normal": (7882, 214065), "wujia": (623, 15320),
-                     "hidden": (398, 10235), "retired": (322, 2165)}
+            # 2026-12-22 基线：对应 box_ach.json 当前快照（7917/623/398/325 条），
+            # 魔盒成就库增补后需同步更新这里，避免假 FAIL 掩盖真实分类回归。
+            _want = {"normal": (7917, 214930), "wujia": (623, 15320),
+                     "hidden": (398, 10235), "retired": (325, 2165)}
             _all_ok = True
             for _k, _w in _want.items():
                 _got = tuple(_bag[_k])
@@ -49589,6 +53821,8 @@ def _selftest():
                 "Ug7NtqcZUmUw7pmp4/Lyop6yEUmSEQlTh9+xij/jj8iGGPEzeZyiuqcpY1w9N"
                 "lVsBymBPeZ8Rjk7Jb8Q4F6H2zhnyeVYkLXuJqzagiIYKbGpungyS0iLtd4vcr"
                 "8EAON8dJvZ8We87nEWqp++gcOhAaUrfs1Vt0VDYcXndCUE7Gk=")
+        if not PVP_CARD_KEY:
+            raise RuntimeError("未配置 JX3_PVP_CARD_KEY")
         _r22 = base64.b64decode(_b22 + "=" * (-len(_b22) % 4))
         _t22 = _aes_cbc_decrypt(_r22, PVP_CARD_KEY).decode("utf-8", "replace")
         _m22 = re.search(r"https?://[^\s\x00-\x1f\"']+", _t22)
@@ -49596,7 +53830,7 @@ def _selftest():
         _ok22 = (
             _u22.startswith("https://jx3hw-image-moderation-approved.xoyocdn.com/"
                             "288230376156925421_5.png?auth_key=")
-            and PVP_CARD_KEY == b"Xy5Km9Rp2Wq4Nv8C"
+            and bool(PVP_CARD_KEY)
             and callable(pvp_card_direct))
         print("     解出地址:", _u22.split("?")[0] or "（空）")
         print("     AES / 密钥 / 形状:", "PASS" if _ok22 else "FAIL")
@@ -49627,6 +53861,159 @@ def _selftest():
         _mw4.close()
     except Exception as _exc:
         print("     三态: SKIP", _exc)
+    print("[24] 茗伊背包统计（聚合 / 分类 / 搜索 / 描述清洗，离线合成）:")
+    try:
+        import bag_stat as _bs2
+        _it25 = {
+            (5, 1, -1): {"name": "五行石（一级）", "genre": 10, "quality": 2, "exist": 0},
+            (7, 2, -1): {"name": "某护腕", "genre": 0, "quality": 4, "exist": 0},
+            (5, 3, -1): {"name": "活动礼券", "genre": 3, "quality": 0, "exist": 4},
+            (5, 4, -1): {"name": "任务书", "genre": 2, "quality": 3, "exist": 3},
+        }
+        _hd25 = {
+            "r1": {(5, 1, -1): (10, 90), (7, 2, -1): (0, 1),
+                   (5, 3, -1): (2, 0), (5, 4, -1): (1, 0)},
+            "r2": {(5, 1, -1): (5, 0)},
+        }
+        _d25 = {"items": _it25, "hold": _hd25}
+        _a25 = _bs2.aggregate(_d25, ["r1", "r2"])
+        _ok25 = (len(_a25) == 4
+                 and _a25[0]["name"] == "某护腕" and _a25[0]["quality"] == 4)
+        _f25 = _bs2.aggregate(_d25, ["r1", "r2"], cat="材料")
+        _ok25 = _ok25 and len(_f25) == 2 and {
+            x["name"] for x in _f25} == {"五行石（一级）", "活动礼券"}
+        _q25 = _bs2.aggregate(_d25, ["r1", "r2"], query="五行")
+        _ok25 = _ok25 and (len(_q25) == 1 and _q25[0]["total"] == 105
+                           and _q25[0]["bag"] == 15 and _q25[0]["bank"] == 90)
+        _ok25 = _ok25 and len(_bs2.aggregate(_d25, ["r1"], cat="灰色")) == 1
+        _ok25 = _ok25 and len(_bs2.aggregate(_d25, ["r1"], cat="限时")) == 1
+        _ok25 = _ok25 and _bs2.sid_of((5, 8025, 2805)) == "5_8025_2805" \
+            and _bs2.sid_of((5, 1, -1)) == "5_1"
+        _txt25 = _bs2.desc_plain(
+            '<Text>text="第一行\\n" font=100 </Text><image w=1>'
+            '<text>text="第二行"</text>')
+        _ok25 = _ok25 and _txt25 == "第一行\n第二行" \
+            and "<Text>" not in _txt25 and "<text>" not in _txt25
+        _rl25 = _bs2.rich_lines(
+            '<Text>text="测试丹" font=60 r=0 g=210 b=75 </Text>'
+            '<text>text="\\\n"</text>'
+            '<Text>text="使用：右键使用\\\n" font=105 </text>'
+            '<Text>text="最大拥有数：20\\\n" font=106 </text>'
+            '<Text>text="总数：3 背包/储物/家园：2/1/0\\\n" '
+            'font=27 r=255 g=255 b=255 </text>')
+        _ok25 = _ok25 and len(_rl25) == 4 \
+            and _rl25[0][0][0] == "测试丹" \
+            and _rl25[0][0][1] == (0, 210, 75) and _rl25[0][0][2] == 60 \
+            and _rl25[1][0][0] == "使用：右键使用" and _rl25[1][0][2] == 105 \
+            and _rl25[2][0][0] == "最大拥有数：20" \
+            and _rl25[3][0][0].startswith("总数：3") \
+            and len(_bs2.rich_lines("甲\n乙")) == 2
+        _ok25 = _ok25 and _bs2.aggregate(_d25, [], cat="全部") == []
+        # 身上装备（wear）与位置口径：隐藏时不计、放开后进「全部」；背包/仓库分别只算各自
+        _d25w = {"items": _it25, "hold": _hd25,
+                 "wear": {"r1": {(7, 2, -1): 1}}}
+        _w_hide = _bs2.aggregate(_d25w, ["r1", "r2"])
+        _w_show = _bs2.aggregate(_d25w, ["r1", "r2"], hide_wear=False)
+        _w_bag = _bs2.aggregate(_d25w, ["r1", "r2"], scope="bag")
+        _w_bank = _bs2.aggregate(_d25w, ["r1", "r2"], scope="bank")
+        _by25 = lambda es, n: next((x for x in es if x["name"] == n), None)
+        _wh25, _ws25 = _by25(_w_hide, "某护腕"), _by25(_w_show, "某护腕")
+        _wb25, _wk25 = _by25(_w_bag, "五行石（一级）"), _by25(_w_bank, "某护腕")
+        _ok25 = _ok25 and _wh25 and _wh25["total"] == 1 and _wh25["wear"] == 0 \
+            and _ws25 and _ws25["total"] == 2 and _ws25["wear"] == 1 \
+            and _ws25["bank"] == 1 \
+            and _wb25 and _wb25["total"] == 15 and _wb25["bag"] == 15 \
+            and _wb25["bank"] == 0 and len(_w_bag) == 3 \
+            and _wk25 and _wk25["total"] == 1 and len(_w_bank) == 2
+        print("      背包统计:", "PASS" if _ok25 else "FAIL",
+              "| 聚合%d/材料%d/搜索%d/%s/富文本%d行"
+              % (len(_a25), len(_f25), len(_q25),
+                 _txt25.replace("\n", "/"), len(_rl25)))
+    except Exception as _exc25:
+        print("      背包统计: FAIL", _exc25)
+    print("[25] 茗伊任务统计（解密 / 日常周常窗口 / 门派阵营分支 / 活动任务归类）:")
+    try:
+        import task_stat as _ts25
+        import datetime as _dt25
+        _now25 = _dt25.datetime(2026, 12, 20, 10, 0).timestamp()   # 周日 10:00
+        _ds, _ws = _ts25.reset_starts(_now25)
+        _ds_exp = _dt25.datetime(2026, 12, 20, 7, 0).timestamp()
+        _ws_exp = _dt25.datetime(2026, 12, 14, 7, 0).timestamp()
+        _ok25b = abs(_ds - _ds_exp) < 1 and abs(_ws - _ws_exp) < 1
+        # 周一 06:00（未到 07:00 刷新）：日常起点还是周日 07:00，周常起点上周一 07:00
+        _ds2, _ws2 = _ts25.reset_starts(
+            _dt25.datetime(2026, 12, 21, 6, 0).timestamp())
+        _ok25b = _ok25b and abs(_ds2 - _ds_exp) < 1 and abs(_ds2 - _ds) < 1 \
+            and abs(_ws2 - _ws_exp) < 1
+        _td25 = [
+            {"key": "big_war", "title": "大战", "etype": "daily",
+             "kind": "activity", "activity": "DAILY_BIG_WAR"},
+            {"key": "teahouse", "title": "茶馆", "etype": "daily",
+             "kind": "quest", "quests": [31707]},
+            {"key": "crystal_scramble", "title": "阵营日常", "etype": "daily",
+             "kind": "camp", "camps": {"good": [31851], "evil": [31852]}},
+            {"key": "force_routine", "title": "勤修不辍", "etype": "daily",
+             "kind": "force", "forces": {"丐帮": [11245],
+                                         "五毒": [8352, 8403]}},
+            {"key": "dragon_gate_despair", "title": "龙门绝境", "etype": "weekly",
+             "kind": "quest", "quests": [17895]},
+            {"key": "exam_sheng", "title": "省试", "etype": "weekly",
+             "kind": "buff", "buffs": [(10936, 0)]},
+        ]
+        _acts25 = {"big_war": {31957}}
+        _r25 = [
+            {"guid": "r1", "name": "甲", "force": 6, "camp": 2,
+             "time": int(_now25 - 60),
+             "tasks": {31707: 1, 31852: 4, 17895: 1, 8403: 1, 8352: 6,
+                       31957: 1}, "buffs": {"10936_0": 6}},
+            {"guid": "r2", "name": "乙", "force": 213, "camp": 2,
+             "time": int(_now25 - 60),
+             "tasks": {31707: 4, 31852: 6, 17895: 1}, "buffs": {}},
+            {"guid": "r3", "name": "丙", "force": 9, "camp": 1,
+             "time": int(_now25 - 86400),      # 昨天：日常过期、周常还有效
+             "tasks": {31707: 4, 31851: 1, 17895: 1}, "buffs": {}},
+            {"guid": "r4", "name": "丁", "force": 9, "camp": 1,
+             "time": int(_now25 - 8 * 86400),  # 上周：日常周常全过期
+             "tasks": {31707: 4, 31851: 1, 17895: 1}, "buffs": {}},
+        ]
+        _ts25.decorate(_r25, _td25, _acts25, now=_now25)
+        _s = [_r.get("status") or {} for _r in _r25]
+        _ok25 = (_ok25b
+                 and _s[0]["teahouse"] == ("可接", "free")
+                 and _s[0]["crystal_scramble"] == ("完成", "done")
+                 and _s[0]["force_routine"] == ("可接", "free")
+                 and _s[0]["dragon_gate_despair"] == ("可接", "free")
+                 and _s[0]["big_war"] == ("可接", "free")
+                 and _s[0]["exam_sheng"] == ("--", "muted")
+                 and _s[1]["force_routine"] == ("无", "muted")
+                 and _s[1]["teahouse"] == ("完成", "done")
+                 and _s[1]["big_war"] == ("--", "muted")
+                 and _s[2]["teahouse"] == ("--", "muted")
+                 and _s[2]["crystal_scramble"] == ("--", "muted")
+                 and _s[2]["dragon_gate_despair"] == ("可接", "free")
+                 and _s[3]["dragon_gate_despair"] == ("--", "muted")
+                 and _ts25.force_name(215) == "段氏"
+                 and _ts25.force_name(25) == "凌雪"
+                 and _ts25.format_ago(_now25 - 5, _now25) == "刚刚"
+                 and _ts25.format_ago(_now25 - 75, _now25) == "1分15秒前"
+                 and _ts25.format_ago(_now25 - 3660, _now25) == "1小时1分钟前"
+                 and _ts25.format_ago(_now25 - 90000, _now25) == "1天1小时前"
+                 and _ts25.format_ago(_now25 - 400 * 86400, _now25)
+                 == "1年零35天前"
+                 and _ts25.classify_meta({"name": "大战！英雄大阳津"}) == "big_war"
+                 and _ts25.classify_meta(
+                     {"name": "五台山·无遮大会",
+                      "objective": "参与公共事件"}) == "week_public_quest"
+                 and _ts25.classify_meta(
+                     {"name": "狼牙堡·狼神殿", "dungeon": 299}) == "week_raid_dungeon"
+                 and len(_ts25._FALLBACK_DEFS) == 20)
+        print("      任务统计:", "PASS" if _ok25 else "FAIL",
+              "| 日常窗%s/周常窗%s/状态%d/很多"
+              % (_dt25.datetime.fromtimestamp(_ds).strftime("%m-%d %H:%M"),
+                 _dt25.datetime.fromtimestamp(_ws).strftime("%m-%d %H:%M"),
+                 sum(1 for _x in _s if _x)))
+    except Exception as _exc25:
+        print("      任务统计: FAIL", _exc25)
     print("测试目录:", base)
 
 
@@ -51016,17 +55403,28 @@ def _shot(path):
                 if "--pz-server" in sys.argv else "")
         w.no_save = True
         w._pz_open_online(_role, _srv, jump=False)
-    if "--page" in sys.argv and sys.argv.index("--page") + 1 == "snap":
+    if "--page" in sys.argv and sys.argv[sys.argv.index("--page") + 1] == "snap":
         w._switch_page(16)
+        if "--snap-tab" in sys.argv:
+            _st = sys.argv[sys.argv.index("--snap-tab") + 1]
+            if _st in w.SNAP_TABS:
+                w._snap_tab(_st)
     if "--page" in sys.argv and sys.argv.index("--page") + 1 == "pet":
         w._switch_page(17)
     if "--page" in sys.argv and sys.argv[sys.argv.index("--page") + 1] == "ledger":
-        w._switch_page(17)
+        w.no_save = True
+        w._switch_page(18)
+        if "--demo" in sys.argv:
+            w._ledger_demo_load()
     if "--page" in sys.argv and sys.argv[sys.argv.index("--page") + 1] == "grid":
         w._switch_page(8)
     if "--page" in sys.argv and sys.argv[sys.argv.index("--page") + 1] == "box":
         if "--demo" not in sys.argv:
             w._switch_page(3)
+            if "--diff-on" in sys.argv:
+                w.btn_box_diff.setChecked(True)
+            if "--box-search" in sys.argv:
+                w.ed_box_search.setText(sys.argv[sys.argv.index("--box-search") + 1])
         else:
             w.box_roles = [
                 {"jx3id": "1001", "name": "北楼听雨", "server": "破阵子", "profession": "纯阳",
@@ -51069,7 +55467,8 @@ def _shot(path):
                  "point": 30, "icon": 244, "sub": "1", "detail": "1-1", "trigger": 1, "subs": []},
                 {"id": 103, "name": "神仙传·卷三", "desc": "阅读神仙传·卷三全本",
                  "point": 30, "icon": 245, "sub": "1", "detail": "1-1", "trigger": 4,
-                 "subs": [1031, 1032, 1033, 1034]},
+                 "subs": [[1031, "研学·云州"], [1032, "研学·渝州"],
+                          [1033, "研学·陕州"], [1034, "研学·扬州"]]},
                 {"id": 104, "name": "初入稻香村", "desc": "在稻香村完成新手历程",
                  "point": 20, "icon": 246, "sub": "1", "detail": "1-1", "trigger": 1, "subs": []},
                 {"id": 105, "name": "拜入师门", "desc": "首次拜入一个门派",
@@ -51139,11 +55538,19 @@ def _shot(path):
                 {"id": 602, "name": "长安声望", "desc": "长安声望达到崇敬",
                  "point": 50, "icon": 701, "sub": "6", "detail": "6-1", "trigger": 1, "subs": []},
             ]
-            w.box_done = {101, 102, 201, 301, 302, 401, 501,
+            w.box_done = {101, 102, 103, 104, 106, 107, 108, 109, 111,
+                          201, 202, 203, 204, 301, 302, 303, 304, 306,
+                          401, 402, 404, 501, 502, 503, 601, 602,
                           1031, 1032, 1033, 1051, 1071, 1072, 1073, 1074, 1075,
                           1076, 1077, 1078, 1079, 1080, 1081, 1082, 1083, 1084,
                           1085, 1086, 1087, 1088, 1089, 1090, 1091, 1092,
                           3031, 3032, 4021, 4022, 4023, 4024, 4025}
+            # 对比页演示：第二个角色也给一份已同步成就（和第一个角色有交集也有差异）
+            _demo_done2 = {101, 102, 104, 105, 106, 108, 109, 110,
+                           201, 202, 205, 301, 302, 303,
+                           401, 403, 501, 502, 503, 601}
+            w.box_role_done["1001"] = set(w.box_done)
+            w.box_role_done["1002"] = set(_demo_done2)
             for _k, _it in enumerate(w.box_items):
                 _it.setdefault("dlc", 5 + (_k % 5))
                 _it.setdefault("gen", 1)
@@ -51217,8 +55624,8 @@ def _shot(path):
                     {"roleId": "112", "roleName": "北楼听雨", "forceId": 1,
                      "zoneName": "双线区", "serverName": "破阵子", "Value": 215310},
                 ]
-                w.box_tab_btns[3].setChecked(True)
-                w._box_tab_changed(3)
+                w.box_tab_btns[4].setChecked(True)
+                w._box_tab_changed(4)
                 w.rank_meta = {"force": [
                     {"forceId": 1, "name": "天策"}, {"forceId": 2, "name": "纯阳"},
                     {"forceId": 3, "name": "万花"}, {"forceId": 4, "name": "七秀"},
@@ -51246,7 +55653,43 @@ def _shot(path):
                     w._rank_render(demo_roles)
                 QTimer.singleShot(600, _restore_demo)
                 w.rank_lb_self.setText('我的名次：—')
+                if "--rank-card-demo" in sys.argv:
+                    def _open_card_demo():
+                        _demo_row = {
+                            "rank": 1,
+                            "name": "慕小冉",
+                            "initial": "慕",
+                            "force_id": 11,
+                            "force": "长歌",
+                            "server": "双线区/破阵子",
+                            "value": "220,450",
+                            "role_id": "23456789",
+                        }
+                        _demo_payload = {
+                            "demo": True,
+                            "like": 3442,
+                            "badge": {"gear": 341200, "qualification": 220450, "rank_txt": "十二段", "level": 130},
+                            "stranger": {"gameLogin": 1, "level": 130, "bodily": "成女", "campName": "浩气盟", "mapName": "长歌门"},
+                            "bound_roles": [
+                                {"name": "慕小冉", "kungfu": "长歌", "server": "破阵子"},
+                                {"name": "酒潇潇", "kungfu": "蓬莱", "server": "破阵子"},
+                                {"name": "北楼听雨", "kungfu": "天策", "server": "梦江南"},
+                            ],
+                        }
+                        dlg = w._rank_open_role_card(_demo_row, demo_data=_demo_payload)
+                        dlg.raise_()
+                        dlg.activateWindow()
+                    QTimer.singleShot(900, _open_card_demo)
             w._box_set_state("数据已就绪", C_OK)
+            if "--ach-expand" in sys.argv:
+                # 自检用：预展开指定可展开成就（id 逗号分隔），看展开带/子行渲染
+                try:
+                    _ids = [int(x) for x in
+                            str(sys.argv[sys.argv.index("--ach-expand") + 1]).split(",") if x]
+                    w.ach_expanded = set(_ids)
+                    w._box_apply_filter()
+                except Exception:
+                    pass
             if "--tier" in sys.argv:
                 # 放在 --tab 后面：点分类卡会自己切回「成就」页
                 try:
@@ -51312,6 +55755,8 @@ def _shot(path):
     if "--page" in sys.argv and sys.argv.index("--page") + 1 < len(sys.argv) \
             and sys.argv[sys.argv.index("--page") + 1] == "pz":
         delay = 3600           # 配装页首次要读本地 SQLite + 起 JCL 引擎
+    if "--snap-tab" in sys.argv:
+        delay = 6500          # 背包统计页：等魔盒物品图标首批下载完再截
     if "--real" in sys.argv:
         delay = 90000          # 等真实数据就绪，下面的轮询会提前收尾
     if "--pz-role" in sys.argv:
@@ -51586,6 +56031,11 @@ def _wait_live_threads(budget=5.0):
                 _JJC_AVATAR_LOADER.stop_async()
             except Exception:       # noqa: BLE001
                 pass
+        try:
+            if bag_stat is not None:
+                bag_stat.stop_loader_async()
+        except Exception:           # noqa: BLE001
+            pass
         deadline = time.time() + max(0.1, float(budget))
         for th in list(_LIVE_QTHREADS.values()):
             try:
@@ -52731,26 +57181,42 @@ def main():
             _selftest()
         # 自检会创建好几个 MainWindow，里面可能留下还在跑的线程（见 _settle_threads）
         _settle_threads()
-        return
+        try:
+            for _s in (sys.stdout, sys.stderr):
+                if _s is not None:
+                    _s.flush()
+        except Exception:       # noqa: BLE001
+            pass
+        os._exit(0)
+    def _cli_flush_exit(rc=0):
+        # 2026-12-22：CLI 截图模式（--shot*）与正常 GUI 退出一致，不走 Py_Finalize。
+        # 否则解释器收尾强制 GC + 析构 shiboken/Qt 包装会触发 0xC0000005 / 0xC0000374。
+        try:
+            for _s in (sys.stdout, sys.stderr):
+                if _s is not None:
+                    _s.flush()
+        except Exception:       # noqa: BLE001
+            pass
+        os._exit(int(rc or 0))
     if "--shot-detail" in sys.argv:
         _shot_detail(sys.argv[sys.argv.index("--shot-detail") + 1])
-        return
+        _cli_flush_exit(0)
     if "--shot-addrole" in sys.argv:
         _shot_addrole(sys.argv[sys.argv.index("--shot-addrole") + 1])
-        return
+        _cli_flush_exit(0)
     if "--shot-item" in sys.argv:
         _i = sys.argv.index("--shot-item")
         _shot_item(sys.argv[_i + 1], sys.argv[_i + 2])
-        return
+        _cli_flush_exit(0)
     if "--shot-dlg" in sys.argv:
         _shot_dlg(sys.argv[sys.argv.index("--shot-dlg") + 1])
-        return
+        _cli_flush_exit(0)
     if "--shot-pzcode" in sys.argv:
         _shot_pzcode(sys.argv[sys.argv.index("--shot-pzcode") + 1])
-        return
+        _cli_flush_exit(0)
     if "--shot" in sys.argv:
         _shot(sys.argv[sys.argv.index("--shot") + 1])
-        return
+        _cli_flush_exit(0)
 
     # 必须在 QApplication 之前：QT_SCALE_FACTOR 只在平台插件初始化时读一次
     _apply_ui_fit()

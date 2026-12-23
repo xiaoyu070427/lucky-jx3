@@ -22,6 +22,7 @@
 """
 import json
 import os
+from contextlib import closing
 import re
 import shutil
 import sqlite3
@@ -566,12 +567,11 @@ def detect_mount(ownerkey, suit, force, db_path=""):
         return 0
     tmp = _copy_db(db_path, "mount")
     try:
-        con = sqlite3.connect(tmp)
-        rows = con.execute(
-            "SELECT desc FROM EquipItems WHERE ownerkey=? AND suitindex=? "
-            "AND tabtype=6 AND tabindex>1000 ORDER BY tabindex DESC",
-            (ownerkey, int(suit or 1))).fetchall()
-        con.close()
+        with closing(sqlite3.connect(tmp)) as con:
+            rows = con.execute(
+                "SELECT desc FROM EquipItems WHERE ownerkey=? AND suitindex=? "
+                "AND tabtype=6 AND tabindex>1000 ORDER BY tabindex DESC",
+                (ownerkey, int(suit or 1))).fetchall()
     except sqlite3.Error:
         return 0
     finally:
@@ -1420,49 +1420,48 @@ def list_roles(db_path=""):
         return []
     tmp = _copy_db(db_path, "roles")
     try:
-        con = sqlite3.connect(tmp)
-        con.row_factory = sqlite3.Row
-        # 2026-12-10：一次性取每个角色的主武器 desc，反推真实心法。
-        # 库不存「当前心法」字段，靠武器 desc 的「推荐心法」反推（单门派唯一心法才认）。
-        # 心法是角色属性、不随套装变：优先当前套装，反推不出再用全部套装兜底。
-        weapon_desc = {}          # (ownerkey, suit) -> [desc,...]  当前套装优先
-        weapon_desc_all = {}      # ownerkey -> [desc,...]          全部套装兜底
-        try:
-            for wk, ws, wd in con.execute(
-                    "SELECT ownerkey,suitindex,desc FROM EquipItems "
-                    "WHERE tabtype=6 AND tabindex>1000 ORDER BY tabindex DESC"):
-                weapon_desc.setdefault((wk, int(ws or 1)), []).append(wd)
-                weapon_desc_all.setdefault(wk, []).append(wd)
-        except sqlite3.Error:
-            pass
-        out = []
-        for r in con.execute(
-                "SELECT ownerkey,ownername,servername,ownerforce,ownerrole,"
-                "ownerlevel,ownerscore,ownersuitindex,time FROM OwnerInfo"):
-            force_raw = int(r["ownerforce"] or 0)
-            force = force_norm(force_raw)
-            role = int(r["ownerrole"] or 0)
-            suit = int(r["ownersuitindex"] or 1)
-            mount = mount_from_descs(weapon_desc.get((r["ownerkey"], suit), []), force)
-            if not mount:
-                mount = mount_from_descs(weapon_desc_all.get(r["ownerkey"], []), force)
-            out.append({
-                "ownerkey": r["ownerkey"],
-                "name": r["ownername"] or "",
-                "server": r["servername"] or "",
-                "force_raw": force_raw,
-                "force": force,
-                "force_cn": FORCE_CN.get(force, ""),
-                "role": role,
-                "role_cn": ROLE_CN.get(role, ""),
-                "level": int(r["ownerlevel"] or 0),
-                "score": _parse_score(r["ownerscore"]),
-                "suit": suit,
-                "time": int(r["time"] or 0),
-                "mount": mount,             # 0 = 反推不出，UI 回退门派默认心法
-            })
-        con.close()
-        return out
+        with closing(sqlite3.connect(tmp)) as con:
+            con.row_factory = sqlite3.Row
+            # 2026-12-10：一次性取每个角色的主武器 desc，反推真实心法。
+            # 库不存「当前心法」字段，靠武器 desc 的「推荐心法」反推（单门派唯一心法才认）。
+            # 心法是角色属性、不随套装变：优先当前套装，反推不出再用全部套装兜底。
+            weapon_desc = {}          # (ownerkey, suit) -> [desc,...]  当前套装优先
+            weapon_desc_all = {}      # ownerkey -> [desc,...]          全部套装兜底
+            try:
+                for wk, ws, wd in con.execute(
+                        "SELECT ownerkey,suitindex,desc FROM EquipItems "
+                        "WHERE tabtype=6 AND tabindex>1000 ORDER BY tabindex DESC"):
+                    weapon_desc.setdefault((wk, int(ws or 1)), []).append(wd)
+                    weapon_desc_all.setdefault(wk, []).append(wd)
+            except sqlite3.Error:
+                pass
+            out = []
+            for r in con.execute(
+                    "SELECT ownerkey,ownername,servername,ownerforce,ownerrole,"
+                    "ownerlevel,ownerscore,ownersuitindex,time FROM OwnerInfo"):
+                force_raw = int(r["ownerforce"] or 0)
+                force = force_norm(force_raw)
+                role = int(r["ownerrole"] or 0)
+                suit = int(r["ownersuitindex"] or 1)
+                mount = mount_from_descs(weapon_desc.get((r["ownerkey"], suit), []), force)
+                if not mount:
+                    mount = mount_from_descs(weapon_desc_all.get(r["ownerkey"], []), force)
+                out.append({
+                    "ownerkey": r["ownerkey"],
+                    "name": r["ownername"] or "",
+                    "server": r["servername"] or "",
+                    "force_raw": force_raw,
+                    "force": force,
+                    "force_cn": FORCE_CN.get(force, ""),
+                    "role": role,
+                    "role_cn": ROLE_CN.get(role, ""),
+                    "level": int(r["ownerlevel"] or 0),
+                    "score": _parse_score(r["ownerscore"]),
+                    "suit": suit,
+                    "time": int(r["time"] or 0),
+                    "mount": mount,             # 0 = 反推不出，UI 回退门派默认心法
+                })
+            return out
     finally:
         try:
             os.remove(tmp)
@@ -1477,14 +1476,13 @@ def equip_counts(db_path=""):
         return {}
     tmp = _copy_db(db_path, "counts")
     try:
-        con = sqlite3.connect(tmp)
-        out = {}
-        for key, suit, n in con.execute(
-                "SELECT ownerkey,suitindex,count(*) FROM EquipItems "
-                "WHERE tabindex>0 AND boxindex BETWEEN 0 AND 12 GROUP BY ownerkey,suitindex"):
-            out[(key, int(suit))] = int(n)
-        con.close()
-        return out
+        with closing(sqlite3.connect(tmp)) as con:
+            out = {}
+            for key, suit, n in con.execute(
+                    "SELECT ownerkey,suitindex,count(*) FROM EquipItems "
+                    "WHERE tabindex>0 AND boxindex BETWEEN 0 AND 12 GROUP BY ownerkey,suitindex"):
+                out[(key, int(suit))] = int(n)
+            return out
     finally:
         try:
             os.remove(tmp)
@@ -1503,13 +1501,12 @@ def suit_detail_count(ownerkey, suit, db_path="", res=None):
         return 0
     tmp = _copy_db(db_path, "dcount")
     try:
-        con = sqlite3.connect(tmp)
-        n = con.execute(
-            "SELECT count(*) FROM EquipItems WHERE ownerkey=? AND suitindex=? "
-            "AND boxindex BETWEEN 0 AND 12 AND tabindex>0",
-            (ownerkey, suit)).fetchone()[0]
-        con.close()
-        return int(n or 0)
+        with closing(sqlite3.connect(tmp)) as con:
+            n = con.execute(
+                "SELECT count(*) FROM EquipItems WHERE ownerkey=? AND suitindex=? "
+                "AND boxindex BETWEEN 0 AND 12 AND tabindex>0",
+                (ownerkey, suit)).fetchone()[0]
+            return int(n or 0)
     finally:
         try:
             os.remove(tmp)
@@ -1524,12 +1521,11 @@ def list_suits(ownerkey, db_path=""):
         return []
     tmp = _copy_db(db_path, "suits")
     try:
-        con = sqlite3.connect(tmp)
-        rows = [r[0] for r in con.execute(
-            "SELECT DISTINCT suitindex FROM EquipItems WHERE ownerkey=? ORDER BY suitindex",
-            (ownerkey,))]
-        con.close()
-        return rows
+        with closing(sqlite3.connect(tmp)) as con:
+            rows = [r[0] for r in con.execute(
+                "SELECT DISTINCT suitindex FROM EquipItems WHERE ownerkey=? ORDER BY suitindex",
+                (ownerkey,))]
+            return rows
     finally:
         try:
             os.remove(tmp)
@@ -1669,14 +1665,13 @@ def read_suit(ownerkey, suit, db_path="", res=None, verbose=False):
         return {}, []
     tmp = _copy_db(db_path, "equip")
     try:
-        con = sqlite3.connect(tmp)
-        con.row_factory = sqlite3.Row
-        rows = con.execute(
-            "SELECT boxindex,tabindex,tabtype,itemid,strength,diamond_enchant,"
-            "fea_enchant,permanent_enchant,temporary_enchant,desc "
-            "FROM EquipItems WHERE ownerkey=? AND suitindex=? ORDER BY boxindex",
-            (ownerkey, suit)).fetchall()
-        con.close()
+        with closing(sqlite3.connect(tmp)) as con:
+            con.row_factory = sqlite3.Row
+            rows = con.execute(
+                "SELECT boxindex,tabindex,tabtype,itemid,strength,diamond_enchant,"
+                "fea_enchant,permanent_enchant,temporary_enchant,desc "
+                "FROM EquipItems WHERE ownerkey=? AND suitindex=? ORDER BY boxindex",
+                (ownerkey, suit)).fetchall()
     finally:
         try:
             os.remove(tmp)
@@ -2165,14 +2160,13 @@ def export_box_code(ownerkey, suit, mount=0, db_path="", title="", res=None):
         return "", {"err": "本地没有该角色"}
     tmp = _copy_db(db_path, "pzexp")
     try:
-        con = sqlite3.connect(tmp)
-        con.row_factory = sqlite3.Row
-        rows = con.execute(
-            "SELECT boxindex,tabtype,tabindex,strength,diamond_enchant,"
-            "fea_enchant,permanent_enchant,temporary_enchant,desc "
-            "FROM EquipItems WHERE ownerkey=? AND suitindex=? ORDER BY boxindex",
-            (ownerkey, suit)).fetchall()
-        con.close()
+        with closing(sqlite3.connect(tmp)) as con:
+            con.row_factory = sqlite3.Row
+            rows = con.execute(
+                "SELECT boxindex,tabtype,tabindex,strength,diamond_enchant,"
+                "fea_enchant,permanent_enchant,temporary_enchant,desc "
+                "FROM EquipItems WHERE ownerkey=? AND suitindex=? ORDER BY boxindex",
+                (ownerkey, suit)).fetchall()
     finally:
         try:
             os.remove(tmp)

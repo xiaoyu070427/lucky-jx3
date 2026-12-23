@@ -45,10 +45,15 @@ import pet_tool
 # ---------------------------------------------------------------------------
 # 常量 / 资源定位
 # ---------------------------------------------------------------------------
-OWNED_RATIO = 0.76       # 亮度比 ≥ 判已拥有
-UNOWNED_RATIO = 0.70     # 亮度比 ≤ 判未拥有，中间为灰区
+OWNED_RATIO = 0.64       # 亮度比 ≥ 判已拥有（配合饱和度防误杀深色已拥有宠）
+UNOWNED_RATIO = 0.60     # 亮度比 ≤ 直接判未拥有
+UNOWNED_CF_RATIO = 0.55  # 亮度偏低且色彩度比 ≤ 判未拥有（灰化图标）
 NAME_MATCH_MIN = 0.45    # OCR 名字与宠物库名字的最低相似度
 MIN_OCR_CONF = 0.55      # OCR 文本行最低置信度
+SCROLL_DIFF_MAX = 18.0   # 帧差超过此值视为快速滚动模糊帧，跳过
+ICON_CORR_FUZZY_MIN = 0.22  # 模糊匹配时图标彩色相关性最低门槛
+ICON_CORR_SHORT_MIN = 0.35  # 2 字短名模糊匹配时图标相关性门槛
+ICON_CORR_STRONG = 0.42     # 图标强确认门槛（可单帧直接入库）
 
 MODEL_REL = ("pet_ocr_model", "PP-OCRv6_rec_small.onnx")
 
@@ -305,6 +310,15 @@ def detect_cards(img):
                 break
         if not dup:
             kept.append(b)
+    # 网格尺寸中位数过滤：去掉亮色碎框与上下边缘被裁切的半行卡片
+    if len(kept) >= 3:
+        med_w = float(np.median([b[2] for b in kept]))
+        med_h = float(np.median([b[3] for b in kept]))
+        kept = [b for b in kept
+                if 0.72 * med_w <= b[2] <= 1.35 * med_w
+                and 0.72 * med_h <= b[3] <= 1.35 * med_h]
+    kept = [b for b in kept
+            if b[1] > 1 and (b[1] + b[3] + int(b[3] * 0.32)) <= H]
     # 行聚类（中心 y 接近算同一行），行内按 x 排序
     kept.sort(key=lambda b: b[1] + b[3] / 2.0)
     rows = []
@@ -374,13 +388,12 @@ def _icon_stats(bgr):
     return v, cf
 
 
-def _norm_vec(bgr48):
-    f = bgr48.astype(np.float32)
-    gray = 0.114 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.299 * f[:, :, 2]
-    g = gray.ravel()
-    g = g - g.mean()
-    s = float(g.std())
-    return g / s if s > 1e-6 else g
+def _norm_vec(bgr32):
+    """32×32 彩色 RGB 归一化特征向量（保留已拥有图标的色彩信息，区分同模换色宠）。"""
+    f = bgr32.astype(np.float32).ravel()
+    f = f - f.mean()
+    s = float(f.std())
+    return f / s if s > 1e-6 else f
 
 
 def _vec_corr(a, b):
@@ -395,7 +408,7 @@ def icon_vec(img, box):
     crop = img[y + inset:y + h - inset, x + inset:x + w - inset]
     if crop.size == 0:
         return None
-    small = resize_bgr(crop, 48, 48, smooth=True)
+    small = resize_bgr(crop, 32, 32, smooth=True)
     return _norm_vec(small) if small is not None else None
 
 
@@ -417,7 +430,7 @@ def _ref_vec(icon_path):
     ref = _ref_bgr(icon_path)
     if ref is None:
         return None
-    small = resize_bgr(ref, 48, 48, smooth=True)
+    small = resize_bgr(ref, 32, 32, smooth=True)
     vec = _norm_vec(small) if small is not None else None
     if len(_REF_VEC_CACHE) > 300:
         _REF_VEC_CACHE.clear()
@@ -442,12 +455,18 @@ def _ref48(ref_bgr):
 
 
 def judge_owned(img, box, ref_bgr):
-    """对比截图图标与内置原图亮度，返回 (状态, v_ratio, cf_ratio)。"""
+    """对比截图图标与内置原图亮度+饱和度，返回 (状态, v_ratio, cf_ratio)。
+
+    用户已在游戏内筛选「已获得」，此处作为防呆过滤：只挡掉明显灰化/极暗的未拥有图标，
+    避免深色系已拥有宠物因亮度略低被误丢。
+    """
     x, y, w, h = box
     inset = max(2, int(round(w * 0.135)))
     crop = img[y + inset:y + h - inset, x + inset:x + w - inset]
-    if crop.size == 0 or ref_bgr is None:
+    if crop.size == 0:
         return "unknown", 0.0, 0.0
+    if ref_bgr is None:
+        return "owned", 1.0, 1.0
     shot = resize_bgr(crop, 48, 48, smooth=True)
     ref = _ref48(ref_bgr)
     if shot is None or ref is None:
@@ -455,11 +474,11 @@ def judge_owned(img, box, ref_bgr):
     sv, sc = _icon_stats(shot)
     rv, rc = _icon_stats(ref)
     v_ratio = sv / rv if rv > 1 else 0.0
-    cf_ratio = sc / rc if rc > 1 else 0.0
-    if v_ratio >= OWNED_RATIO:
-        return "owned", v_ratio, cf_ratio
-    if v_ratio <= UNOWNED_RATIO:
+    cf_ratio = sc / rc if rc > 1 else 1.0
+    if v_ratio <= UNOWNED_RATIO or (v_ratio <= 0.68 and cf_ratio <= UNOWNED_CF_RATIO):
         return "unowned", v_ratio, cf_ratio
+    if v_ratio >= OWNED_RATIO or cf_ratio >= 0.60:
+        return "owned", v_ratio, cf_ratio
     return "unknown", v_ratio, cf_ratio
 
 
@@ -483,10 +502,68 @@ class OcrRec:
         self.chars = self.sess.get_modelmeta().custom_metadata_map["character"].splitlines()
         self.input_name = self.sess.get_inputs()[0].name
 
-    def recognize(self, bgr):
-        """识别单行文字，返回 (文本, 平均置信度)。"""
-        if bgr is None or bgr.size == 0:
-            return "", 0.0
+    @staticmethod
+    def _prep_text_lines(bgr):
+        """对名字标签做暗字紧裁切、轻量对比度增强，并在两行折行时切分为两行。"""
+        h, w = bgr.shape[:2]
+        if h < 4 or w < 4:
+            return [bgr]
+        f = bgr.astype(np.float32)
+        gray = 0.114 * f[:, :, 0] + 0.587 * f[:, :, 1] + 0.299 * f[:, :, 2]
+        bg = float(np.percentile(gray, 85))
+        ink = gray < (bg - 28.0)
+        if int(ink.sum()) < 6:
+            return [bgr]
+        ys = np.flatnonzero(ink.any(axis=1))
+        xs = np.flatnonzero(ink.any(axis=0))
+        if ys.size == 0 or xs.size == 0:
+            return [bgr]
+        y0, y1 = int(ys[0]), int(ys[-1]) + 1
+        x0, x1 = int(xs[0]), int(xs[-1]) + 1
+        pad_y, pad_x = 3, 4
+
+        def _enhance(sub):
+            lo = float(np.percentile(sub, 5))
+            hi = float(np.percentile(sub, 95))
+            if hi - lo >= 30.0:
+                out = np.clip((sub.astype(np.float32) - lo) * (255.0 / (hi - lo)), 0, 255)
+                return out.astype(np.uint8)
+            return sub
+
+        # 检测是否为两行折行长宠物名（紧裁切高度 ≥ 24 且中部存在明显空白行）
+        tight_h = y1 - y0
+        if tight_h >= 24:
+            row_cnt = ink[y0:y1, x0:x1].sum(axis=1)
+            mid_a = int(tight_h * 0.30)
+            mid_b = int(tight_h * 0.70)
+            gaps = np.flatnonzero(row_cnt[mid_a:mid_b] <= 1)
+            if gaps.size >= 1:
+                split_y = y0 + mid_a + int(gaps[len(gaps) // 2])
+                top_ink = ink[y0:split_y, x0:x1]
+                bot_ink = ink[split_y:y1, x0:x1]
+                if int(top_ink.sum()) >= 6 and int(bot_ink.sum()) >= 6:
+                    lines = []
+                    for ya, yb in ((y0, split_y), (split_y, y1)):
+                        sub_ink = ink[ya:yb, :]
+                        sy = np.flatnonzero(sub_ink.any(axis=1))
+                        sx = np.flatnonzero(sub_ink.any(axis=0))
+                        if sy.size == 0 or sx.size == 0:
+                            continue
+                        ly0 = max(0, ya + int(sy[0]) - pad_y)
+                        ly1 = min(h, ya + int(sy[-1]) + 1 + pad_y)
+                        lx0 = max(0, int(sx[0]) - pad_x)
+                        lx1 = min(w, int(sx[-1]) + 1 + pad_x)
+                        lines.append(_enhance(bgr[ly0:ly1, lx0:lx1]))
+                    if lines:
+                        return lines
+
+        cy0 = max(0, y0 - pad_y)
+        cy1 = min(h, y1 + pad_y)
+        cx0 = max(0, x0 - pad_x)
+        cx1 = min(w, x1 + pad_x)
+        return [_enhance(bgr[cy0:cy1, cx0:cx1])]
+
+    def _rec_one(self, bgr):
         h, w = bgr.shape[:2]
         if h < 2 or w < 2:
             return "", 0.0
@@ -508,6 +585,23 @@ class OcrRec:
                 probs.append(float(p))
             prev = ci
         return "".join(chars), (float(np.mean(probs)) if probs else 0.0)
+
+    def recognize(self, bgr):
+        """识别名字标签（自动紧裁切、对比度增强、兼容两行折行），返回 (文本, 平均置信度)。"""
+        if bgr is None or bgr.size == 0:
+            return "", 0.0
+        lines = self._prep_text_lines(bgr)
+        if len(lines) == 1:
+            return self._rec_one(lines[0])
+        texts, confs = [], []
+        for ln in lines:
+            t, c = self._rec_one(ln)
+            if t:
+                texts.append(t)
+                confs.append(c)
+        if not texts:
+            return "", 0.0
+        return "".join(texts), float(np.mean(confs))
 
 
 class PetDB:
@@ -540,38 +634,63 @@ class PetDB:
         self._icon_paths[name] = path or None
         return self._icon_paths[name]
 
-    def match(self, text, shot_vec=None):
-        """把 OCR 文本对齐到宠物库名字，返回 (库中名字, 相似度)。"""
+    def match_with_corr(self, text, shot_vec=None, ocr_conf=1.0):
+        """把 OCR 文本对齐到宠物库名字并做彩色图标强校验，返回 (库中名字, 相似度, 图标相关性)。"""
         t = re.sub(r"[\s·.,，。:：;；!！?？'\"“”‘’\[\]【】()（）]", "", text or "")
         if not t:
-            return "", 0.0
+            return "", 0.0, 0.0
         if t in self.by_name:
-            return t, 1.0
+            ip = self.icon_path(t)
+            rv = _ref_vec(ip) if (shot_vec is not None and ip) else None
+            corr = _vec_corr(shot_vec, rv) if rv is not None else 1.0
+            # 精确命中但 OCR 置信度不高且图标完全不相关时，降级走候选消歧防误配
+            if rv is None or corr >= 0.10 or ocr_conf >= 0.85:
+                return t, 1.0, corr
         if len(t) == 1:
             # 单字不做模糊匹配（否则「一」会误配「一甲」）；库里单字宠只有 鸷/猹
-            return "", 0.0
+            return "", 0.0, 0.0
         scored = []
         for n in self.names:
             if abs(len(n) - len(t)) > max(3, len(t)):
                 continue
             r = difflib.SequenceMatcher(None, t, n).ratio()
-            if r > 0:
+            if r >= NAME_MATCH_MIN:
                 scored.append((r, n))
         if not scored:
-            return "", 0.0
+            return "", 0.0, 0.0
         scored.sort(reverse=True)
         best_r = scored[0][0]
-        short = [(r, n) for r, n in scored[:8] if r >= max(NAME_MATCH_MIN, best_r - 0.2)]
-        if shot_vec is not None and len(short) > 1:
+        short = [(r, n) for r, n in scored[:10] if r >= max(NAME_MATCH_MIN, best_r - 0.25)]
+        if shot_vec is not None:
             best = None
             for r, n in short:
                 ip = self.icon_path(n)
-                corr = _vec_corr(shot_vec, _ref_vec(ip)) if ip else 0.0
-                total = r + 0.35 * max(0.0, corr)
+                rv = _ref_vec(ip) if ip else None
+                corr = _vec_corr(shot_vec, rv) if rv is not None else None
+                is_short = (len(t) <= 2 or len(n) <= 2)
+                if corr is not None:
+                    # 模糊匹配必须过图标相关性底线，2 字短名更严
+                    min_c = ICON_CORR_SHORT_MIN if (is_short and r < 0.80) else ICON_CORR_FUZZY_MIN
+                    if corr < min_c:
+                        continue
+                    total = r + 0.50 * max(0.0, corr)
+                else:
+                    if is_short and r < 0.75:
+                        continue
+                    total = r
                 if best is None or total > best[0]:
-                    best = (total, r, n)
-            return best[2], best[1]
-        return scored[0][1], best_r
+                    best = (total, r, n, (corr if corr is not None else 0.0))
+            if best is None:
+                return "", 0.0, 0.0
+            return best[2], best[1], best[3]
+        if (len(t) <= 2 or len(scored[0][1]) <= 2) and best_r < 0.75:
+            return "", 0.0, 0.0
+        return scored[0][1], best_r, 0.0
+
+    def match(self, text, shot_vec=None, ocr_conf=1.0):
+        """把 OCR 文本对齐到宠物库名字，返回 (库中名字, 相似度)。"""
+        name, score, _corr = self.match_with_corr(text, shot_vec=shot_vec, ocr_conf=ocr_conf)
+        return name, score
 
     def canonical_pet(self, name):
         """同名多条（宠物库历史重复条目）时选一条代表条目。
@@ -809,14 +928,18 @@ class RealtimeScanner:
         with self.lock:
             self.stats["frames"] += 1
 
-        # 帧差跳过：画面几乎没变化（没滚动）就不重复处理
+        # 帧差过滤：静止帧不重复算；快速滚动模糊帧（帧差过大）直接跳过等滚稳
         small = _frame_small(img)
         with self.lock:
-            if (self.diff_thresh > 0 and self.last_small is not None
-                    and small.shape == self.last_small.shape
-                    and float(np.abs(small - self.last_small).mean()) < self.diff_thresh):
-                self.stats["skipped"] += 1
-                return []
+            if self.last_small is not None and small.shape == self.last_small.shape:
+                diff = float(np.abs(small - self.last_small).mean())
+                if self.diff_thresh > 0 and diff < self.diff_thresh:
+                    self.stats["skipped"] += 1
+                    return []
+                if diff > SCROLL_DIFF_MAX:
+                    self.last_small = small
+                    self.stats["skipped"] += 1
+                    return []
             self.last_small = small
             self.stats["processed"] += 1
 
@@ -871,11 +994,11 @@ class RealtimeScanner:
 
         for idx, (box, lab, sig, cached) in enumerate(items):
             if cached is not None:
-                raw, name, score, conf = cached
+                raw, name, score, conf, corr = cached
             else:
                 raw, conf = ocr_res.get(idx, ("", 0.0))
                 raw = raw.strip()
-                name, score = "", 0.0
+                name, score, corr = "", 0.0, 0.0
                 with self.lock:
                     self.stats["ocr_calls"] += 1
                 if not raw:
@@ -885,14 +1008,15 @@ class RealtimeScanner:
                     with self.lock:
                         self.stats["ocr_lowconf"] += 1
                 else:
-                    name, score = self.db.match(raw, shot_vec=icon_vec(img, box))
+                    name, score, corr = self.db.match_with_corr(
+                        raw, shot_vec=icon_vec(img, box), ocr_conf=conf)
                     if not name or score < self.match_min:
                         with self.lock:
                             self.stats["ocr_unmatched"] += 1
                         name = ""
                 # 像素签名相同 → 结果必然相同：命中与未命中都缓存
                 with self.lock:
-                    self.name_cache[sig] = (raw, name, score, conf)
+                    self.name_cache[sig] = (raw, name, score, conf, corr)
 
             if not name:
                 continue
@@ -906,7 +1030,7 @@ class RealtimeScanner:
                 continue
             with self.lock:
                 self.stats["cards"] += 1
-                ev = self._record(name, raw, state, v_ratio, score, t)
+                ev = self._record(name, raw, state, v_ratio, score, t, conf=conf, corr=corr)
             if ev:
                 events.append(ev)
 
@@ -929,7 +1053,7 @@ class RealtimeScanner:
         hsh = hashlib.blake2b(lab.tobytes(), digest_size=12).digest()
         return (w, h, hsh)
 
-    def _record(self, name, raw, state, v_ratio, score, t):
+    def _record(self, name, raw, state, v_ratio, score, t, *, conf=1.0, corr=0.0):
         ent = self.results.get(name)
         if ent is None:
             ent = self.results[name] = {
@@ -940,25 +1064,34 @@ class RealtimeScanner:
                 "v_sum": 0.0,
                 "v_n": 0,
                 "best_score": 0.0,
+                "best_corr": 0.0,
+                "confirmed": False,
                 "raws": set(),
                 "first_seen": t,
                 "last_seen": t,
             }
-            kind = "new"
-        else:
-            kind = None
+        was_confirmed = bool(ent["confirmed"])
 
         ent["occurrences"] += 1
         ent["last_seen"] = t
         ent["raws"].add(raw)
         if score > ent["best_score"]:
             ent["best_score"] = float(score)
+        if corr > ent["best_corr"]:
+            ent["best_corr"] = float(corr)
         if state in ("owned", "unowned"):
             ent["votes"][state] += 1
             ent["v_sum"] += float(v_ratio)
             ent["v_n"] += 1
         else:
             ent["votes"]["unknown"] += 1
+
+        # 高置信精确命中或彩色图标强确认可单帧入库；弱模糊命中需至少 2 帧一致才确认
+        if not ent["confirmed"]:
+            if ((score >= 0.99 and conf >= 0.75)
+                    or corr >= ICON_CORR_STRONG
+                    or ent["occurrences"] >= 2):
+                ent["confirmed"] = True
 
         old = ent["state"]
         o, u = ent["votes"]["owned"], ent["votes"]["unowned"]
@@ -970,9 +1103,13 @@ class RealtimeScanner:
             new_state = old if old in ("owned", "unowned") else "unknown"
         ent["state"] = new_state
 
-        if kind is None and new_state != old and new_state in ("owned", "unowned"):
+        if not ent["confirmed"]:
+            return None
+        if not was_confirmed:
+            kind = "new"
+        elif new_state != old and new_state in ("owned", "unowned"):
             kind = "flip"
-        if kind is None:
+        else:
             return None
         ev = {
             "t": t,
@@ -992,6 +1129,8 @@ class RealtimeScanner:
         with self.lock:
             pets = []
             for e in self.results.values():
+                if not e.get("confirmed", True):
+                    continue
                 pets.append({
                     "name": e["name"],
                     "owned": e["state"] if e["state"] in ("owned", "unowned") else "unknown",

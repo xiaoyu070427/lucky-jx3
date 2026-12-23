@@ -46,11 +46,19 @@ def _uri(path):
 
 def _open_ro(path):
     tmp = None
+    con = None
     try:
         con = sqlite3.connect(_uri(path), uri=True, timeout=2)
         con.execute("SELECT 1 FROM sqlite_master LIMIT 1")
         return con, None
     except Exception:
+        # 2026-12-22：SELECT 1 失败时连接已打开，先关掉再回退拷临时库，
+        # 避免 Windows 下残留未释放的句柄。
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
         try:
             tmp = os.path.join(tempfile.gettempdir(),
                                "jxm_%s_%d.db" % (os.path.basename(path), os.getpid()))

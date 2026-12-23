@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <defs>
+    <linearGradient id="metalOuter" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#c9c6bc"/>
+      <stop offset="50%" stop-color="#9b988e"/>
+      <stop offset="100%" stop-color="#76736a"/>
+    </linearGradient>
+    <linearGradient id="metalHighlight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#dfdcd3"/>
+      <stop offset="100%" stop-color="#a8a59b"/>
+    </linearGradient>
+    <!-- One diamond/lotus edge finial (top side) -->
+    <g id="edgeFinial">
+      <path d="M 33,17 L 48,4.2 L 63,17 Z" fill="#f3f1e7" fill-opacity="0.1" stroke="#b3afa4" stroke-width="1.4" stroke-linejoin="round"/>
+      <path d="M 38.5,17 L 48,9.0 L 57.5,17 Z" fill="none" stroke="#cdc9be" stroke-width="1.05" stroke-linejoin="round"/>
+      <!-- Diamond tip accent -->
+      <polygon points="48,1.8 50.8,5.6 48,8.4 45.2,5.6" fill="#d8d5cb" stroke="#9f9c92" stroke-width="0.8"/>
+    </g>
+  </defs>
+
+  <!-- Four symmetrical edge finials around the square -->
+  <use href="#edgeFinial"/>
+  <use href="#edgeFinial" transform="rotate(90 48 48)"/>
+  <use href="#edgeFinial" transform="rotate(180 48 48)"/>
+  <use href="#edgeFinial" transform="rotate(270 48 48)"/>
+
+  <!-- Hollow outer bevel frame (transparent center using evenodd fill rule!) -->
+  <path fill-rule="evenodd"
+        d="M 16,16 L 80,16 L 80,80 L 16,80 Z
+           M 19.5,19.5 L 76.5,19.5 L 76.5,76.5 L 19.5,76.5 Z"
+        fill="url(#metalOuter)" stroke="#626058" stroke-width="1.1"/>
+
+  <!-- Subtle beveled inner lip highlight -->
+  <rect x="19.5" y="19.5" width="57" height="57" fill="none" stroke="url(#metalHighlight)" stroke-width="1.05" stroke-opacity="0.85"/>
+  <!-- Outer crisp dark hairline -->
+  <rect x="16" y="16" width="64" height="64" fill="none" stroke="#5b5952" stroke-width="0.9"/>
+</svg>

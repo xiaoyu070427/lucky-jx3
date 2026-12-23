@@ -12,6 +12,7 @@ build/
 dist/
 dist_pyi_*/
 build_pyi_*/
+!build_pyi_v13_slim_20261130/
 *.spec.bak
 
 # 用户隐私 / 运行时生成的凭据与抓包数据（切勿提交）
@@ -43,3 +44,9 @@ _bak_*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 脱敏与本地运行产物
+pet_ocr_model/
+_iso_appdata_*/
+_shots_*/
+*.bak_v*

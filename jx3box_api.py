@@ -66,6 +66,9 @@ API_HELPER = "https://cms.jx3box.com/api/cms/helper/achievements/{sub}/{detail}"
 # 按成就 ID 直接取攻略。分组接口只覆盖有 Detail 的成就，剩下约 1000 条
 # （Detail 为空，客户端归类到「其它」）只能走这个，网页 /cj/view/{id} 用的就是它
 API_WIKI_POST = "https://cms.jx3box.com/api/cms/wiki/post/type/achievement/source/{aid}"
+# 资历宝典（/pvx/achievements）的成就难度评分：独立的 CMS 库，免登录、不花 JX3API 额度
+API_DIFF_DIMS = "https://cms.jx3box.com/api/cms/pvx/wiki_achievement_difficulty/dimensions"
+API_DIFF_LIST = "https://cms.jx3box.com/api/cms/pvx/wiki_achievement_difficulty/achievements"
 
 # 魔盒桌面端固定的授权后缀，与网页端 JWT 直接当 Bearer 不同
 AUTH_SUFFIX = ":next common request"
@@ -907,6 +910,111 @@ def achievement_detail(aid, token: str = "", timeout: float = 15.0) -> dict:
                   timeout=timeout, retries=1)
     data = obj.get("data") or {}
     return (data.get("achievement") or {}) if isinstance(data, dict) else {}
+
+
+def _cms_json(url: str, body=None, params=None, timeout=20.0, retries=2):
+    """魔盒资历宝典 CMS 接口：GET/POST JSON，无需登录，不带 Authorization"""
+    if params:
+        url = url + "?" + urllib.parse.urlencode(params)
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "application/json",
+        "Origin": BOX_HOME.rstrip("/"),
+        "Referer": BOX_HOME + "pvx/achievements",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    last = None
+    for i in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, data=data, headers=headers,
+                                         method="POST" if data is not None else "GET")
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                obj = json.loads(r.read().decode("utf-8", "replace"))
+            if isinstance(obj, dict) and obj.get("code") not in (None, 0, 200, "0"):
+                raise BoxError(f"CMS 接口返回异常：{obj.get('msg') or obj.get('code')}")
+            return obj
+        except BoxError:
+            raise
+        except Exception as e:
+            last = e
+            if i >= retries:
+                break
+            time.sleep(0.5 * (i + 1))
+    raise BoxError(f"CMS 请求失败：{last}")
+
+
+def achievement_difficulty_dimensions() -> list:
+    """资历宝典的难度维度定义（5 个维度 + 每个分档的中文标签）"""
+    obj = _cms_json(API_DIFF_DIMS)
+    return (obj.get("data") or []) if isinstance(obj, dict) else []
+
+
+def achievement_difficulty_page(page=1, per=100) -> dict:
+    """一页成就难度评分：返回 {total, per, pages, list}"""
+    obj = _cms_json(API_DIFF_LIST, {},
+                    {"page": page, "per": per, "client": "std"})
+    return (obj.get("data") or {}) if isinstance(obj, dict) else {}
+
+
+def achievement_difficulty_all(on_progress=None, stop=None, workers=8) -> dict:
+    """全量成就难度评分 → {成就ID: {money, time, luck, cost_effectiveness, overall}}
+
+    分页接口每页上限 100 条（7900+ 条约 80 页），并发拉取；个别页失败跳过，
+    不影响其余数据。难度分 10~50，配合 dimensions() 的 score_labels 映射成
+    「免费 / 白给 / 划算 / 1.0 星」这类文案。
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    first = achievement_difficulty_page(1, 100)
+    pages = max(1, int(first.get("pages") or 1))
+    total = int(first.get("total") or 0)
+    got = {1: (first.get("list") or [])}
+    done = 1
+    if pages > 1:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = {ex.submit(achievement_difficulty_page, p, 100): p
+                    for p in range(2, pages + 1)}
+            done = 1
+            for f in as_completed(futs):
+                if stop and stop():
+                    for x in futs:
+                        x.cancel()
+                    break
+                p = futs[f]
+                try:
+                    got[p] = f.result().get("list") or []
+                except Exception:
+                    got[p] = []
+                done += 1
+                if on_progress:
+                    on_progress(done, pages)
+    if on_progress:
+        on_progress(min(done, pages) if pages > 1 else 1, pages)
+
+    out = {}
+    for p in range(1, pages + 1):
+        for it in got.get(p) or []:
+            df = (it.get("difficulty") or {}) if isinstance(it, dict) else {}
+            dims = df.get("dimensions") or {}
+            if not isinstance(dims, dict) or not dims:
+                continue
+            try:
+                aid = int(it.get("ID") or it.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if aid <= 0:
+                continue
+            rec = {}
+            for k in ("money", "time", "luck", "cost_effectiveness", "overall"):
+                try:
+                    rec[k] = int(dims.get(k))
+                except (TypeError, ValueError):
+                    rec[k] = None
+            if any(v is not None for v in rec.values()):
+                out[aid] = rec
+    return out
 
 
 def hidden_points(aids, token: str = "", on_progress=None, stop=None,

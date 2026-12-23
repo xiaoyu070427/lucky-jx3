@@ -154,6 +154,40 @@ def load_manual_all():
     return {}
 
 
+def pet_ocr_history_path():
+    """秘鉴识别写入历史（供「重置 / 撤销上次识别」使用）。"""
+    return _app_data_dir() / "pet_ocr_history.json"
+
+
+def load_ocr_history():
+    """读取秘鉴识别写入历史（旧→新），容错返回 []。"""
+    try:
+        raw = json.loads(pet_ocr_history_path().read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("items"), list):
+            items = raw["items"]
+        elif isinstance(raw, list):
+            items = raw
+        else:
+            return []
+        return [x for x in items if isinstance(x, dict)]
+    except Exception:
+        return []
+
+
+def save_ocr_history(items):
+    """原子落盘秘鉴识别写入历史（最多保留最近 40 条）。"""
+    f = pet_ocr_history_path()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"v": 1, "at": int(time.time()), "items": list(items or [])[-40:]}
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(f)
+        return True
+    except Exception:
+        return False
+
+
 def save_manual_all(roles_map):
     """原子落盘按角色手动覆盖记录。"""
     f = pet_owned_path()

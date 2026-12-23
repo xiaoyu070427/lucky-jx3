@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 28" width="560" height="28">
+  <defs>
+    <linearGradient id="bandGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#c9b19c" stop-opacity="0"/>
+      <stop offset="16%" stop-color="#cbb4a0" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#c4ab95" stop-opacity="0.96"/>
+      <stop offset="84%" stop-color="#cbb4a0" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#c9b19c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="triGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#efeadd"/>
+    </linearGradient>
+    <g id="scrollWing">
+      <path d="M 263,9.8 Q 255,11.2 246,16.8 Q 241,19.4 235,17.2 Q 231,15.6 234,13.6 Q 237,12.1 241.5,14.5 Q 248.5,12.5 259,8.8 Z"
+            fill="#f5f0e5" fill-opacity="0.9"/>
+      <path d="M 260,12.4 Q 250,15.2 242,19.2 Q 249.5,18.2 257.5,14.4 Z"
+            fill="#e5d9c6" fill-opacity="0.8"/>
+      <path d="M 233,10.5 Q 226,9.2 219,12.8 Q 225,11.8 231,12.4 Z"
+            fill="#f6f2e8" fill-opacity="0.78"/>
+    </g>
+  </defs>
+  <rect x="0" y="6" width="560" height="16" fill="url(#bandGrad)"/>
+  <line x1="60" y1="6.5" x2="500" y2="6.5" stroke="#eee5d8" stroke-width="0.9" stroke-opacity="0.7"/>
+  <use href="#scrollWing"/>
+  <use href="#scrollWing" transform="translate(560,0) scale(-1,1)"/>
+  <polygon points="269,8.8 291,8.8 280,20.8" fill="#8b735c" fill-opacity="0.32" transform="translate(0,1.2)"/>
+  <polygon points="270,8.2 290,8.2 280,19.6" fill="url(#triGrad)" stroke="#a38b73" stroke-width="0.9" stroke-linejoin="round"/>
+</svg>

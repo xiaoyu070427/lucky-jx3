@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 18" width="360" height="18">
+  <defs>
+    <linearGradient id="progFill" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d3963c"/>
+      <stop offset="32%" stop-color="#d9ae4d"/>
+      <stop offset="68%" stop-color="#dfd06a"/>
+      <stop offset="100%" stop-color="#eae78f"/>
+    </linearGradient>
+    <linearGradient id="progGloss" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#4e3d1a" stop-opacity="0.16"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="2.5" width="358" height="13" rx="6.5" ry="6.5" fill="url(#progFill)" stroke="#5b554b" stroke-width="1.25"/>
+  <rect x="2" y="3.5" width="356" height="11" rx="5.5" ry="5.5" fill="url(#progGloss)"/>
+</svg>

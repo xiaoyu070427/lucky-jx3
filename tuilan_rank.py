@@ -19,7 +19,7 @@ import os
 import urllib.request
 from datetime import datetime, timezone
 
-SIGN_KEY = 'MaYoaMQ3zpWJFWtN9mqJqKpHrkdFwLd9DDlFWk2NnVR1mChVRI6THVe6KsCnhpoR'
+SIGN_KEY = os.environ.get("JX3_PVP_KEY") or os.environ.get("JX3_TUILAN_SIGN_KEY", "")
 SIGN_SALT = '@#?.#@'
 HOST = 'm.pvp.xoyo.com'
 BASE = 'https://' + HOST
@@ -48,9 +48,9 @@ DEFAULT_TICKET_URLS = (
     'https://raw.githubusercontent.com/xiaoyu070427/lucky-jx3/main/ticket.txt',
     'https://cdn.jsdelivr.net/gh/xiaoyu070427/lucky-jx3@main/ticket.txt',
 )
-_TICKET_PASS = '7dcgLE3Uu3TgJkqlhaOgXYklJSkBRMq3'
+_TICKET_PASS = os.environ.get("JX3_TICKET_PASS", "")
 _TICKET_MAGIC = 'JX3E1.'
-_TICKET_SALT = b'jx3-toolbox/ticket/v1'
+_TICKET_SALT = os.environ.get("JX3_TICKET_SALT", "").encode("utf-8")
 _TICKET_ITER = 200000
 _UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
        '(KHTML, like Gecko) Chrome/120.0 Safari/537.36')
