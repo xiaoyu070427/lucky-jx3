@@ -1,0 +1,87 @@
+[1] find_userdata: C:\Users\1\AppData\Local\Temp\jx3test_zxdxlmro\userdata
+[2] accounts: ['acc_a@qq.com', 'acc_c', 'acc_d@qq.com']
+[3] 4层结构识别: [(('双线区', '破阵子'), '角色丁')]
+[4] 大区/区服(4层): [('双线区', '双线区')] [('破阵子', '破阵子')]
+[5] 大区/区服(3层): [('', '本区')] [('双梦', '双梦')]
+[6] 角色列表: ['角色丁']
+[7] resolve 模糊: acc_a@qq.com
+[8] resolve 失败: userdata 中没有账号「nobody」
+   log: 备份：2026.12.16备份.zip
+   log: 已打包 2 个文件 → 2026.12.16备份.zip（253 B）
+   log: 已写入 2 个文件
+   done: True 已替换 2 个文件，原设置已备份 C:\Users\1\AppData\Local\Temp\jx3test_zxdxlmro\userdata\acc_d@qq.com\双线区\破阵子\角色丁\2026.12.16备份.zip
+[9] 目标目录: ['2026.12.16备份.zip', 'hotkey.data', 'interface.jx3dat', 'userpreferences.jx3dat']
+[10] 覆盖后 userpreferences: KEY_A | hotkey.data 保留: HK_D
+[11] 备份 zip 内容: ['hotkey.data', 'userpreferences.jx3dat']
+   undo: 当前状态已另存：2026.12.16撤销前.zip（3 个文件）
+   undo: 已清理 3 个当前文件，还原 2 个备份文件
+   undo done: True 已撤销：2 个文件还原自 2026.12.16备份.zip
+[12] 撤销后 userpreferences: KEY_D | 文件: ['2026.12.16备份.zip', '2026.12.16撤销前.zip', 'hotkey.data', 'userpreferences.jx3dat']
+[13] 离线同步: 0 -> 9 / 9 | write: True | 未知键: True | 备份: True | 已写入 userpreferencesasync.jx3dat（9 项全部仅本机，原文件备份为 userpreferencesasync.jx3dat.bak）
+[14] 自动弹奏:
+     ✓ C4 → Q  ['Q']
+     ✓ C#4 → +Q 且记住升号  ['+', 'Q']
+     ✓ 升号后回自然音要按 -  ['-', 'W']
+     ✓ 降号状态下弹 C#4 要连按两次 +  ['+', '+', 'Q']
+     ✓ 越界音丢弃
+     ✓ 最高边界 84 可弹
+     ✓ 解析出 4 个音符  4
+     ✓ 时长 ≈0.75 秒（120BPM）  0.750
+     ✓ BPM = 120  120.0
+     ✓ 和弦合成一组  2
+     ✓ 第一组三个键  [(0.0, ['Q', 'E', 'T'])]
+     ✓ 速度 2x 后时轴减半  0.250 / 0.500
+     ✓ 越界音被跳过可统计  0
+     ✓ 高八度音自动落回音域  shift=-12
+     ✓ 移调 12 半音后仍可弹  0
+     ✓ 28 个白键齐全  28
+     ✓ 键位无重复
+     ✓ 升号表 21 条  21
+     MIDI→按键： PASS
+[15] 内置曲库:
+     曲目 19 首：可用 19 / 异常 0 | 目录: C:\Users\1\AppData\Local\Temp\_MEI00006af02\piano_midi
+[16] 默认名片图（立绘 / 门派纹章 / 体型线稿）：
+     体型映射: PASS {'萝莉': '1.png', '正太': '2.png', '成女': '3.png', '成男': '4.png'}
+     体型编码: PASS 1成男/2成女/3正太/4萝莉/5正太/6萝莉
+     萝莉 → 1.png  PASS 576x720
+     正太 → 2.png  PASS 576x720
+     成女 → 3.png  PASS 576x720
+     成男 → 4.png  PASS 576x720
+     线稿跟随主题: PASS | 线稿认出: True | 彩色图排除: True | 深色描边 #DCE4F0
+     门派纹章: PASS | 19/19 门派 | 缺: 无 | 透明底: True
+     小屏收紧卡片: PASS | 310 高 → 图区 150 | 350 高 → 图区 190
+     兜底姓字牌: PASS | 160x213 / 空名→侠 / 描边 #DCE4F0
+     目录: C:\Users\1\AppData\Local\Temp\_MEI00006af02\char_default
+[17] 分享制图（奇遇圈圈 / 成就图）:
+     素材 ink_circle.png   PASS 466x494
+     素材 ach_base.png     PASS 840x270
+     素材 ach_stamp.png    PASS 178x102
+     圈圈出图 1000x1000，带字与不带字差异像素 187 → PASS
+     成就出图 840x270 PASS
+[18] 资历分类口径（常规 / 五甲 / 隐藏 / 绝版）:
+     normal    7877 条 /  213915 资历  PASS
+     wujia      621 条 /   15320 资历  PASS
+     hidden     398 条 /   10235 资历  PASS
+     retired    322 条 /    2165 资历  PASS
+     四类口径汇总: PASS
+[19] 令牌 / ticket 输入口（遮挡 / 显隐 / 删除）:
+     默认遮挡: True | 按钮: 切换令牌的明文 / 遮挡显示 | 点开->明文: True | 再点->遮挡: True | 删除按钮: True
+     已撤掉测试连接/更新默认ticket: True | 两行保存删除同名同宽: True
+     推栏 ticket 行: True | 胶囊: 已配置
+     令牌输入口: PASS
+[20] 离线同步状态只读显示:
+     左3右0: 读取：左 3/9 · 右 0/9 项已关 | 可点: True | 非勾选按钮: True
+     两侧9/9: 读取：两侧 9/9 项已关 | 置灰: True
+     离线同步状态: PASS
+[21] 科举答题（选项提示 / 排序题 / 区域预览）:
+     选项号: True | 多项: True | 单项 -1 不提示: True | 缺 index 不提示: True
+     箭头化: True | 单选不改写: True | 剥前缀: True
+     预览按钮: True | 未定位时禁用: True | 徽标: ['依次点 3', '第 1 个选项']
+     科举答题: PASS
+[22] 推栏名片直连（AES 解密 / 不经第三方中转）:
+     解出地址: https://jx3hw-image-moderation-approved.xoyocdn.com/288230376156925421_5.png
+     AES / 密钥 / 形状: FAIL
+[23] 在线三态（未知 ≠ 离线）:
+     在线/离线/未知: True True True
+     三态: PASS
+测试目录: C:\Users\1\AppData\Local\Temp\jx3test_zxdxlmro

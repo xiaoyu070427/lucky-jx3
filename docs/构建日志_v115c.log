@@ -1,0 +1,96 @@
+构建: C:\Users\1\.workbuddy\binaries\python\envs\default\Scripts\python.exe -m PyInstaller --noconfirm --distpath D:/WorkBuddy/workspace/dist_pyi_slim_20261216 --workpath D:/WorkBuddy/workspace/build_pyi_slim_20261216c --clean D:\WorkBuddy\workspace\jx3_v204\build_pyi_v13_slim_20261130\lucky-jx3-slim.spec
+232 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.10
+232 INFO: Python: 3.13.14
+270 INFO: Platform: Windows-11-10.0.26300-SP0
+271 INFO: Python environment: C:\Users\1\.workbuddy\binaries\python\envs\default
+281 INFO: Removing temporary files and cleaning cache in C:\Users\1\AppData\Local\pyinstaller
+338 INFO: Module search paths (PYTHONPATH):
+['D:\\WorkBuddy\\workspace\\jx3_v204',
+ 'D:\\HRSoftstore\\Install\\WorkBuddy\\versions\\5.13.1\\resources\\app.asar.unpacked\\cli\\vendor\\sandbox-center-runtime-kit\\shim',
+ 'C:\\Users\\1\\.workbuddy\\binaries\\python\\versions\\3.13.12\\python313.zip',
+ 'C:\\Users\\1\\.workbuddy\\binaries\\python\\versions\\3.13.12\\DLLs',
+ 'C:\\Users\\1\\.workbuddy\\binaries\\python\\versions\\3.13.12\\Lib',
+ 'C:\\Users\\1\\.workbuddy\\binaries\\python\\versions\\3.13.12',
+ 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default',
+ 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages',
+ 'D:\\WorkBuddy\\workspace\\jx3_v204']
+899 INFO: Appending 'binaries' from .spec
+900 INFO: Appending 'datas' from .spec
+925 INFO: checking Analysis
+925 INFO: Building Analysis because Analysis-00.toc is non existent
+925 INFO: Looking for Python shared library...
+925 INFO: Using Python shared library: C:\Users\1\.workbuddy\binaries\python\versions\3.13.12\python313.dll
+925 INFO: Running Analysis Analysis-00.toc
+925 INFO: Target bytecode optimization level: 0
+925 INFO: Initializing module dependency graph...
+930 INFO: Initializing module graph hook caches...
+946 INFO: Analyzing modules for base_library.zip ...
+3176 INFO: Processing standard module hook 'hook-encodings.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+3915 INFO: Processing standard module hook 'hook-math.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+4228 INFO: Processing standard module hook 'hook-heapq.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+5921 INFO: Processing standard module hook 'hook-pickle.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+7947 INFO: Caching module dependency graph...
+7995 INFO: Analyzing D:\WorkBuddy\workspace\jx3_v204\jx3_keymover.py
+12101 INFO: Processing standard module hook 'hook-difflib.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+12713 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+13005 INFO: Processing standard module hook 'hook-xml.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+13706 INFO: Processing standard module hook 'hook-sysconfig.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+13716 INFO: Processing standard module hook 'hook-_ctypes.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+14816 INFO: Processing standard module hook 'hook-PySide6.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+15347 INFO: Processing standard module hook 'hook-shiboken6.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+15553 INFO: Processing standard module hook 'hook-PySide6.QtNetwork.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+34264 INFO: Processing standard module hook 'hook-PySide6.QtCore.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+46323 INFO: Processing standard module hook 'hook-PySide6.QtGui.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+118428 INFO: Processing standard module hook 'hook-PySide6.QtWidgets.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+131905 INFO: Processing standard module hook 'hook-PySide6.QtSvg.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+137958 INFO: Processing standard module hook 'hook-platform.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+138236 INFO: Processing standard module hook 'hook-sqlite3.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+138765 INFO: Processing standard module hook 'hook-PySide6.QtQml.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+175582 WARNING: QtLibraryInfo(PySide6): QML plugin binary 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PySide6\\qml\\Qt\\labs\\assetdownloader\\qmlassetdownloaderprivateplugin.dll' does not exist!
+409997 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+409999 INFO: SetuptoolsInfo: initializing cached setuptools info...
+411106 INFO: Analyzing hidden import 'winrt.runtime.interop'
+411107 INFO: Analyzing hidden import 'winrt.windows.foundation.collections'
+411109 INFO: Processing module hooks (post-graph stage)...
+411210 INFO: Performing binary vs. data reclassification (3974 entries)
+413616 INFO: Looking for ctypes DLLs
+414285 INFO: Analyzing run-time hooks ...
+414286 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+414292 INFO: Including run-time hook 'pyi_rth_pyside6.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+414295 INFO: Processing pre-find-module-path hook 'hook-_pyi_rth_utils.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks\\pre_find_module_path'
+414298 INFO: Processing standard module hook 'hook-_pyi_rth_utils.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks'
+414301 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+414305 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+414408 INFO: Creating base_library.zip...
+414434 INFO: Looking for dynamic libraries
+415212 INFO: Extra DLL search directories (AddDllDirectory): ['C:\\Users\\1\\.workbuddy\\binaries\\python\\envs\\default\\Lib\\site-packages\\shiboken6']
+415212 INFO: Extra DLL search directories (PATH): []
+421575 WARNING: Library not found: could not resolve 'HIDCLASS.SYS', dependency of 'D:\\WorkBuddy\\workspace\\jx3_v204\\dd_driver\\ddhid72000.sys'.
+421575 WARNING: Library not found: could not resolve 'WDFLDR.SYS', dependency of 'D:\\WorkBuddy\\workspace\\jx3_v204\\drv\\WinRing0x64.sys'.
+421653 INFO: Warnings written to D:\WorkBuddy\workspace\build_pyi_slim_20261216c\lucky-jx3-slim\warn-lucky-jx3-slim.txt
+421683 INFO: Graph cross-reference written to D:\WorkBuddy\workspace\build_pyi_slim_20261216c\lucky-jx3-slim\xref-lucky-jx3-slim.html
+421796 INFO: checking PYZ
+421796 INFO: Building PYZ because PYZ-00.toc is non existent
+421796 INFO: Building PYZ (ZlibArchive) D:\WorkBuddy\workspace\build_pyi_slim_20261216c\lucky-jx3-slim\PYZ-00.pyz
+422125 INFO: Building PYZ (ZlibArchive) D:\WorkBuddy\workspace\build_pyi_slim_20261216c\lucky-jx3-slim\PYZ-00.pyz completed successfully.
+422179 INFO: checking PKG
+422179 INFO: Building PKG because PKG-00.toc is non existent
+422179 INFO: Building PKG (CArchive) 开心大侠v1.15.pkg
+436451 INFO: Building PKG (CArchive) 开心大侠v1.15.pkg completed successfully.
+436470 INFO: Bootloader C:\Users\1\.workbuddy\binaries\python\envs\default\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\runw.exe
+436470 INFO: checking EXE
+436470 INFO: Building EXE because EXE-00.toc is non existent
+436470 INFO: Building EXE from EXE-00.toc
+436594 INFO: Copying bootloader EXE to D:\WorkBuddy\workspace\dist_pyi_slim_20261216\开心大侠v1.15.exe
+436614 INFO: Copying icon to EXE
+436634 INFO: Copying version information to EXE
+436657 INFO: Copying 0 resources to EXE
+436657 INFO: Embedding manifest in EXE
+436675 INFO: Appending PKG archive to EXE
+436725 INFO: Fixing EXE headers
+436990 INFO: Building EXE from EXE-00.toc completed successfully.
+437014 INFO: Build complete! The results are available in: D:\WorkBuddy\workspace\dist_pyi_slim_20261216
+产物: D:/WorkBuddy/workspace/dist_pyi_slim_20261216\开心大侠v1.15.exe
+体积: 61618976 字节 (58.76 MB)
+SHA256: C46FAAA67C7E16B29757DAA5114FA1BF0535D7D2FE1EAF84409D3CD48E210F20
+记得跑 EVEX 扫描再发布（EVEX 必须为 0）。

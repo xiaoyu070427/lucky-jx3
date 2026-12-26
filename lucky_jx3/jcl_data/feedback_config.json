@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "_说明": "客户端只存公开地址和 token，不含任何邮箱密钥；改地址改这里即可，无需重新打包。",
+  "endpoint": "https://fd.20070427.com:2303/api/feedback",
+  "token": "jx3-fb-2026"
+}

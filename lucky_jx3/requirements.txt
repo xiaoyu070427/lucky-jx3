@@ -1,0 +1,11 @@
+# 运行依赖
+# 绝大部分功能只用 Python 标准库；Qt 界面需要 PySide6。
+PySide6>=6.6
+
+# 打包需要 PyInstaller（仅构建时用，运行不需要）
+# pip install pyinstaller
+
+# 说明：
+# - 百度 OCR / 本机 OCR（Windows.Media.Ocr）：本机 OCR 用 WinRT，随附 winrt/ 模块，
+#   仅 Windows 可用；无需额外 pip 包。
+# - 硬件监控、自动弹奏、帧率工具：纯标准库 + ctypes，仅 Windows 可用。

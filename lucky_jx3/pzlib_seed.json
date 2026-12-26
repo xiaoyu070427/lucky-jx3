@@ -1,0 +1,9 @@
+{
+ "v": 1,
+ "updated": "",
+ "server": "",
+ "zone": "",
+ "n": 0,
+ "note": "出厂为空。角色库只在本机积累（%APPDATA%\\JX3KeyMover\\pzlib_local.json），不随 exe 分发、也不内置任何他人数据。",
+ "roles": []
+}

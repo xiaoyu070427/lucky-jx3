@@ -1,0 +1,30 @@
+# PyInstaller VERSIONINFO 资源（2026-12-03）
+# 目的：无版本资源的裸 PyInstaller 包会被杀软启发式打成 ShellLoader，
+# 补上正规的版本/公司/产品信息能显著降低这类误报分。
+VSVersionInfo(
+    ffi=FixedFileInfo(
+      filevers=(2, 0, 0, 0),
+      prodvers=(2, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '080404b0',
+        [StringStruct('CompanyName', 'lucky jx3'),
+         StringStruct('FileDescription', '开心大侠 - 剑网三工具箱'),
+         StringStruct('FileVersion', '2.0.0.0'),
+         StringStruct('InternalName', 'lucky-jx3'),
+         StringStruct('LegalCopyright', 'Copyright (C) 2026 lucky jx3'),
+         StringStruct('OriginalFilename', '开心大侠v2.0.exe'),
+         StringStruct('ProductName', '开心大侠'),
+         StringStruct('ProductVersion', '2.0.0.0')])
+    ]),
+    VarFileInfo([VarStruct('Translation', [2052, 1200])])
+  ]
+)
