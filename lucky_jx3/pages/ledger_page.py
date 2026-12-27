@@ -1504,9 +1504,9 @@ class LedgerPageMixin:
                 if pet_mod is None:
                     return False
             else:
-                pet_mod = self._pet_ocr_ensure_pack()
+                pet_mod = self._pet_ocr_ensure_pack(feature="监控购买")
                 if pet_mod is None:
-                    self._ledger_set_state("未就绪：已取消下载识别扩展包")
+                    self._ledger_set_state("未就绪：已取消下载离线识别扩展包")
                     return False
             import buy_ocr
             client_root = ""
@@ -1776,6 +1776,7 @@ class LedgerPageMixin:
             pop.close()
         pop = QFrame(self, Qt.Popup | Qt.FramelessWindowHint)
         pop.setObjectName("ledgerCard")
+        pop.setProperty("popup", "1")
         pl = QVBoxLayout(pop)
         pl.setContentsMargins(6, 6, 6, 6)
         cal = QCalendarWidget(pop)

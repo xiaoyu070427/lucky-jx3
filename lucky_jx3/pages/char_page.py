@@ -435,6 +435,8 @@ class AddRoleDialog(QDialog):
         self._drag = None
         self._cands = []
         self._worker = None
+        self._active_input = ""
+        self._auto_add_single = False
         self.token = str(token or "")
         # 传主窗的客户端路径：不传会退回硬编码 5 个安装目录，非标准路径用户
         # 拿不到本机角色。parent 为 None（自检构造）时退回无参查找。
@@ -477,6 +479,7 @@ class AddRoleDialog(QDialog):
         self.ed_role = self._mk_edit("输入格式：角色名 区服（如：点点回忆 破阵子）")
         self.btn_role.clicked.connect(lambda: self._search("role"))
         self.ed_role.returnPressed.connect(lambda: self._search("role"))
+        self.ed_role.textChanged.connect(lambda _t: self._on_input_changed("role"))
         v.addWidget(self._row(self.btn_role, self.ed_role))
 
         # ③ 推栏名搜索：推栏昵称 → 昵称名下的角色
@@ -484,6 +487,7 @@ class AddRoleDialog(QDialog):
         self.ed_nick = self._mk_edit("输入推栏名")
         self.btn_nick.clicked.connect(lambda: self._search("person"))
         self.ed_nick.returnPressed.connect(lambda: self._search("person"))
+        self.ed_nick.textChanged.connect(lambda _t: self._on_input_changed("person"))
         v.addWidget(self._row(self.btn_nick, self.ed_nick))
 
         # ④ 本机角色添加：读本地茗伊角色列表（零联网/零令牌），手输或下拉点选后
@@ -492,6 +496,7 @@ class AddRoleDialog(QDialog):
         self.cmb_local = _host_mod().LocalRoleCombo(self.local_roles, self)
         self.btn_local.clicked.connect(self._add_local)
         self.cmb_local.ed.returnPressed.connect(self._add_local)
+        self.cmb_local.ed.textChanged.connect(lambda _t: self._on_input_changed("local"))
         v.addWidget(self._row(self.btn_local, self.cmb_local))
 
         # 候选：搜到才出现，一行一个「角色名 · 双线区/破阵子 · 苍云」
@@ -683,8 +688,20 @@ class AddRoleDialog(QDialog):
         self.tip.setVisible(bool(txt))
         self.adjustSize()
 
+    def _on_input_changed(self, kind):
+        self._active_input = kind
+        if hasattr(self, "list") and self.list.isVisible():
+            self._cands = []
+            self.list.clear()
+            self.list.setVisible(False)
+            self.list.setFixedHeight(0)
+            self.adjustSize()
+        if hasattr(self, "tip") and self.tip.isVisible():
+            self._tip("")
+        self._sync_done()
+
     # ── 搜索 ──
-    def _search(self, mode):
+    def _search(self, mode, auto_add_single=False):
         w = self._worker
         if w is not None and w.isRunning():
             return
@@ -693,8 +710,11 @@ class AddRoleDialog(QDialog):
         if not text:
             ed.setFocus()
             return
+        self._active_input = mode
+        self._auto_add_single = bool(auto_add_single)
         btn = self.btn_role if mode == "role" else self.btn_nick
         btn.setEnabled(False)
+        self.btn_done.setEnabled(False)
         self._tip("搜索中…")
         self._worker = _host_mod().RoleSearchWorker(self, mode, text, self.token)
         self._worker.done.connect(self._on_found)
@@ -703,6 +723,9 @@ class AddRoleDialog(QDialog):
     def _on_found(self, mode, cands, note):
         self.btn_role.setEnabled(True)
         self.btn_nick.setEnabled(True)
+        self.btn_done.setEnabled(True)
+        auto_add = self._auto_add_single
+        self._auto_add_single = False
         self._cands = list(cands or [])
         self.list.clear()
         for c in self._cands:
@@ -718,11 +741,18 @@ class AddRoleDialog(QDialog):
             it.setSizeHint(QSize(0, 30))
             self.list.addItem(it)
         n = len(self._cands)
+        if n == 1 and auto_add:
+            self.chosen.emit(dict(self._cands[0]))
+            self.accept()
+            return
         if n:
             self.list.setVisible(True)
             self.list.setFixedHeight(min(n, 4) * 30 + 10)
             self.list.setCurrentRow(0)    # 默认选中第一条，底部按钮随之变「添加到名片」
-            self._tip(note or "")
+            if auto_add and n > 1:
+                self._tip(note or f"找到 {n} 个角色，请选中后点「添加到名片」")
+            else:
+                self._tip(note or "")
         else:
             self.list.setVisible(False)
             self.list.setFixedHeight(0)
@@ -730,15 +760,45 @@ class AddRoleDialog(QDialog):
         self._sync_done()
 
     def _sync_done(self):
-        sel = bool(self.list.selectedItems())
-        self.btn_done.setText("添加到名片" if sel else "完成")
+        if not hasattr(self, "btn_done"):
+            return
+        sel = bool(self.list.isVisible() and self.list.selectedItems())
+        has_input = bool(
+            self.cmb_local.picked is not None
+            or self.cmb_local.ed.text().strip()
+            or self.ed_role.text().strip()
+            or self.ed_nick.text().strip()
+        )
+        self.btn_done.setText("添加到名片" if (sel or has_input) else "完成")
 
     # ── 结果 ──
     def _pick(self):
+        w = self._worker
+        if w is not None and w.isRunning():
+            return
         i = self.list.currentRow()
         if self.list.isVisible() and self.list.selectedItems() \
                 and 0 <= i < len(self._cands):
             self.chosen.emit(dict(self._cands[i]))
+            self.accept()
+            return
+        order = [self._active_input, "local", "role", "person"]
+        seen = set()
+        for kind in order:
+            if not kind or kind in seen:
+                continue
+            seen.add(kind)
+            if kind == "local" and (
+                self.cmb_local.picked is not None or self.cmb_local.ed.text().strip()
+            ):
+                self._add_local()
+                return
+            if kind == "role" and self.ed_role.text().strip():
+                self._search("role", auto_add_single=True)
+                return
+            if kind == "person" and self.ed_nick.text().strip():
+                self._search("person", auto_add_single=True)
+                return
         self.accept()
 
     def _choose(self, act):
@@ -2973,6 +3033,7 @@ class CharPageMixin:
                 return
             # 保留已有角色，新登录的魔盒账号角色会合并追加进来（旧角色各自令牌保留在 box_role_tokens.json）
             self._char_replace_roles = False
+            self._char_unhide_on_add = True
             self.box_token = ""
             self.char_connect_box(False, switch_new=True)
 
@@ -3012,6 +3073,26 @@ class CharPageMixin:
                   and str(r.get("jx3id") or "") != jid]
         extras.append(role)
         self.cfg["char_extra_roles"] = extras
+        # 用户主动搜索重新添加时，解除旧的本机隐藏记录（按 jx3id 及同名同服匹配）
+        _hidden = self._char_hidden()
+        if _hidden:
+            _srv_hint = _host_mod().BoxApi.jx3api_server_hint(role["server"])
+            _drop = [jid]
+            for _hk, _hv in _hidden.items():
+                if _hk in _drop:
+                    continue
+                if isinstance(_hv, dict):
+                    _hn = str(_hv.get("name") or "").strip()
+                    _hs = _host_mod().BoxApi.jx3api_server_hint(str(_hv.get("server") or ""))
+                    if _hn and _hn == name and (not _srv_hint or not _hs or _hs == _srv_hint):
+                        _drop.append(_hk)
+            _changed_h = False
+            for _dk in _drop:
+                if _dk in _hidden:
+                    _hidden.pop(_dk, None)
+                    _changed_h = True
+            if _changed_h:
+                self.cfg["char_hidden_roles"] = _hidden
         # 2026-12-11：搜索候选已经带 roleId / globalId / 门派 / 区服 —— 直接种进
         # identity 分区当缓存。这样「搜一个角色花 4 次额度」变成：搜索 1 次
         # （拿 ID，省不掉）+ 状态刷新 1 次（真实在线）；身份 / 名片那两笔
@@ -4245,6 +4326,27 @@ class CharPageMixin:
         会把 `_char_replace_roles` 置真，走整批替换；其它情况一律按 jx3id 去重
         合并，并把结果写回配置，重启后还在。
         """
+        unhide = bool(getattr(self, "_char_unhide_on_add", False))
+        self._char_unhide_on_add = False
+        if unhide and roles:
+            incoming_ids = {
+                str(r.get("jx3id") or "").strip()
+                for r in (roles or [])
+                if isinstance(r, dict) and str(r.get("jx3id") or "").strip()
+            }
+            if incoming_ids:
+                _hidden = self._char_hidden()
+                if any(j in _hidden for j in incoming_ids):
+                    for j in incoming_ids:
+                        _hidden.pop(j, None)
+                    self.cfg["char_hidden_roles"] = _hidden
+                _bh_cur = set(str(x) for x in (getattr(self, "box_hide_roles", set()) or []))
+                if any(j in _bh_cur for j in incoming_ids):
+                    _bh_cur.difference_update(incoming_ids)
+                    self.box_hide_roles = _bh_cur
+                _bh_cfg = [str(x) for x in (self.cfg.get("box_hide_roles") or [])]
+                if any(j in incoming_ids for j in _bh_cfg):
+                    self.cfg["box_hide_roles"] = [j for j in _bh_cfg if j not in incoming_ids]
         hidden_box = {str(x) for x in (getattr(self, "box_hide_roles", set()) or [])}
         incoming = self._char_apply_prefs(
             [r for r in (roles or [])
@@ -4293,6 +4395,7 @@ class CharPageMixin:
         self._char_sync_title()
 
     def _char_on_fail(self, msg):
+        self._char_unhide_on_add = False
         self.char_box_state.setText(str(msg))
         if not (getattr(self, "char_roles", None) or []):
             self.char_chip_box.setText("未连接")

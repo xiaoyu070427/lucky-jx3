@@ -21,8 +21,9 @@ from PySide6.QtWidgets import QWidget
 
 import piano_tool
 
-_OPT_PREFIX_RE = re.compile(r"^[0oOQ●○•·．.\s]+")
+_OPT_PREFIX_RE = re.compile(r"^[0oOQ◎◉◯〇●○•·．.\s]+")
 _OPT_LETTER_RE = re.compile(r"^[A-Da-d][.．、:：\s]+")
+_OPT_CJK_NOISE_RE = re.compile(r"^[Cc689@()（）\[\]【】\-—_]+(?=[\u4e00-\u9fff])")
 _Q_TYPE_RE = re.compile(r"(单项选择题|多项选择题|单选题|多选题|判断题|选择题|填空题)")
 _SKIP_OPT_WORDS = ("剩余时间", "题目选择", "上一题", "下一题", "交卷", "科举考试")
 _BTN_OCR_CACHE = {"tried": False, "rec": None}
@@ -392,11 +393,12 @@ def _clean_opt_text(s: str) -> str:
     t = re.sub(r"\s+", "", str(s or "")).strip()
     if not t:
         return ""
-    # 连续剥离圆圈伪影和字母编号，避免 "0 A. 天文仪器" 残留
+    # 连续剥离圆圈伪影和字母编号，避免 "0 A. 天文仪器" / "6气" / "◎气" 残留
     for _ in range(3):
         nt = _OPT_PREFIX_RE.sub("", t)
         nt = _OPT_LETTER_RE.sub("", nt)
-        if nt == t:
+        nt = _OPT_CJK_NOISE_RE.sub("", nt)
+        if not nt or nt == t:
             break
         t = nt
     return t.strip()
@@ -815,7 +817,20 @@ def _match_single(options, target, used=None):
         if _norm_cmp(opt.get("text")) == tn:
             return i
 
-    # 2. 子串包含（单字仅允许 是/否/对/错 完全相等，已在步骤 1 处理）
+    # 2a. 单字答案容错：OCR 把单选圆圈连带认出 1~2 个噪点字时，
+    # 仅在短选项（<=3字）中**唯一**包含该单字时命中，避免多选项误点。
+    if len(tn) == 1:
+        single_hits = []
+        for i, opt in enumerate(options):
+            if i in used:
+                continue
+            on = _norm_cmp(opt.get("text"))
+            if on and len(on) <= 3 and tn in on:
+                single_hits.append(i)
+        if len(single_hits) == 1:
+            return single_hits[0]
+
+    # 2b. 子串包含（2 字及以上）
     if len(tn) >= 2:
         sub_hits = []
         for i, opt in enumerate(options):
@@ -882,6 +897,67 @@ def match_answer_options(options, answer, index=None):
         o = options[index]
         return [(o["cx"], o["cy"], o["text"])]
     return []
+
+
+def rescan_options_zoomed(img, q_rect, next_btn, ocr_lines_fn, zoom=2.5):
+    """单字/小字选项首次未匹配时，裁剪题干下方选项区放大 2.5 倍二次 OCR。"""
+    if img is None or img.isNull() or not q_rect or ocr_lines_fn is None:
+        return []
+    iw, ih = img.width(), img.height()
+    qx, qy, qw, qh = q_rect
+    qh = max(10, int(qh))
+    cx0 = max(0, int(qx - qh * 1.5))
+    cy0 = max(0, int(qy + qh + 2))
+    cx1 = min(iw, int(qx + max(qw, qh * 22)))  # 覆盖短/长选项文本宽度
+    if next_btn is not None:
+        cy1 = min(ih, int(next_btn[1] - max(14, qh * 1.1)))
+    else:
+        cy1 = min(ih, int(cy0 + max(220, qh * 15)))
+    cw, ch = cx1 - cx0, cy1 - cy0
+    if cw < 40 or ch < 30:
+        return []
+    crop = img.copy(cx0, cy0, cw, ch)
+    zw = max(1, int(round(cw * zoom)))
+    zh = max(1, int(round(ch * zoom)))
+    zoomed = crop.scaled(zw, zh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    try:
+        z_lines = ocr_lines_fn(zoomed) or []
+    except Exception:
+        return []
+    mapped = []
+    for ln in z_lines:
+        if not isinstance(ln, dict):
+            continue
+        txt = str(ln.get("text") or "").strip()
+        if not txt:
+            continue
+        mapped.append({
+            "text": txt,
+            "x": cx0 + float(ln.get("x") or 0.0) / zoom,
+            "y": cy0 + float(ln.get("y") or 0.0) / zoom,
+            "w": float(ln.get("w") or 0.0) / zoom,
+            "h": float(ln.get("h") or 0.0) / zoom,
+        })
+    rows = _merge_same_row(mapped)
+    opts = []
+    for r in rows:
+        compact = re.sub(r"\s+", "", r["text"])
+        if any(w in compact for w in _SKIP_OPT_WORDS):
+            continue
+        clean = _clean_opt_text(r["text"])
+        if not clean or re.fullmatch(r"[\d\W_]+", clean):
+            continue
+        opts.append({
+            "text": clean,
+            "raw": r["text"],
+            "cx": int(round(r["x"] + r["w"] * 0.5)),
+            "cy": int(round(r["y"] + r["h"] * 0.5)),
+            "x": int(round(r["x"])),
+            "y": int(round(r["y"])),
+            "w": int(round(r["w"])),
+            "h": int(round(r["h"])),
+        })
+    return opts
 
 
 class ExamAutoWorker(QThread):
@@ -1086,6 +1162,19 @@ class ExamAutoWorker(QThread):
                     first.get("answer") or "",
                     first.get("index"),
                 )
+                if not hits and parsed.get("q_rect"):
+                    # 单字/小字选项易被 1x OCR 漏认，局部裁剪选项区放大 2.5 倍重扫一次
+                    retry_opts = rescan_options_zoomed(
+                        img, parsed.get("q_rect"), parsed.get("next_btn"), self.ocr_lines_fn
+                    )
+                    if retry_opts:
+                        hits = match_answer_options(
+                            retry_opts,
+                            first.get("answer") or "",
+                            first.get("index"),
+                        )
+                        if hits:
+                            parsed["options"] = retry_opts
                 if not hits:
                     self.finished_run.emit(False, f"屏幕选项中未匹配到答案「{first.get('answer', '')}」，已暂停请手动选择")
                     return

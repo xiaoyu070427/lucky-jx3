@@ -1033,22 +1033,37 @@ def _probe_role_log_session(role_dir, min_ts=0.0):
                     st = os.stat(fp)
                 except OSError:
                     continue
-                if st.st_size <= 0 or st.st_size > _MAX_MY_LOG_BYTES:
+                if st.st_size <= 0:
                     continue
-                if min_ct > 0 and float(st.st_ctime) < min_ct:
+                ct_f = float(st.st_ctime)
+                mt_f = float(st.st_mtime)
+                # 茗伊按天复用日志文件：同日二次登录时 ctime 仍停在第一次建文件时刻，
+                # 必须以 mtime 判断本次进程是否写入过日志，避免漏判当前在线角色。
+                if min_ct > 0 and max(ct_f, mt_f) < min_ct:
                     continue
-                cands.append((float(st.st_ctime), float(st.st_mtime), fp))
+                cands.append((max(ct_f, mt_f), ct_f, mt_f, fp))
     except OSError:
         return {"has_log": False, "released": False, "session_started_ts": 0.0, "last_active_ts": 0.0}
     if not cands:
         return {"has_log": False, "released": False, "session_started_ts": 0.0, "last_active_ts": 0.0}
     cands.sort(key=lambda t: t[0], reverse=True)
-    ct, mt, fp = cands[0]
+    _latest, ct, mt, fp = cands[0]
     released = False
     try:
         with open(fp, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            sz = f.tell()
+            if sz > _MAX_MY_LOG_BYTES:
+                f.seek(sz - _MAX_MY_LOG_BYTES)
+            else:
+                f.seek(0)
             data = f.read(_MAX_MY_LOG_BYTES)
-        released = _RELEASE_MARKER in data
+        last_rel = data.rfind(_RELEASE_MARKER)
+        if last_rel != -1:
+            # 仅当退出标记位于日志末尾（其后无新一轮登录写入）才判定已下线
+            tail = data[last_rel + len(_RELEASE_MARKER):]
+            tail_lines = [ln for ln in tail.splitlines() if ln.strip()]
+            released = (len(tail) <= 512 and len(tail_lines) <= 5)
     except OSError:
         released = False
     gkp_mt = 0.0
@@ -1173,16 +1188,12 @@ def match_pids_to_roles(procs, roles):
         in_win = [r for r in pool if t_lo <= float(r.get("activity_ts") or 0.0) < t_hi]
         chosen = None
         if in_win:
-            if has_any_log:
-                # 已有日志证据剔除了退出与残留角色，区间内取最新登录记录（兼容单窗口内小退换号）
-                chosen = max(in_win, key=lambda r: float(r.get("activity_ts") or 0.0))
-            else:
-                # 无日志证据时回退为最贴近进程启动时间的登录记录
-                chosen = min(in_win, key=lambda r: float(r.get("activity_ts") or 0.0))
+            # 同一进程区间 [t_lo, t_hi) 内取最新登录记录（兼容单窗口内小退换号）
+            chosen = max(in_win, key=lambda r: float(r.get("activity_ts") or 0.0))
         else:
             after = [r for r in pool if float(r.get("activity_ts") or 0.0) >= t_lo]
             if after:
-                chosen = min(after, key=lambda r: float(r.get("activity_ts") or 0.0))
+                chosen = max(after, key=lambda r: float(r.get("activity_ts") or 0.0))
             elif t_created <= 0:
                 chosen = max(pool, key=lambda r: float(r.get("activity_ts") or 0.0))
         if chosen is not None:
@@ -1316,6 +1327,8 @@ class PidRoleBinder:
     def bind_manual(self, uid, name="", server="", region=""):
         with self._lock:
             pid = int(self._last_fg_pid or 0)
+            if pid <= 0 and self._pid_map:
+                pid = int(list(self._pid_map.keys())[-1] or 0)
             if pid <= 0 or not uid:
                 return 0, None
             role = {
@@ -1800,6 +1813,9 @@ class BuyPopupMonitor(QThread):
         ever_on_ok = False
         popup_found_wall = 0.0
         prev_fg_pid = 0
+        last_popup_rect = None
+        last_emit_ts = 0.0
+        last_fast_scan_ts = 0.0
 
         while not self._stop_ev.is_set():
             now = time.monotonic()
@@ -1810,14 +1826,21 @@ class BuyPopupMonitor(QThread):
                 track_sig = None
                 name_sig = None
                 first_miss_cur = None
+                last_popup_rect = None
+            elif fg_pid != prev_fg_pid:
+                last_popup_rect = None
             prev_fg_pid = fg_pid
-            self._refresh_active_role(window_title=fg_title, fg_pid=fg_pid, force=False)
-            self._poll_room_auctions(crect)
+            in_burst = (tracking is not None) or (last_emit_ts > 0 and (now - last_emit_ts) < 5.0)
+            if not in_burst or self._active_role is None:
+                self._refresh_active_role(window_title=fg_title, fg_pid=fg_pid, force=False)
+            if not in_burst:
+                self._poll_room_auctions(crect)
             if crect is None:
                 (tracking, last_click_rel, last_down_rel,
                  saw_lbtn_press, pressed_confirm, pressed_cancel, miss_count) = self._reset_tracking_state()
                 track_sig = None
                 name_sig = None
+                last_popup_rect = None
                 self._stop_ev.wait(0.40)
                 continue
 
@@ -1858,8 +1881,35 @@ class BuyPopupMonitor(QThread):
             prev_lbtn, prev_rbtn, prev_ret, prev_spc, prev_esc = lbtn, rbtn, ret, spc, esc
 
             if tracking is None:
-                due = (now - last_scan_ts >= 0.45) or (extra_scan_at > 0 and now >= extra_scan_at)
-                if due:
+                hot = (last_popup_rect is not None and last_emit_ts > 0 and (now - last_emit_ts) < 15.0)
+                due_full = (now - last_scan_ts >= 0.45) or (extra_scan_at > 0 and now >= extra_scan_at)
+                info = None
+                frame = None
+                sig_ok_rect = None
+                if (not due_full) and hot and (now - last_fast_scan_ts >= 0.08):
+                    last_fast_scan_ts = now
+                    px0, py0, px1, py1 = last_popup_rect
+                    pad = 48
+                    rx0 = max(0, px0 - pad)
+                    ry0 = max(0, py0 - pad)
+                    rx1 = min(cr - cl, px1 + pad)
+                    ry1 = min(cb - ct, py1 + pad)
+                    if rx1 > rx0 and ry1 > ry0:
+                        try:
+                            roi = grab_frame_srccopy((cl + rx0, ct + ry0, cl + rx1, ct + ry1))
+                            info = parse_popup_image(roi, rec, allow_downsample=False)
+                        except Exception:
+                            info = None
+                        if info is not None:
+                            frame = roi
+                            sig_ok_rect = info["ok_rect"]
+                            ok_r = info["ok_rect"]
+                            cc_r = info["cc_rect"]
+                            pp_r = info["popup_rect"]
+                            info["ok_rect"] = (ok_r[0] + rx0, ok_r[1] + ry0, ok_r[2] + rx0, ok_r[3] + ry0)
+                            info["cc_rect"] = (cc_r[0] + rx0, cc_r[1] + ry0, cc_r[2] + rx0, cc_r[3] + ry0)
+                            info["popup_rect"] = (pp_r[0] + rx0, pp_r[1] + ry0, pp_r[2] + rx0, pp_r[3] + ry0)
+                elif due_full:
                     last_scan_ts = now
                     extra_scan_at = 0.0
                     try:
@@ -1868,23 +1918,26 @@ class BuyPopupMonitor(QThread):
                     except Exception:
                         info = None
                     if info is not None:
-                        tracking = info
-                        track_sig = _roi_sig(frame, info["ok_rect"])
-                        name_sig = _name_sig(frame, info["ok_rect"])
-                        last_click_rel = None
-                        last_down_rel = None
-                        saw_lbtn_press = False
-                        pressed_confirm = False
-                        pressed_cancel = False
-                        miss_count = 0
-                        first_miss_cur = None
-                        popup_found_wall = time.time()
-                        ever_on_ok = _point_in_rect(cur_rel, info["ok_rect"], pad=12)
-                        last_scan_ts = now
-                        self._log("POPUP_FOUND", "name=%s qty=%d copper=%d ok=%s" % (
-                            info["name"], info["qty"], info["copper"], info["ok_rect"]))
-                        self.status_changed.emit("监控到购买弹窗：%s" % info["name"])
-                        continue
+                        sig_ok_rect = info["ok_rect"]
+                if info is not None:
+                    tracking = info
+                    last_popup_rect = info["popup_rect"]
+                    track_sig = _roi_sig(frame, sig_ok_rect)
+                    name_sig = _name_sig(frame, sig_ok_rect)
+                    last_click_rel = None
+                    last_down_rel = None
+                    saw_lbtn_press = False
+                    pressed_confirm = False
+                    pressed_cancel = False
+                    miss_count = 0
+                    first_miss_cur = None
+                    popup_found_wall = time.time()
+                    ever_on_ok = _point_in_rect(cur_rel, info["ok_rect"], pad=12)
+                    last_scan_ts = now
+                    self._log("POPUP_FOUND", "name=%s qty=%d copper=%d ok=%s" % (
+                        info["name"], info["qty"], info["copper"], info["ok_rect"]))
+                    self.status_changed.emit("监控到购买弹窗：%s" % info["name"])
+                    continue
                 self._stop_ev.wait(0.025)
             else:
                 # 追踪态：每 90ms 只跑轻量双按钮定位（~1-2ms），避免阻塞鼠标采样
@@ -1914,6 +1967,7 @@ class BuyPopupMonitor(QThread):
                             if tracking.get("popup_kind") == "auction"
                             else (pp_r[0] + rx0, pp_r[1] + ry0, pp_r[2] + rx0, pp_r[3] + ry0)
                         )
+                        last_popup_rect = tracking["popup_rect"]
                         if tracking.get("popup_kind") == "auction":
                             continue
                         # 仅当物品名区域像素变化或首帧名字可疑时，重跑 name OCR（防鼠标浮窗遮挡）
@@ -1971,6 +2025,7 @@ class BuyPopupMonitor(QThread):
                         )
                         if miss_count >= 2 or has_action:
                             # 弹窗消失 → 结算是否确定购买
+                            rescue_why = ""
                             confirmed = is_purchase_confirmed(
                                 last_click_rel,
                                 tracking["ok_rect"],
@@ -1984,7 +2039,6 @@ class BuyPopupMonitor(QThread):
                             )
                             if (not confirmed and not pressed_cancel
                                     and tracking["copper"] > 0 and tracking["name"]):
-                                rescue_why = ""
                                 if ever_on_ok:
                                     rescue_why = "ever_on_ok"
                                 elif check_chat_item_hint(
@@ -2003,14 +2057,16 @@ class BuyPopupMonitor(QThread):
                             if confirmed and tracking["copper"] > 0 and tracking["name"]:
                                 wall_ts = time.time()
                                 if not self._is_dup(tracking["name"], tracking["qty"], tracking["copper"], now):
-                                    active = self._refresh_active_role(window_title=fg_title, fg_pid=fg_pid, force=True)
+                                    active = self._active_role
+                                    if active is None:
+                                        active = self._refresh_active_role(window_title=fg_title, fg_pid=fg_pid, force=True)
                                     out = dict(tracking)
                                     out["ts"] = wall_ts
                                     if active:
                                         out["role"] = dict(active)
-                                    out["chat_verified"] = check_chat_item_hint(
-                                        tracking["name"], self._client_root, window_sec=6.0)
+                                    out["chat_verified"] = (rescue_why == "chat_item")
                                     out["win_rect"] = tuple(crect)
+                                    last_emit_ts = time.monotonic()
                                     self._log("EMIT", "name=%s copper=%d role=%s" % (
                                         out["name"], out["copper"], (active or {}).get("name", "")))
                                     self.purchase_detected.emit(out)
@@ -2023,6 +2079,8 @@ class BuyPopupMonitor(QThread):
                             first_miss_cur = None
                             ever_on_ok = False
                             popup_found_wall = 0.0
-                            last_scan_ts = now
+                            last_scan_ts = 0.0
+                            last_fast_scan_ts = 0.0
+                            extra_scan_at = time.monotonic() + 0.08
                             continue
                 self._stop_ev.wait(0.025)

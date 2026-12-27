@@ -269,10 +269,11 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "2.0"
+APP_VER = "2.1"
 
 # 各版本新增/改动的功能页索引（首次打开该版本在左侧导航显示小红点，点击进入一次即消失）
 VERSION_NEW_FEATURES = {
+    "2.1": [18, 0],   # 18=记账小本（交易行/拍团/防重复/添加角色），0=角色绑定（添加角色统一/重加自动解除隐藏）
     "2.0": [18, 6],   # 18=记账小本（购买自动记账/多开PID绑定/悬浮提示/提示音），6=软件设置（开机自启到托盘）
     "1.20": [18, 6],  # 18=记账小本（购买自动记账/折线图），6=软件设置（开机自启到托盘）
 }
@@ -412,8 +413,16 @@ QPushButton#undoBtn { background: #FDF0E4; border: 1px solid rgba(22,19,15,0.12)
 /* 面板：纸白 + 墨线，不要玻璃感 */
 /* 2026-11-26：大框统一米灰 #F0E7DE（同角色页连接面板），框内输入/小框保持背景底色 */
 QFrame#setCard { background: #F0E7DE; border: 1px solid rgba(22,19,15,0.16); border-radius: 12px; }
-QFrame#statBox, QFrame#cmpBox, QFrame#noteBox, QFrame#roleCard {
+QFrame#statBox, QFrame#cmpBox, QFrame#noteBox {
     background: #F7F4ED; border: 1px solid rgba(22,19,15,0.14); border-radius: 10px; }
+QFrame#roleCard, QFrame#tierCard {
+    background: #FBF9F4; border: 1px solid rgba(22,19,15,0.16); border-radius: 12px; }
+QFrame#roleCard:hover, QFrame#tierCard:hover {
+    background: #F5EFE4; border: 1px solid rgba(22,19,15,0.32); }
+QFrame#roleCard[active="true"], QFrame#tierCard[on="true"] {
+    background: #F7F1E5; border: 1px solid rgba(198,166,108,0.88); }
+QFrame#roleCard[active="true"]:hover, QFrame#tierCard[on="true"]:hover {
+    background: #F2E8D6; border: 1px solid rgb(198,166,108); }
 QFrame#noticeBar { background: #F7F4ED; border: 1px solid rgba(22,19,15,0.16); border-radius: 10px; }
 /* 迁移提示条：纸白底配深墨字，浅橙字在这底上看不清 */
 QLabel#noticeIco { color: #B5651D; font-size: 13px; font-weight: 700; }
@@ -5428,6 +5437,7 @@ def draw_ink_icon(p, kind, color, rect, width=None):
         if width is not None and width > 2.5:
             return True
         p.save()
+        p.setPen(QColor(color))
         f = QFont("Segoe UI Emoji")
         f.setPixelSize(max(11, int(round(rect.height() * 0.92))))
         p.setFont(f)
@@ -15489,6 +15499,39 @@ class RoleCardView(QFrame):
         # 14×14 的独立顶层小窗（切到隐元秘鉴页能看到的「一闪而过小弹窗」）。
         self._set_icon(self.lb_school_icon, school_path)
         self._set_icon(self.lb_zili_icon, seniority_path)
+        self.reskin()
+
+    def reskin(self):
+        self.lb_name.setStyleSheet(
+            f"color:{ui_c('#EEF3FA', '#1F2733').name()};"
+            "font-size:14.5px;font-weight:700;background:transparent;")
+        _bgb = lit_accent(31) if LIGHT_UI["on"] else QColor(*GOLD_RGB, 46)
+        self.lb_badge.setStyleSheet(
+            "color:%s;font-size:9.5px;font-weight:700;"
+            "background:%s;border-radius:5px;padding:0 5px;"
+            % (ui_c("#F4DCA2", "#00594F").name(), _bgb.name(QColor.HexArgb)))
+        _sw_txt = ui_c("#D5DFEE", "#5F6C7A").name()
+        _sw_txt_hi = ui_c("#F4DCA2", "#00594F").name()
+        _sw_bd = "rgba(255,255,255,0.24)" if not LIGHT_UI["on"] else "rgba(0,0,0,0.12)"
+        _sw_bd_hi = "rgba(217,185,106,0.72)" if not LIGHT_UI["on"] else "rgba(0,106,96,0.45)"
+        _sw_bg = "rgba(255,255,255,0.11)" if not LIGHT_UI["on"] else "rgba(0,0,0,0.045)"
+        _sw_bg_hi = "rgba(217,185,106,0.22)" if not LIGHT_UI["on"] else "rgba(0,106,96,0.12)"
+        self.btn_switch.setStyleSheet(
+            "QPushButton{background:%s;border:1px solid %s;border-radius:6px;"
+            "color:%s;font-size:10px;font-weight:600;"
+            "padding:0;height:19px;min-height:19px;max-height:19px;}"
+            "QPushButton:hover{background:%s;border-color:%s;color:%s;}"
+            % (_sw_bg, _sw_bd, _sw_txt, _sw_bg_hi, _sw_bd_hi, _sw_txt_hi))
+        self.lb_sub.setStyleSheet(
+            f"color:{ui_c('#B4C0D4', '#5B554C').name()};"
+            "font-size:10.5px;background:transparent;")
+        self.lb_pts.setStyleSheet(
+            f"color:{ui_c('#E5C675', '#006A60').name()};"
+            "font-size:14px;font-weight:700;background:transparent;")
+        self.lb_pct.setStyleSheet(
+            f"color:{ui_c('#BAC6D8', '#5B554C').name()};"
+            "font-size:10.5px;background:transparent;")
+        self.update()
 
     @staticmethod
     def _set_icon(lb, path):
@@ -15631,9 +15674,12 @@ class TierCard(QFrame):
         r1.addWidget(self.lb_pct)
         v.addLayout(r1)
 
+        self._tag_labels = []
+        self._val_labels = []
         self.lb_cnt = self._row(v, "数目")
         self.lb_pts = self._row(v, "资历")
         v.addStretch(1)
+        self.reskin()
 
     def _row(self, lay, tag):
         r = QHBoxLayout()
@@ -15642,16 +15688,29 @@ class TierCard(QFrame):
         # 12-06：原来 #6B7689/#5B554C + 9.5px 在深/浅底上都糊成一团，用户圈图说看不清。
         # 标签提到 11px、颜色换成中高对比的灰蓝/暖灰，和数值拉开但不抢眼。
         t.setFixedWidth(26)
-        t.setStyleSheet(f"color:{ui_c('#AFBBD0', '#6B6455').name()};font-size:11px;"
-                        "background:transparent;")
         val = QLabel("—")
-        val.setStyleSheet(f"color:{ui_c('#E4ECF8', '#233530').name()};font-size:11.5px;"
-                          "background:transparent;")
+        self._tag_labels.append(t)
+        self._val_labels.append(val)
         r.addWidget(t)
         r.addWidget(val)
         r.addStretch(1)
         lay.addLayout(r)
         return val
+
+    def reskin(self):
+        self.lb_title.setStyleSheet(
+            f"color:{ui_c('#EEF3FA', '#1F2733').name()};font-size:12.5px;"
+            "font-weight:700;background:transparent;")
+        self.lb_pct.setStyleSheet(
+            f"color:{ui_c('#E5C675', '#006A60').name()};font-size:12.5px;"
+            "font-weight:700;background:transparent;")
+        tag_c = ui_c('#B8C4D8', '#6B6455').name()
+        val_c = ui_c('#EEF3FA', '#233530').name()
+        for t in self._tag_labels:
+            t.setStyleSheet(f"color:{tag_c};font-size:11px;background:transparent;")
+        for val in self._val_labels:
+            val.setStyleSheet(f"color:{val_c};font-size:11.5px;background:transparent;")
+        self.update()
 
     def set_stat(self, done=None, total=None, got_pts=None, all_pts=None):
         # 2026-11-21 按要求：分类卡片不再弹悬停提示
@@ -15767,6 +15826,13 @@ class RoleWall(QWidget):
             else:
                 card.set_stat()
 
+    def reskin(self):
+        """换肤时重刷角色卡与三栏成就卡的内联文字色。"""
+        for card in getattr(self, "tiers", {}).values():
+            card.reskin()
+        if self.card is not None:
+            self.card.reskin()
+
     def set_tier_on(self, key=""):
         """把某一栏标成「正在筛」，其余取消"""
         for k, card in getattr(self, "tiers", {}).items():
@@ -15824,6 +15890,9 @@ class RoleWall(QWidget):
         self.card = c
         self.card_box.addWidget(c)
         c.set_active(True)
+        _win = self.window()
+        if _win is not None and hasattr(_win, "_apply_bg_skin_overlay_styles"):
+            _win._apply_bg_skin_overlay_styles(c)
         c.lb_badge.hide()               # 只有一张卡，「当前」角标是废话
         # 两个号以上才给「切换角色」按钮；2026-12-21 起只有点这个按钮才弹切换菜单
         c.set_switchable(len(self.roles) > 1)
@@ -21913,6 +21982,43 @@ from pages.char_page import (
 _bind_char_page_host(sys.modules[__name__])
 
 
+class _DialogTaskbarMinimizeFilter:
+    """Win32 原生消息过滤器：有模态弹窗时点击任务栏图标最小化整个应用（而非失效无响应）。"""
+
+    def __new__(cls, win):
+        if sys.platform != "win32":
+            return None
+        from PySide6.QtCore import QAbstractNativeEventFilter
+
+        class _Impl(QAbstractNativeEventFilter):
+            def __init__(self, target_win):
+                super().__init__()
+                self._win = target_win
+
+            def nativeEventFilter(self, eventType, message):
+                try:
+                    if eventType != b"windows_generic_MSG" or not _qt_alive(self._win):
+                        return False, 0
+                    import ctypes.wintypes
+                    msg = ctypes.wintypes.MSG.from_address(int(message))
+                    # WM_SYSCOMMAND = 0x0112, SC_MINIMIZE = 0xF020
+                    if msg.message == 0x0112 and (msg.wParam & 0xFFF0) == 0xF020:
+                        main_hwnd = int(self._win.winId())
+                        h = int(msg.hWnd or 0)
+                        if h and h != main_hwnd:
+                            u = ctypes.windll.user32
+                            # GW_OWNER = 4
+                            if int(u.GetWindow(h, 4) or 0) == main_hwnd:
+                                # SW_MINIMIZE = 6
+                                u.ShowWindow(main_hwnd, 6)
+                                return True, 0
+                except Exception:
+                    pass
+                return False, 0
+
+        return _Impl(win)
+
+
 class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, BoxPageMixin, CharPageMixin, QMainWindow):
     def __init__(self, auto_locate=True):
         super().__init__()
@@ -21921,6 +22027,9 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         _qapp = QApplication.instance()
         if _qapp is not None:
             _qapp.installEventFilter(self)
+            self._dlg_min_filter = _DialogTaskbarMinimizeFilter(self)
+            if self._dlg_min_filter is not None:
+                _qapp.installNativeEventFilter(self._dlg_min_filter)
         self.setWindowTitle(f"{APP_NAME_CN} v{APP_VER}")
         # WindowMinimizeButtonHint 不能省：无边框窗口少了它会丢掉原生
         # WS_MINIMIZEBOX 样式，Windows 任务栏点图标就不会最小化/还原。
@@ -22400,6 +22509,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             old.deleteLater()
         setattr(self, attr, pg)
         self._pages_built.add(i)
+        self._apply_bg_skin_overlay_styles(pg)
         self._relock_heights(pg)
         QTimer.singleShot(0, functools.partial(self._relock_heights, pg))
         return pg
@@ -23851,6 +23961,35 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         if manual or not self._upd_snoozed(ver):
             self._upd_ask(man)
 
+    @staticmethod
+    def _format_update_notes_lines(notes):
+        """把更新说明格式化为逐条编号、独立成行的列表（彻底避免挤成一团）。"""
+        raw = str(notes or "").strip()
+        if not raw:
+            return []
+        # 统一换行符，并把挤在同一行的「1. ... 2. ...」或「1、... 2、...」先拆开
+        parts = []
+        for ln in re.split(r"\r?\n+", raw):
+            s = ln.strip()
+            if not s:
+                continue
+            segs = re.split(r"\s+(?=\d+[.、．\)]\s*)", s)
+            for seg in segs:
+                t = seg.strip()
+                if t:
+                    parts.append(t)
+        if not parts:
+            return []
+        # 去掉多余前导项目符号；若 >=2 条且未带数字编号则自动补 1. / 2. / 3.
+        cleaned = [re.sub(r"^[•·\-–—\*]\s*", "", p).strip() for p in parts]
+        cleaned = [p for p in cleaned if p]
+        if not cleaned:
+            return []
+        has_num = all(bool(re.match(r"^\d+[.、．\)]", p)) for p in cleaned)
+        if len(cleaned) >= 2 and not has_num:
+            return ["%d. %s" % (i + 1, p) for i, p in enumerate(cleaned)]
+        return cleaned
+
     def _upd_ask(self, man):
         ver = str(man.get("ver") or "")
         lines = [
@@ -23859,9 +23998,10 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             % (jx3_updater.human_size(man.get("size")) or "大小未知"),
             "令牌、皮肤、成就缓存都不会动。",
         ]
-        notes = str(man.get("notes") or "").strip()
-        if notes:
-            lines.append("更新内容：" + notes)
+        note_lines = self._format_update_notes_lines(man.get("notes"))
+        if note_lines:
+            lines.append("更新内容：")
+            lines.extend(note_lines)
         # 「七天不提醒」：勾上就 7 天内不再弹这个版本，7 天后照常提醒；
         # 不勾就只跳过这一次，下次启动还会问
         chk = QCheckBox("七天内不再提醒")
@@ -24016,44 +24156,139 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             b.setIcon(QIcon(pm))
 
     # ── 换肤 ────────────────────────────────────────
-    def _apply_bg_skin_overlay_styles(self):
-        """仅局部刷新 sideBar 与 setCard 的底图透明/半透明样式，避免触发 760ms+ 全局 QSS 重建。"""
+    def _apply_bg_skin_overlay_styles(self, root=None):
+        """仅局部刷新 sideBar、setCard 与 ledgerCard 的底图透明/半透明样式，避免触发 760ms+ 全局 QSS 重建。"""
         sk = skin_of(CUR_SKIN["key"]) or {}
         light = is_light_skin(sk)
         has_bg = bool(SCHOOL_BG.get("key"))
-        sb = getattr(self, "sidebar", None)
-        if sb is not None and _qt_alive(sb):
-            if has_bg:
-                sb_qss = (
-                    "QFrame#sideBar { background: transparent; }"
-                    if light else
-                    "QFrame#sideBar { background: rgba(30,27,23,0.42); }"
-                )
-            else:
-                sb_bg = str(sk.get("nav_bg") or ("#EDE6DC" if light else "#26231F"))
-                sb_qss = f"QFrame#sideBar {{ background: {sb_bg}; }}"
-            sb.setStyleSheet(sb_qss)
+        if root is None:
+            sb = getattr(self, "sidebar", None)
+            if sb is not None and _qt_alive(sb):
+                if has_bg:
+                    sb_qss = (
+                        "QFrame#sideBar { background: transparent; }"
+                        if light else
+                        "QFrame#sideBar { background: rgba(30,27,23,0.42); }"
+                    )
+                else:
+                    sb_bg = str(sk.get("nav_bg") or ("#EDE6DC" if light else "#26231F"))
+                    sb_qss = f"QFrame#sideBar {{ background: {sb_bg}; }}"
+                sb.setStyleSheet(sb_qss)
 
-        # 仅刷新当前已建的 setCard（只改背景与圆角，不动输入框/弹窗对比度）
+        # 仅刷新目标范围内的 setCard / ledgerCard（只改背景与圆角，不动输入框/弹窗对比度）
         if has_bg:
             if light:
                 _has_white = _has_sect_white()
                 _rgb = _white_card_rgb() if _has_white else (240, 231, 222)
                 _a = (_white_card_alpha() / 255.0) if _has_white else (
                     0.73 if _sect_light_path(SCHOOL_BG.get("key")) else 0.82)
-                card_qss = f"QFrame#setCard {{ background: rgba({_rgb[0]},{_rgb[1]},{_rgb[2]},{_a}); }}"
+                _conn_a = 0.62 if _has_white else min(_a, 0.76)
+                card_qss = (
+                    f"QFrame#setCard {{ background: rgba({_rgb[0]},{_rgb[1]},{_rgb[2]},{_a});"
+                    " border: 1px solid rgba(22,19,15,0.14); }"
+                )
+                conn_qss = (
+                    f"QFrame#setCard[connPanel=\"1\"] {{ background: rgba({_rgb[0]},{_rgb[1]},{_rgb[2]},{_conn_a}) !important;"
+                    " border: 1px solid rgba(22,19,15,0.14); }"
+                )
+                ledger_qss = (
+                    f"QFrame#ledgerCard {{ background: rgba({_rgb[0]},{_rgb[1]},{_rgb[2]},{_a});"
+                    " border: 1px solid rgba(22,19,15,0.14); border-radius: 12px; }"
+                )
+                _gr = int(_rgb[0] * 0.86 + 198 * 0.14)
+                _gg = int(_rgb[1] * 0.86 + 166 * 0.14)
+                _gb = int(_rgb[2] * 0.86 + 108 * 0.14)
+                role_tier_qss = (
+                    f"QFrame#roleCard, QFrame#tierCard {{ background: rgba({_rgb[0]},{_rgb[1]},{_rgb[2]},0.94);"
+                    " border: 1px solid rgba(22,19,15,0.34); border-radius: 12px; }"
+                    f"QFrame#roleCard:hover, QFrame#tierCard:hover {{ background: rgba({_rgb[0]},{_rgb[1]},{_rgb[2]},0.98);"
+                    " border: 1px solid rgba(22,19,15,0.52); }"
+                    f"QFrame#roleCard[active=\"true\"], QFrame#tierCard[on=\"true\"] {{ background: rgba({_gr},{_gg},{_gb},0.97);"
+                    " border: 1px solid rgba(198,166,108,0.92); }"
+                    f"QFrame#roleCard[active=\"true\"]:hover, QFrame#tierCard[on=\"true\"]:hover {{ background: rgba({_gr},{_gg},{_gb},1.0);"
+                    " border: 1px solid rgb(198,166,108); }"
+                )
             else:
                 card_qss = (
                     "QFrame#setCard { background: rgba(32,29,24,0.40);"
                     " border: 1px solid rgba(237,229,214,0.15);"
                     " border-top-color: rgba(237,229,214,0.26); border-radius: 14px; }"
                 )
+                conn_qss = (
+                    "QFrame#setCard[connPanel=\"1\"] { background: rgba(32,29,24,0.40) !important;"
+                    " border: 1px solid rgba(237,229,214,0.15);"
+                    " border-top-color: rgba(237,229,214,0.26); border-radius: 14px; }"
+                )
+                ledger_qss = (
+                    "QFrame#ledgerCard { background: rgba(32,29,24,0.40);"
+                    " border: 1px solid rgba(237,229,214,0.15);"
+                    " border-top-color: rgba(237,229,214,0.26); border-radius: 12px; }"
+                )
+                role_tier_qss = (
+                    "QFrame#roleCard { background: rgba(18,20,28,0.62); border: 1px solid rgba(255,255,255,0.14); border-radius: 12px; }"
+                    "QFrame#roleCard:hover { background: rgba(24,27,38,0.72); border: 1px solid rgba(217,185,106,0.52); }"
+                    "QFrame#roleCard[active=\"true\"] { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(42,36,26,0.76),stop:1 rgba(20,22,30,0.68)); border: 1px solid rgba(217,185,106,0.82); }"
+                    "QFrame#tierCard { background: rgba(18,20,28,0.58); border: 1px solid rgba(255,255,255,0.14); border-radius: 12px; }"
+                    "QFrame#tierCard:hover { background: rgba(24,27,38,0.68); border: 1px solid rgba(217,185,106,0.42); }"
+                    "QFrame#tierCard[on=\"true\"] { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(46,38,26,0.78),stop:1 rgba(22,24,32,0.70)); border: 1px solid rgba(217,185,106,0.86); }"
+                )
         else:
-            card_qss = ""
-        for card in self.findChildren(QFrame, "setCard"):
+            # 切回无门派底图时不能只清空成 ""：如果启动时带了门派底图，
+            # 全局 QSS 里仍残留门派淡染色，必须显式写回当前皮肤默认卡片底色。
+            if light:
+                card_qss = "QFrame#setCard { background: #F0E7DE; border: 1px solid rgba(22,19,15,0.16); border-radius: 12px; }"
+                conn_qss = 'QFrame#setCard[connPanel="1"] { background: #F0E7DE !important; border: 1px solid rgba(22,19,15,0.16); border-radius: 12px; }'
+                role_tier_qss = (
+                    "QFrame#roleCard, QFrame#tierCard { background: #FBF9F4; border: 1px solid rgba(22,19,15,0.16); border-radius: 12px; }"
+                    "QFrame#roleCard:hover, QFrame#tierCard:hover { background: #F5EFE4; border: 1px solid rgba(22,19,15,0.32); }"
+                    "QFrame#roleCard[active=\"true\"], QFrame#tierCard[on=\"true\"] { background: #F7F1E5; border: 1px solid rgba(198,166,108,0.88); }"
+                    "QFrame#roleCard[active=\"true\"]:hover, QFrame#tierCard[on=\"true\"]:hover { background: #F2E8D6; border: 1px solid rgb(198,166,108); }"
+                )
+            else:
+                card_qss = "QFrame#setCard { background: #27241F; border: 1px solid rgba(237,229,214,0.16); border-radius: 12px; }"
+                conn_qss = 'QFrame#setCard[connPanel="1"] { background: #27241F !important; border: 1px solid rgba(237,229,214,0.16); border-radius: 12px; }'
+                role_tier_qss = (
+                    "QFrame#roleCard { background: #27241F; border: 1px solid rgba(237,229,214,0.14); border-radius: 12px; }"
+                    "QFrame#roleCard:hover { background: #2F2B25; border: 1px solid rgba(217,185,106,0.48); }"
+                    "QFrame#roleCard[active=\"true\"] { background: #2E2920; border: 1px solid rgba(217,185,106,0.80); }"
+                    "QFrame#tierCard { background: #25221D; border: 1px solid rgba(237,229,214,0.14); border-radius: 12px; }"
+                    "QFrame#tierCard:hover { background: #2D2923; border: 1px solid rgba(217,185,106,0.40); }"
+                    "QFrame#tierCard[on=\"true\"] { background: #2E2920; border: 1px solid rgba(217,185,106,0.84); }"
+                )
+            _pal = sk.get("pal") or {}
+            _c_field = _pal.get("C_FIELD") or ("#FBF9F4" if light else "#27241F")
+            _c_line = _pal.get("C_LINE") or ("rgba(22,19,15,0.16)" if light else "rgba(237,229,214,0.16)")
+            ledger_qss = f"QFrame#ledgerCard {{ background: {_c_field}; border: 1px solid {_c_line}; border-radius: 12px; }}"
+        scope = root if root is not None else self
+        set_cards = list(scope.findChildren(QFrame, "setCard"))
+        if isinstance(scope, QFrame) and scope.objectName() == "setCard":
+            set_cards.insert(0, scope)
+        for card in set_cards:
             try:
-                if card.styleSheet() != card_qss:
-                    card.setStyleSheet(card_qss)
+                q = conn_qss if str(card.property("connPanel") or "") == "1" else card_qss
+                if card.styleSheet() != q:
+                    card.setStyleSheet(q)
+            except Exception:
+                pass
+        ledger_cards = list(scope.findChildren(QFrame, "ledgerCard"))
+        if isinstance(scope, QFrame) and scope.objectName() == "ledgerCard":
+            ledger_cards.insert(0, scope)
+        for card in ledger_cards:
+            try:
+                if str(card.property("popup") or "") == "1":
+                    continue
+                if card.styleSheet() != ledger_qss:
+                    card.setStyleSheet(ledger_qss)
+            except Exception:
+                pass
+        rt_cards = (list(scope.findChildren(QFrame, "roleCard"))
+                    + list(scope.findChildren(QFrame, "tierCard")))
+        if isinstance(scope, QFrame) and scope.objectName() in ("roleCard", "tierCard"):
+            rt_cards.insert(0, scope)
+        for card in rt_cards:
+            try:
+                if card.styleSheet() != role_tier_qss:
+                    card.setStyleSheet(role_tier_qss)
             except Exception:
                 pass
 
@@ -24086,6 +24321,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             self._src_icons()            # 各页「魔盒原站」入口的图标色跟着皮肤走
             self._pd_table_reskin()       # 挂件表有自己的一份 QSS，得单独重刷
             self._snap_reskin()           # 茗伊快照表格/页签配色也写死在页面里，换肤重刷
+            if getattr(self, "role_wall", None) is not None:
+                self.role_wall.reskin()   # 隐元秘鉴顶部角色卡与三栏成就卡换肤重刷字色
             self._nav_toggle_reskin()     # 侧栏缩放按钮与分组头字色跟皮肤同步
             self._apply_bg_skin_overlay_styles()
             if getattr(self, "ledger_ready", False):
@@ -24337,6 +24574,12 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             # ChildAdded…），这里真正关心的只有按下、松开、滚轮三种。先把类型
             # 挡掉，别让每个无关事件都跑一遍下面的 getattr/isinstance 判断链。
             _t = ev.type()
+            if _t == QEvent.Show and obj is not self and isinstance(obj, QDialog):
+                try:
+                    if obj.isWindow():
+                        self._enable_window_taskbar_minimize(obj)
+                except Exception:
+                    pass
             if (_t == QEvent.MouseMove or _t == QEvent.Leave) and getattr(self, "rank_view", None) is not None and obj is self.rank_view.viewport():
                 if _t == QEvent.MouseMove:
                     _p = ev.position().toPoint()
@@ -31429,7 +31672,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         ("mentor", "师徒", False),
         ("snap_time", "快照时间", False),
     )
-    SNAP_TABS = ("角色统计", "背包统计", "装备统计", "秘境统计", "任务统计", "奇遇统计")
+    SNAP_TABS = ("角色统计", "背包统计", "装备统计", "秘境统计", "任务统计", "奇遇统计", "百战信息")
     # 秘境统计页固定信息列（秘境列按数据动态生成，见 _dg_dungeon_ids）。
     DG_BASE_COLS = (
         ("name", "名字"),
@@ -31829,7 +32072,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             elif t == "任务统计":
                 self.snap_stack.addWidget(self._build_page_taskstat())
             else:
-                ph = QLabel('「%s」先留空' % t)
+                ph = QLabel('「%s」敬请期待' % t)
                 ph.setObjectName('hint')
                 ph.setAlignment(Qt.AlignCenter)
                 self.snap_stack.addWidget(ph)
@@ -32110,6 +32353,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         tip.setObjectName('hint')
         fh.addWidget(tip)
         v.addLayout(fh)
+        self._task_apply_style()
         return pg
 
     def _task_apply_style(self):
@@ -32124,10 +32368,17 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             "QTableWidget#snapTable::item{padding:2px 4px;color:%s;"
             "border-bottom:1px solid %s;}"
             "QTableWidget#snapTable::item:selected{background:%s;color:%s;}"
+            "QTableWidget#snapTable QHeaderView{background:transparent;}"
             "QTableWidget#snapTable QHeaderView::section{background:transparent;"
             "border:none;border-bottom:1px solid %s;color:%s;"
             "font-size:11px;font-weight:700;padding:7px 4px;}"
+            "QScrollBar:vertical{width:7px;background:transparent;margin:2px 1px;}"
+            "QScrollBar::handle:vertical{background:rgba(128,128,128,0.28);"
+            "border-radius:3px;min-height:30px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
             % (fg, fg, line, sel, fg, line, sub))
+        t.viewport().setAutoFillBackground(False)
+        t.viewport().setStyleSheet("background:transparent;")
         QTimer.singleShot(0, self._task_fit_columns)
 
     def _task_refresh(self):
@@ -34240,6 +34491,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             self._bag_refresh()
         if name == "任务统计" and not getattr(self, "_task_loaded", False):
             self._task_refresh()
+            self._task_apply_style()
 
     def _snap_menu_style(self):
         m = QMenu(self)
@@ -37400,16 +37652,17 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
     def _on_bg_skin_pick(self, name):
         """选了门派皮肤：保留已解码底图缓存 + 局部刷新样式，告别 760ms+ 全局 QSS 重建卡顿。"""
         name = str(name or "")
+        prev_bg = str(SCHOOL_BG.get("key") or "")
+        had_bg = bool(prev_bg) or bool(getattr(self, "_last_bg_skin_key", ""))
         SCHOOL_BG["key"] = name
         self.cfg["bg_skin"] = name
         self._save_cfg()
-        had_bg = bool(getattr(self, "_last_bg_skin_key", ""))
         _SECT_LAYER_FLAG.clear()
         self._last_bg_skin_key = name
         self.setUpdatesEnabled(False)
         try:
+            self._apply_bg_skin_overlay_styles()
             if bool(name) != had_bg:
-                self._apply_bg_skin_overlay_styles()
                 self._pd_table_reskin()
                 QTimer.singleShot(0, self._relock_heights)
         finally:
@@ -39341,6 +39594,25 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         super().resizeEvent(e)
         self._on_content_area_resized()
 
+    def _enable_window_taskbar_minimize(self, win):
+        """为指定顶层窗口/无边框弹窗补上 WS_MINIMIZEBOX（与 WS_SYSMENU），确保点任务栏图标能最小化。"""
+        if sys.platform != "win32" or win is None:
+            return
+        try:
+            hwnd = int(win.winId())
+            GWL_STYLE = -16
+            WS_MINIMIZEBOX = 0x00020000
+            WS_SYSMENU = 0x00080000
+            u = ctypes.windll.user32
+            style = u.GetWindowLongW(hwnd, GWL_STYLE)
+            want = style | WS_MINIMIZEBOX | WS_SYSMENU
+            if want != style:
+                u.SetWindowLongW(hwnd, GWL_STYLE, want)
+                # SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED
+                u.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
+        except Exception:
+            pass
+
     def _enable_taskbar_minimize(self):
         """补上原生 WS_MINIMIZEBOX 样式（Qt 兜底）。
 
@@ -39348,17 +39620,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         任务栏点图标时便不会发出最小化/还原请求；消息都没有，重写
         nativeEvent 拦 WM_SYSCOMMAND 是没用的，必须从窗口样式上补。
         """
-        if sys.platform != "win32":
-            return
-        try:
-            hwnd = int(self.winId())
-            GWL_STYLE, WS_MINIMIZEBOX = -16, 0x00020000
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_STYLE)
-            if not (style & WS_MINIMIZEBOX):
-                ctypes.windll.user32.SetWindowLongW(
-                    hwnd, GWL_STYLE, style | WS_MINIMIZEBOX)
-        except Exception:
-            pass
+        self._enable_window_taskbar_minimize(self)
 
     # ── 关闭按钮：隐藏到托盘 / 直接退出 ────────────────────
     def _ensure_tray(self):
@@ -40253,38 +40515,38 @@ QPushButton#miniBtn:checked {{
 }}
 
 QFrame#roleCard {{
-    background: rgba(255,255,255,0.045);
-    border: 1px solid rgba(255,255,255,0.09);
+    background: rgba(18,20,28,0.62);
+    border: 1px solid rgba(255,255,255,0.14);
     border-radius: 12px;
 }}
 QFrame#roleCard:hover {{
-    background: rgba(255,255,255,0.085);
-    border: 1px solid rgba(217,185,106,0.45);
+    background: rgba(24,27,38,0.72);
+    border: 1px solid rgba(217,185,106,0.52);
 }}
 QFrame#roleCard[active="true"] {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                stop:0 rgba(217,185,106,0.17), stop:1 rgba(217,185,106,0.05));
-    border: 1px solid rgba(217,185,106,0.78);
+                stop:0 rgba(42,36,26,0.76), stop:1 rgba(20,22,30,0.68));
+    border: 1px solid rgba(217,185,106,0.82);
 }}
 
 QFrame#tierCard {{
-    background: rgba(255,255,255,0.035);
-    border: 1px solid rgba(255,255,255,0.075);
+    background: rgba(18,20,28,0.58);
+    border: 1px solid rgba(255,255,255,0.14);
     border-radius: 12px;
 }}
 QFrame#tierCard:hover {{
-    background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(217,185,106,0.32);
+    background: rgba(24,27,38,0.68);
+    border: 1px solid rgba(217,185,106,0.42);
 }}
 QFrame#tierCard[on="true"] {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                stop:0 rgba(217,185,106,0.22), stop:1 rgba(217,185,106,0.07));
-    border: 1px solid rgba(217,185,106,0.82);
+                stop:0 rgba(46,38,26,0.78), stop:1 rgba(22,24,32,0.70));
+    border: 1px solid rgba(217,185,106,0.86);
 }}
 QFrame#tierCard[on="true"]:hover {{
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                stop:0 rgba(217,185,106,0.28), stop:1 rgba(217,185,106,0.10));
-    border: 1px solid rgba(217,185,106,0.92);
+                stop:0 rgba(54,44,28,0.84), stop:1 rgba(26,28,38,0.76));
+    border: 1px solid rgba(217,185,106,0.95);
 }}
 QPushButton#tierChip {{
     background: rgba(217,185,106,0.16);
@@ -40982,6 +41244,12 @@ def build_qss(skin=None):
         s = s.replace(
             'QFrame#setCard[connPanel="1"] { background: #27241F !important; }',
             'QFrame#setCard[connPanel="1"] { background: rgba(32,29,24,0.40) !important; }')
+        s += (
+            "\nQFrame#ledgerCard { background: rgba(32,29,24,0.40);"
+            " border: 1px solid rgba(237,229,214,0.15);"
+            " border-top-color: rgba(237,229,214,0.26); border-radius: 12px; }\n"
+            "QFrame#ledgerCard[popup=\"1\"] { background: #27241F; }\n"
+        )
         s = s.replace(
             "QFrame#connField { background: #37322A !important; }",
             "QFrame#connField { background: rgba(56,50,42,0.74) !important; }")
@@ -41061,6 +41329,12 @@ def build_qss(skin=None):
                          int(_cg * 0.86 + 166 * 0.14),
                          int(_cb * 0.86 + 108 * 0.14))
         s += f"""
+/* 门派底图：记账小本卡片与大卡片保持一致的半透明纸面（弹窗保持不透明） */
+QFrame#ledgerCard {{
+    background: rgba({_cr},{_cg},{_cb},{_card_a});
+    border: 1px solid rgba(22,19,15,0.14); border-radius: 12px; }}
+QFrame#ledgerCard[popup="1"] {{
+    background: #FBF9F4; }}
 /* 门派底图：信息卡必须有不透明卡面，否则灰字糊进底图 */
 QFrame#roleCard, QFrame#tierCard {{
     background: rgba({_cr},{_cg},{_cb},0.94);

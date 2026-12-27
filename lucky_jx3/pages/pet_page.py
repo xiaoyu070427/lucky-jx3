@@ -1288,8 +1288,8 @@ class PetPageMixin:
         except Exception:
             return None
 
-    def _pet_ocr_ensure_pack(self):
-        """确保宠物 OCR 扩展包（numpy + onnxruntime + 模型）就绪；缺失时按需从 GitHub 下载。"""
+    def _pet_ocr_ensure_pack(self, feature="秘鉴识别"):
+        """确保离线文字识别（OCR）扩展包（numpy + onnxruntime + 模型）就绪；缺失时按需从 GitHub 下载。"""
         self._pet_ocr_inject_pack()
         try:
             import numpy  # noqa: F401
@@ -1300,10 +1300,11 @@ class PetPageMixin:
         except Exception:
             pass
 
+        other = "宠物秘鉴识别" if feature == "监控购买" else "监控购买"
         ans = QMessageBox.question(
-            self, "下载宠物识别扩展包",
-            "首次使用「秘鉴识别」需要下载离线 OCR 扩展包（约 37 MB，含模型与运行库）。\n"
-            "仅需下载一次，后续软件升级无需重复下载。是否立即下载？")
+            self, "下载离线识别扩展包",
+            f"首次使用「{feature}」需要下载离线文字识别（OCR）扩展包（约 37 MB，含识别模型与运行库）。\n"
+            f"该扩展包与「{other}」共用，仅需下载一次，后续软件升级无需重复下载。是否立即下载？")
         if ans != QMessageBox.Yes:
             return None
 
@@ -1316,8 +1317,8 @@ class PetPageMixin:
         tmp_zip = pack_dir / "pet-ocr-pack-win64.zip.tmp"
 
         from PySide6.QtWidgets import QProgressDialog
-        prog = QProgressDialog("正在下载宠物识别扩展包…", "取消", 0, 100, self)
-        prog.setWindowTitle("下载宠物识别扩展包")
+        prog = QProgressDialog("正在下载离线识别扩展包…", "取消", 0, 100, self)
+        prog.setWindowTitle("下载离线识别扩展包")
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(0)
         prog.setValue(0)
@@ -1387,7 +1388,7 @@ class PetPageMixin:
             if state["err"] != "已取消下载":
                 QMessageBox.warning(
                     self, "下载失败",
-                    "宠物识别扩展包下载失败：%s\n请检查网络后重试。" % state["err"])
+                    "离线识别扩展包下载失败：%s\n请检查网络后重试。" % state["err"])
             return None
 
         self._pet_ocr_inject_pack()
@@ -1398,7 +1399,7 @@ class PetPageMixin:
             pet_ocr.find_model()
             return pet_ocr
         except Exception as e:
-            QMessageBox.warning(self, "宠物识别不可用", "扩展包解压后加载失败：%s" % e)
+            QMessageBox.warning(self, "识别组件不可用", "离线识别扩展包解压后加载失败：%s" % e)
             return None
 
     def _pet_ocr_start(self):

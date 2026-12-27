@@ -816,8 +816,10 @@ class BootSplash(QWidget):
                 rnd.random(),
             ))
 
-        # 预加载精修纯净实墨漩涡 Logo（256px 供平滑旋转缩放）
-        self._logo_img = _h().render_app_icon_art(256)
+        # 预加载精修纯净实墨漩涡 Logo（优先直接读 icon_art.png，避免命中 icon_small[256] 纯白底盘）
+        self._logo_img = _h()._icon_art_image()
+        if not self._logo_img.isNull() and (self._logo_img.width() != 256 or self._logo_img.height() != 256):
+            self._logo_img = self._logo_img.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         if self._logo_img.isNull():
             self._logo_img = _h().render_app_icon(256)
         self._logo_pm = QPixmap.fromImage(self._logo_img)
@@ -936,13 +938,16 @@ class BootSplash(QWidget):
         p.setPen(QPen(QColor("#F4B5AD"), 1.1))
         p.drawRoundedRect(QRectF(-sw / 2.0 + 2.6, -sh / 2.0 + 2.6, sw - 5.2, sh - 5.2), 2.5, 2.5)
 
-        # 印文（读取当前版本号）
-        ver = str(getattr(_h(), "APP_VER", "2.0") or "2.0")
+        # 印文（读取当前版本号，动态转中文大写如 2.1 -> 贰壹）
+        ver = str(getattr(_h(), "APP_VER", "2.1") or "2.1")
+        _cn_map = "零壹贰叁肆伍陆柒捌玖"
+        _digits = [ch for ch in ver if ch.isdigit()][:2]
+        _cn_ver = "".join(_cn_map[int(ch)] for ch in _digits) if _digits else "贰壹"
         p.setPen(QColor("#FFFAF5"))
         f_cn = _h()._splash_kai_font(10, True)
         f_cn.setPixelSize(11)
         p.setFont(f_cn)
-        p.drawText(QRectF(-sw / 2.0, -sh / 2.0 + 3.0, sw, 18.0), Qt.AlignCenter, "贰零")
+        p.drawText(QRectF(-sw / 2.0, -sh / 2.0 + 3.0, sw, 18.0), Qt.AlignCenter, _cn_ver)
         f_v = QFont("Segoe UI")
         f_v.setPixelSize(10)
         f_v.setBold(True)
