@@ -67,6 +67,12 @@ def _clean_entry(e):
     src = str(e.get("src") or "").strip()
     if src:
         out["src"] = src
+    try:
+        upd = float(e.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        upd = 0.0
+    if upd > 0:
+        out["updated_at"] = upd
     return out
 
 
@@ -97,6 +103,46 @@ def _clean_book(b):
     hd = b.get("sys_hidden")
     if isinstance(hd, list) and hd:
         out["sys_hidden"] = sorted({str(x).strip() for x in hd if str(x).strip()})
+    hd_at = b.get("sys_hidden_at")
+    if isinstance(hd_at, dict) and hd_at:
+        clean_at = {}
+        for k, v in hd_at.items():
+            sk = str(k).strip()
+            if not sk:
+                continue
+            try:
+                tv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if tv > 0:
+                clean_at[sk] = tv
+        if clean_at:
+            out["sys_hidden_at"] = clean_at
+    try:
+        hc = float(b.get("sys_hidden_cleared_at") or 0)
+    except (TypeError, ValueError):
+        hc = 0.0
+    if hc > 0:
+        out["sys_hidden_cleared_at"] = hc
+    dels = b.get("deleted_ids")
+    if isinstance(dels, dict) and dels:
+        clean_dels = {}
+        for k, v in dels.items():
+            sk = str(k).strip()
+            if not sk:
+                continue
+            try:
+                tv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if tv > 0:
+                clean_dels[sk] = tv
+        if len(clean_dels) > 2000:
+            # 仅保留最近 2000 条墓碑，避免文件无限膨胀
+            top = sorted(clean_dels.items(), key=lambda kv: kv[1], reverse=True)[:2000]
+            clean_dels = dict(top)
+        if clean_dels:
+            out["deleted_ids"] = clean_dels
     return out
 
 
@@ -204,19 +250,26 @@ def hide_sys_entries(data, role_key, sys_ids, name="", server=""):
         return 0
     book = ensure_role(data, role_key, name=name, server=server)
     hd = set(str(x) for x in (book.get("sys_hidden") or []))
+    hd_at = book.setdefault("sys_hidden_at", {})
+    now = time.time()
     before = len(hd)
-    hd.update(ids)
+    for sid in ids:
+        hd.add(sid)
+        if isinstance(hd_at, dict):
+            hd_at[sid] = now
     book["sys_hidden"] = sorted(hd)
     return len(hd) - before
 
 
 def restore_sys_hidden(data, role_key):
-    """恢复该角色所有已隐藏的系统记录。"""
+    """恢复该角色所有已隐藏的系统记录，并记录恢复时间戳供多端云同步解除旧隐藏。"""
     book = (data.get("books") or {}).get(str(role_key)) if isinstance(data, dict) else None
     if not isinstance(book, dict):
         return 0
     n = len(book.get("sys_hidden") or [])
     book["sys_hidden"] = []
+    book["sys_hidden_at"] = {}
+    book["sys_hidden_cleared_at"] = time.time()
     return n
 
 
@@ -303,6 +356,8 @@ def add_entry(data, role_key, date, kind, copper, note="", ts=None,
     s = str(src or "").strip()
     if s:
         entry["src"] = s
+    if isinstance(book.get("deleted_ids"), dict):
+        book["deleted_ids"].pop(entry["id"], None)
     book["entries"].append(entry)
     book["entries"].sort(key=lambda x: (x["date"], x["ts"], x["id"]))
     return entry
@@ -336,22 +391,46 @@ def update_entry(data, role_key, entry_id, date=None, kind=None,
             e["note"] = str(note)
         if ts is not None:
             e["ts"] = float(ts)
+        e["updated_at"] = time.time()
+        if isinstance(book.get("deleted_ids"), dict):
+            book["deleted_ids"].pop(str(entry_id), None)
         book["entries"].sort(key=lambda x: (x["date"], x["ts"], x["id"]))
         return True
     return False
 
 
 def delete_entry(data, role_key, entry_id):
-    """删一笔；找不到返回 False。"""
+    """删一笔并记录删除墓碑（供多端云同步传播删除，防止旧记录复活）；找不到返回 False。"""
     book = (data.get("books") or {}).get(str(role_key))
     if not isinstance(book, dict):
         return False
     arr = book.get("entries") or []
+    eid = str(entry_id)
     for i, e in enumerate(arr):
-        if str(e.get("id")) == str(entry_id):
+        if str(e.get("id")) == eid:
             del arr[i]
+            dels = book.setdefault("deleted_ids", {})
+            if isinstance(dels, dict):
+                dels[eid] = time.time()
             return True
     return False
+
+
+def restore_entry(data, role_key, entry):
+    """撤销删除：按原 ID 恢复记录，并刷新 updated_at 以覆盖云端旧墓碑。"""
+    ce = _clean_entry(entry)
+    if ce is None:
+        return None
+    book = ensure_role(data, role_key)
+    now = time.time()
+    ce["updated_at"] = max(now, float(ce.get("updated_at") or 0) + 1e-3)
+    arr = book.setdefault("entries", [])
+    arr[:] = [x for x in arr if str(x.get("id")) != ce["id"]]
+    arr.append(ce)
+    arr.sort(key=lambda x: (x["date"], x["ts"], x["id"]))
+    if isinstance(book.get("deleted_ids"), dict):
+        book["deleted_ids"].pop(ce["id"], None)
+    return ce
 
 
 def parse_date(s):

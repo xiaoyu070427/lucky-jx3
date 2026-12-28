@@ -20,12 +20,18 @@ import re
 import threading
 import time
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QImage
 
 import mingyi_money
-import pet_ocr
+try:
+    import pet_ocr
+except ImportError:
+    pet_ocr = None
 
 # ---------------------------------------------------------------------------
 # 常量

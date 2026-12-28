@@ -453,29 +453,50 @@ class _SERVICE_STATUS(ctypes.Structure):
                 ("dwWaitHint", ctypes.c_ulong)]
 
 
-def dd_driver_running():
-    """DD 的内核驱动服务是否在运行（直接用 advapi32，不依赖 sc.exe）"""
+def dd_driver_service_state():
+    """检查 DD 内核驱动服务状态：True=运行中，False=确认未装/未运行，None=权限不足无法判定。"""
     try:
-        adv = ctypes.windll.advapi32
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        adv.OpenSCManagerW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong]
+        adv.OpenSCManagerW.restype = ctypes.c_void_p
+        adv.OpenServiceW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_ulong]
+        adv.OpenServiceW.restype = ctypes.c_void_p
+        adv.QueryServiceStatus.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        adv.QueryServiceStatus.restype = ctypes.c_int
+        adv.CloseServiceHandle.argtypes = [ctypes.c_void_p]
+        adv.CloseServiceHandle.restype = ctypes.c_int
         scm = adv.OpenSCManagerW(None, None, 0x0001)
         if not scm:
-            return False
+            return None
+        saw_denied = False
         try:
             for name in DD_DRIVER_SERVICES:
+                ctypes.set_last_error(0)
                 h = adv.OpenServiceW(scm, name, 0x0004)
                 if not h:
+                    if ctypes.get_last_error() == 5:  # ERROR_ACCESS_DENIED
+                        saw_denied = True
                     continue
                 try:
                     st = _SERVICE_STATUS()
-                    if adv.QueryServiceStatus(h, ctypes.byref(st)) and st.dwCurrentState == 4:
-                        return True
+                    ctypes.set_last_error(0)
+                    if adv.QueryServiceStatus(h, ctypes.byref(st)):
+                        if st.dwCurrentState == 4:
+                            return True
+                    elif ctypes.get_last_error() == 5:
+                        saw_denied = True
                 finally:
                     adv.CloseServiceHandle(h)
-            return False
+            return None if saw_denied else False
         finally:
             adv.CloseServiceHandle(scm)
     except Exception:
-        return False
+        return None
+
+
+def dd_driver_running():
+    """DD 的内核驱动服务是否在运行（直接用 advapi32，不依赖 sc.exe）"""
+    return dd_driver_service_state() is True
 
 
 class _DDBackend:
@@ -544,11 +565,14 @@ class _DDBackend:
             dll.DD_todc.argtypes = [ctypes.c_int]
             dll.DD_key.restype = ctypes.c_int
             dll.DD_key.argtypes = [ctypes.c_int, ctypes.c_int]
-            # 用键码表验证 DLL 真的活着（纯函数，不发键、不碰 Win）。
-            # 不用服务名判断：装驱动后服务名可能因版本/权限查不到，
-            # 那样会把已装驱动误判成没装、白白退回会被游戏拦的 SendInput。
+            # 先用无副作用的键码表验证 DLL 可用，再结合内核服务状态避免
+            # 新电脑只带了 DLL 却没装驱动时被误判为「已就绪」。
             if dll.DD_todc(0x41) <= 0:            # A 键应有有效 DD 码
                 cls._err = "虚拟键鼠驱动 DLL 未就绪"
+                return False, cls._err
+            svc_state = dd_driver_service_state()
+            if svc_state is False:
+                cls._err = "未检测到 DD 虚拟键鼠驱动服务，请先安装驱动"
                 return False, cls._err
             cls._dll = dll
             cls._ok = True
@@ -1038,7 +1062,9 @@ class Player:
         # DD_btn(0) 首次激活附带的 RWin。所以在 3 秒倒计时开始之前
         # （前台仍是普通权限的本软件窗口）就提前预热并吞掉那一下 RWin。
         if self.backend != "sendinput" and not _DDBackend._inited:
-            prewarm_dd(log=self.log)
+            ok, err = prewarm_dd(log=self.log)
+            if not ok and self.backend == "dd":
+                return False, "DD 驱动不可用：%s" % err
 
         reason = self._countdown()
         if reason:

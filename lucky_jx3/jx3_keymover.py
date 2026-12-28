@@ -269,7 +269,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "2.1"
+APP_VER = "2.2"
 
 # 各版本新增/改动的功能页索引（首次打开该版本在左侧导航显示小红点，点击进入一次即消失）
 VERSION_NEW_FEATURES = {
@@ -2340,9 +2340,9 @@ def mig_chk_qss() -> str:
             or CUR_SKIN.get("key") or DEFAULT_SKIN)
     if is_light_skin(skin_of(_key)):
         return (
-            "QCheckBox#chk{color:#3E3A34;font-size:11px;spacing:4px;}"
+            "QCheckBox#chk{color:#3E3A34;font-size:11px;spacing:4px;outline:none;}"
             "QCheckBox#chk:disabled{color:#A8A29A;}"
-            "QCheckBox#chk::indicator{width:14px;height:14px;border-radius:4px;"
+            "QCheckBox#chk::indicator{width:14px;height:14px;border-radius:2px;margin:0;padding:0;"
             "border:1px solid rgba(22,19,15,0.30);background:#FBF9F4;}"
             "QCheckBox#chk::indicator:hover{border-color:rgba(22,19,15,0.55);}"
             "QCheckBox#chk::indicator:checked{background:#5B554C;"
@@ -2350,9 +2350,9 @@ def mig_chk_qss() -> str:
         )
     acc = skin_of(_key).get("accent_solid") or C_ACCENT   # 玄夜是铜金
     return (
-        "QCheckBox#chk{color:%s;font-size:11px;spacing:4px;}"
+        "QCheckBox#chk{color:%s;font-size:11px;spacing:4px;outline:none;}"
         "QCheckBox#chk:disabled{color:rgba(255,255,255,0.28);}"
-        "QCheckBox#chk::indicator{width:14px;height:14px;border-radius:4px;"
+        "QCheckBox#chk::indicator{width:14px;height:14px;border-radius:2px;margin:0;padding:0;"
         "border:1px solid rgba(255,255,255,0.26);background:rgba(255,255,255,0.06);}"
         "QCheckBox#chk::indicator:hover{border-color:rgba(255,255,255,0.55);}"
         "QCheckBox#chk::indicator:checked{background:%s;"
@@ -3514,10 +3514,11 @@ class FeedbackSendWorker(QThread):
 class CloudSyncWorker(QThread):
     """云端同步：拉取 / 解密 / 合并 / 上传都在后台线程，主线程只负责落盘和刷 UI。"""
     done = Signal(bool, str, object, object, object)  # ok, msg, applied, baseline, new_rev
+    need_choice = Signal(object)                      # 首次接入且双端均有实质数据时询问合并或覆盖
 
     def __init__(self, mode, code, state, appdata, parent=None):
         super().__init__(parent)
-        self.mode = str(mode or "merge")          # merge / pull / push
+        self.mode = str(mode or "merge")          # merge / first_merge / pull / push
         self.code = str(code or "")
         self.state = dict(state or {})
         self.appdata = str(appdata or "")
@@ -3537,7 +3538,8 @@ class CloudSyncWorker(QThread):
             if r is None:
                 continue
             l = local.get(k)
-            if l is None or float(r.get("t") or 0) > float(l.get("t") or 0):
+            if (l is None or float(r.get("t") or 0) > float(l.get("t") or 0)
+                    or (k == "ledger" and e.get("v") != l.get("v"))):
                 out[k] = e
         return out
 
@@ -3566,9 +3568,20 @@ class CloudSyncWorker(QThread):
             elif self.mode == "pull":
                 final = remote
                 applied = dict(remote)
+            elif self.mode == "first_merge":
+                final = CloudSync.merge_first_sync(local, remote)
+                applied = {k: e for k, e in final.items()
+                           if k not in local or local[k].get("v") != e.get("v")}
             elif not baseline and remote:
-                # 本机第一次接入这个同步码（没有基线）：云端已有的 key 一律以云端为准，
-                # 否则新机刚生成的默认配置（t=现在）会把云端真实设置盖掉；本地独有的 key 保留。
+                # 本机第一次接入这个同步码：若本机也有实质数据则先弹窗询问合并或覆盖；
+                # 本机为空机时静默拉取云端，换机更顺手。
+                if CloudSync.has_meaningful_local_data(local):
+                    self.need_choice.emit({
+                        "local": local,
+                        "remote": remote,
+                        "updated_at": float(remote_raw.get("updated_at") or 0.0),
+                    })
+                    return
                 final = dict(local)
                 for k, e in remote.items():
                     final[k] = e
@@ -3578,7 +3591,8 @@ class CloudSyncWorker(QThread):
                 applied = self._newer_remote(local, remote, final)
             new_rev = remote_raw["rev"]
             need_push = (self.mode == "push"
-                         or (self.mode == "merge" and (final != remote or not remote_raw["exists"])))
+                         or (self.mode in ("merge", "first_merge")
+                             and (final != remote or not remote_raw["exists"])))
             if need_push:
                 blob = CloudSync.encrypt_obj(code, {"v": 1, "device": self.device, "entries": final})
                 try:
@@ -3589,8 +3603,13 @@ class CloudSyncWorker(QThread):
                         new_rev = CloudSync.push(uid, cf.rev, blob, self.device)
                     else:
                         r2 = self._decode_entries(cf.blob)
-                        final2 = CloudSync.merge_entries(local, r2)
-                        applied = self._newer_remote(local, r2, final2)
+                        if self.mode == "first_merge":
+                            final2 = CloudSync.merge_first_sync(local, r2)
+                            applied = {k: e for k, e in final2.items()
+                                       if k not in local or local[k].get("v") != e.get("v")}
+                        else:
+                            final2 = CloudSync.merge_entries(local, r2)
+                            applied = self._newer_remote(local, r2, final2)
                         blob2 = CloudSync.encrypt_obj(code, {"v": 1, "device": self.device, "entries": final2})
                         new_rev = CloudSync.push(uid, cf.rev, blob2, self.device)
                         final = final2
@@ -8808,22 +8827,15 @@ class QiyuDetailDialog(QDialog):
         v.addLayout(head)
 
         # ── 两个数据格 ──────────────────────────────────
-        if ts:
-            tm_txt = datetime.fromtimestamp(int(ts)).strftime("%Y.%m.%d")
-            # 社区免费流水和 JX3API 付费结果共用 event 缓存，必须按 source 分开标注
-            tm_hint = ("来自社区公开流水缓存（免费查询）"
-                       if self._time_source == "community"
-                       else "来自本机 JX3API 缓存")
-        else:
-            tm_txt = "未记录"
-            tm_hint = "点「同步触发时间」可免费查社区流水"
+        tm_txt = (datetime.fromtimestamp(int(ts)).strftime("%Y.%m.%d")
+                  if ts else "未记录")
         stats = QHBoxLayout()
         stats.setSpacing(9)
         stats.addWidget(self._stat_box(
             "触发状态", self.STATE_CN.get(state, "未触发"),
-            "本机成就 / 缓存判定", self._state_color(state)))
+            "", self._state_color(state)))
         stats.addWidget(self._stat_box(
-            "触发时间", tm_txt, tm_hint,
+            "触发时间", tm_txt, "",
             self._qss(C_GOLD, '#8A6A22') if ts else None))
         v.addLayout(stats)
 
@@ -8903,11 +8915,12 @@ class QiyuDetailDialog(QDialog):
         val.setStyleSheet(
             f"color:{color or q('#E7E0D2', '#2C3742')};"
             "font-size:14px;font-weight:700;")
-        h = QLabel(hint)
-        h.setStyleSheet(f"color:{q('#758093', '#7E7568')};font-size:10px;")
         bv.addWidget(t)
         bv.addWidget(val)
-        bv.addWidget(h)
+        if hint:
+            h = QLabel(hint)
+            h.setStyleSheet(f"color:{q('#758093', '#7E7568')};font-size:10px;")
+            bv.addWidget(h)
         return box
 
     def _section(self, parent, title, text):
@@ -10818,67 +10831,88 @@ class LocalRoleCombo(QFrame):
 
 # ── 管理云端数据（仿 TNT「管理云数据」：分类导航 + 搜索 + 记录表 + 单条删除 + 清空）──
 SYNC_PREF_LABELS = {
-    "skin": ("皮肤", "外观皮肤"),
-    "theme_mode": ("主题模式", "外观皮肤"),
-    "dark_skin": ("深色皮肤", "外观皮肤"),
-    "bg_skin": ("背景皮肤", "外观皮肤"),
-    "skin_mig_202": ("皮肤迁移标记", "外观皮肤"),
-    "nav_order": ("功能栏顺序", "界面布局"),
-    "nav_collapsed": ("功能栏折叠", "界面布局"),
-    "nav_group_fold": ("功能分组折叠", "界面布局"),
-    "close_action": ("关闭按钮行为", "界面布局"),
-    "pd_hint_off": ("首次提示关闭", "界面布局"),
-    "tray_tip_done": ("托盘提示", "界面布局"),
-    "hw_items": ("硬件监控项", "硬件监控"),
-    "hw_osd": ("硬件悬浮窗", "硬件监控"),
-    "hw_osd_pos": ("悬浮窗位置", "硬件监控"),
-    "hw_taskbar": ("任务栏监控条", "硬件监控"),
-    "hw_tb_scale": ("任务栏条缩放", "硬件监控"),
-    "hud_on": ("游戏内 HUD", "硬件监控"),
-    "hud_pos": ("HUD 位置", "硬件监控"),
-    "char_box_roles": ("魔盒角色列表", "角色列表"),
-    "char_extra_roles": ("额外角色", "角色列表"),
-    "char_hidden_roles": ("隐藏角色", "角色列表"),
-    "char_role_order": ("角色排序", "角色列表"),
-    "box_hide_roles": ("名片隐藏角色", "角色列表"),
-    "box_role": ("当前魔盒角色", "角色列表"),
-    "qiyu_jid": ("奇遇页角色", "角色列表"),
-    "pet_role_key": ("宠物页角色", "角色列表"),
-    "dg_visible": ("秘境列显示", "页面偏好"),
-    "dg_base_vis": ("秘境默认列", "页面偏好"),
-    "dg_order": ("秘境列顺序", "页面偏好"),
-    "dg_sort_key": ("秘境排序字段", "页面偏好"),
-    "dg_sort_desc": ("秘境排序方向", "页面偏好"),
-    "snap_visible": ("快照列显示", "页面偏好"),
-    "snap_sort_key": ("快照排序字段", "页面偏好"),
-    "snap_sort_desc": ("快照排序方向", "页面偏好"),
-    "snap_checked": ("快照勾选", "页面偏好"),
-    "snap_all_checked": ("快照全选", "页面偏好"),
-    "exam_history": ("科举记录", "科举迁移"),
-    "exam_region": ("科举大区", "科举迁移"),
-    "exam_auto": ("科举自动答题", "科举迁移"),
-    "mig_favs": ("迁移收藏角色", "科举迁移"),
-    "pz_src": ("配装数据来源", "数据来源"),
-    "relay_free": ("免费中继渠道", "数据来源"),
-    "ticket_src": ("票据来源", "数据来源"),
-    "ocr_channel": ("OCR 渠道", "数据来源"),
-    "auto_locate": ("自动定位客户端", "数据来源"),
-    "auto_update": ("自动更新", "数据来源"),
-    "acc_left": ("左侧账号", "数据来源"),
-    "acc_right": ("右侧账号", "数据来源"),
-    "piano": ("自动弹奏", "其他"),
-    "piano_builtin": ("内置曲谱", "其他"),
+    # 角色档案（role）
+    "char_box_roles": ("魔盒角色列表", "角色绑定", "role"),
+    "char_extra_roles": ("额外角色", "角色绑定", "role"),
+    "char_hidden_roles": ("隐藏角色", "角色绑定", "role"),
+    "char_role_order": ("角色排序", "角色绑定", "role"),
+    "box_hide_roles": ("名片隐藏角色", "角色绑定", "role"),
+    "box_role": ("当前魔盒角色", "角色绑定", "role"),
+    "dg_visible": ("秘境列显示", "茗伊快照", "role"),
+    "dg_base_vis": ("秘境默认列", "茗伊快照", "role"),
+    "dg_order": ("秘境列顺序", "茗伊快照", "role"),
+    "dg_sort_key": ("秘境排序字段", "茗伊快照", "role"),
+    "dg_sort_desc": ("秘境排序方向", "茗伊快照", "role"),
+    "dg_checked": ("秘境勾选", "茗伊快照", "role"),
+    "dg_all_checked": ("秘境全选", "茗伊快照", "role"),
+    "snap_visible": ("快照列显示", "茗伊快照", "role"),
+    "snap_sort_key": ("快照排序字段", "茗伊快照", "role"),
+    "snap_sort_desc": ("快照排序方向", "茗伊快照", "role"),
+    "snap_checked": ("快照勾选", "茗伊快照", "role"),
+    "snap_all_checked": ("快照全选", "茗伊快照", "role"),
+    "pz_src": ("配装数据来源", "配装属性", "role"),
+    "ledger_sys_log": ("显示系统流水", "记账小本", "role"),
+    "ledger_sys_range": ("系统流水范围", "记账小本", "role"),
+    "ledger_sys_start": ("系统流水起始日", "记账小本", "role"),
+    "ledger_sys_end": ("系统流水结束日", "记账小本", "role"),
+    "ledger_auto_comp": ("自动差值补偿", "记账小本", "role"),
+    "ledger_buy_mon": ("自动购买记账", "记账小本", "role"),
+    "ledger_buy_hud": ("购买轻提示条", "记账小本", "role"),
+    "ledger_buy_sound": ("购买提示音效", "记账小本", "role"),
+    # 江湖收藏（collect）
+    "qiyu_jid": ("奇遇页角色", "奇遇信息", "collect"),
+    "pet_role_key": ("宠物页角色", "宠物大全", "collect"),
+    "pd_hint_off": ("首次提示关闭", "秘境特殊", "collect"),
+    # 实用工具（tool）
+    "exam_history": ("科举记录", "科举答题", "tool"),
+    "exam_region": ("科举大区", "科举答题", "tool"),
+    "exam_auto": ("科举自动答题", "科举答题", "tool"),
+    "piano": ("自动弹奏", "自动弹奏", "tool"),
+    "piano_builtin": ("内置曲谱", "自动弹奏", "tool"),
+    "mig_favs": ("迁移收藏角色", "设置迁移", "tool"),
+    "hw_items": ("硬件监控项", "硬件监控", "tool"),
+    "hw_osd": ("硬件悬浮窗", "硬件监控", "tool"),
+    "hw_osd_pos": ("悬浮窗位置", "硬件监控", "tool"),
+    "hw_taskbar": ("任务栏监控条", "硬件监控", "tool"),
+    "hw_tb_scale": ("任务栏条缩放", "硬件监控", "tool"),
+    "hud_on": ("游戏内 HUD", "硬件监控", "tool"),
+    "hud_pos": ("HUD 位置", "硬件监控", "tool"),
+    # 软件设置（sys）
+    "skin": ("皮肤", "外观皮肤", "sys"),
+    "theme_mode": ("主题模式", "外观皮肤", "sys"),
+    "dark_skin": ("深色皮肤", "外观皮肤", "sys"),
+    "bg_skin": ("背景皮肤", "外观皮肤", "sys"),
+    "skin_mig_202": ("皮肤迁移标记", "外观皮肤", "sys"),
+    "nav_order": ("功能栏顺序", "界面布局", "sys"),
+    "nav_collapsed": ("功能栏折叠", "界面布局", "sys"),
+    "nav_group_fold": ("功能分组折叠", "界面布局", "sys"),
+    "nav_compact": ("精简导航模式", "界面布局", "sys"),
+    "close_action": ("关闭按钮行为", "界面布局", "sys"),
+    "tray_tip_done": ("托盘提示", "界面布局", "sys"),
+    "relay_free": ("免费中继渠道", "通用设置", "sys"),
+    "ticket_src": ("票据来源", "通用设置", "sys"),
+    "ocr_channel": ("OCR 渠道", "通用设置", "sys"),
+    "auto_locate": ("自动定位客户端", "通用设置", "sys"),
+    "auto_update": ("自动更新", "通用设置", "sys"),
+    "acc_left": ("左侧账号", "通用设置", "sys"),
+    "acc_right": ("右侧账号", "通用设置", "sys"),
 }
 
 SYNC_FILE_LABELS = {
-    "pet_owned": ("宠物手动拥有标记", "手动标记"),
-    "ach_hidden": ("隐元秘鉴手动隐藏", "手动标记"),
-    "pendant": ("挂件已获得标记", "手动标记"),
-    "ledger": ("记账小本账本", "记账小本"),
+    "ledger": ("记账小本账本", "记账小本", "role"),
+    "ach_hidden": ("隐元秘鉴手动隐藏", "隐元秘鉴", "collect"),
+    "pet_owned": ("宠物手动拥有标记", "宠物大全", "collect"),
+    "pendant": ("挂件已获得标记", "秘境特殊", "collect"),
 }
 
-CLOUD_MGR_CATS = (("all", "全部"), ("pref", "软件设置"), ("file", "手动标记"),
-                  ("ledger", "记账小本"), ("mig", "角色设置备份"))
+# 分类与软件左侧功能导航一致：全部 / 角色档案 / 江湖收藏 / 实用工具 / 软件设置
+CLOUD_MGR_CATS = (
+    ("all", "全部"),
+    ("role", "角色档案"),
+    ("collect", "江湖收藏"),
+    ("tool", "实用工具"),
+    ("sys", "软件设置"),
+)
 
 
 class CloudDataManagerDialog(QDialog):
@@ -11051,13 +11085,11 @@ class CloudDataManagerDialog(QDialog):
                 k = str(key)
                 if k.startswith("pref:"):
                     nm = k[5:]
-                    cn, kind = SYNC_PREF_LABELS.get(nm, (nm, "软件设置"))
-                    cat = "pref"
+                    cn, kind, cat = SYNC_PREF_LABELS.get(nm, (nm, "软件设置", "sys"))
                 elif k in SYNC_FILE_LABELS:
-                    cn, kind = SYNC_FILE_LABELS[k]
-                    cat = "ledger" if k == "ledger" else "file"
+                    cn, kind, cat = SYNC_FILE_LABELS[k]
                 else:
-                    cn, kind, cat = k, "其他", "pref"
+                    cn, kind, cat = k, "其他", "sys"
                 try:
                     t = float(e.get("t") or 0)
                 except Exception:
@@ -11078,7 +11110,7 @@ class CloudDataManagerDialog(QDialog):
             role = str(meta.get("role") or "角色设置备份")
             out.append({
                 "ns": "mig", "key": str(meta.get("slot") or "__mig__"), "name": role,
-                "kind": "角色设置备份", "cat": "mig",
+                "kind": "设置迁移", "cat": "tool",
                 "t": float(meta.get("saved_at") or 0),
                 "size": int(meta.get("zip_size") or data.get("mig_blob_len") or 0),
                 "desc": "%s 个文件 · 原始 %s" % (
@@ -16373,8 +16405,8 @@ QScrollBar::handle:vertical { background: rgba(232,106,138,0.40); border-radius:
 QScrollBar::handle:vertical:hover { background: rgba(232,106,138,0.68); }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
-QTableWidget#pdTable QCheckBox { background: transparent; }
-QTableWidget#pdTable QCheckBox::indicator { width: 15px; height: 15px; border-radius: 4px;
+QTableWidget#pdTable QCheckBox { background: transparent; outline: none; }
+QTableWidget#pdTable QCheckBox::indicator { width: 15px; height: 15px; border-radius: 2px; margin: 0; padding: 0;
     border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.05); }
 QTableWidget#pdTable QCheckBox::indicator:hover { border-color: rgba(198,166,108,0.85); }
 QTableWidget#pdTable QCheckBox::indicator:checked { background: #C6A66C; border: 1px solid #C6A66C;
@@ -16521,7 +16553,7 @@ def pd_table_qss(skin=None):
         _bd = "rgba(0,0,0,0.22)" if _light else "rgba(237,229,214,0.28)"
         base += ("""
 QTableWidget#pdTable QCheckBox::indicator {
-    border: 1px solid {BD}; background: {BG}; border-radius: 4px; }
+    border: 1px solid {BD}; background: {BG}; border-radius: 2px; margin: 0; padding: 0; }
 QTableWidget#pdTable QCheckBox::indicator:hover { border-color: {ACC}; }
 QTableWidget#pdTable QCheckBox::indicator:checked {
     background: {ACC}; border: 1px solid {ACC}; image: url("{TICK}"); }
@@ -16565,10 +16597,10 @@ _PICK_POP_QSS = """
 QFrame#pickPop { background: #101828; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }
-QCheckBox { color: #C9D3E2; font-size: 12.5px; spacing: 9px;
+QCheckBox { color: #C9D3E2; font-size: 12.5px; spacing: 9px; outline: none;
     padding: 3px 8px; border-radius: 6px; background: transparent; }
 QCheckBox:hover { background: rgba(255,255,255,0.07); color: #F4DCA2; }
-QCheckBox::indicator { width: 14px; height: 14px; border-radius: 4px;
+QCheckBox::indicator { width: 14px; height: 14px; border-radius: 2px; margin: 0; padding: 0;
     border: 1px solid rgba(255,255,255,0.30); background: rgba(255,255,255,0.05); }
 QCheckBox::indicator:hover { border-color: rgba(198,166,108,0.85); }
 QCheckBox::indicator:checked { background: #C6A66C; border: 1px solid #C6A66C;
@@ -16592,10 +16624,10 @@ _PICK_POP_QSS_LIGHT = """
 QFrame#pickPop { background: #FBF9F4; border: 1px solid rgba(22,19,15,0.18); border-radius: 10px; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }
-QCheckBox { color: #26221C; font-size: 12.5px; spacing: 9px;
+QCheckBox { color: #26221C; font-size: 12.5px; spacing: 9px; outline: none;
     padding: 3px 8px; border-radius: 6px; background: transparent; }
 QCheckBox:hover { background: rgba(22,19,15,0.06); color: #3E3A34; }
-QCheckBox::indicator { width: 14px; height: 14px; border-radius: 4px;
+QCheckBox::indicator { width: 14px; height: 14px; border-radius: 2px; margin: 0; padding: 0;
     border: 1px solid rgba(22,19,15,0.34); background: #F7F4ED; }
 QCheckBox::indicator:hover { border-color: #B0843C; }
 QCheckBox::indicator:checked { background: #B0843C; border: 1px solid #B0843C;
@@ -23631,6 +23663,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                 show = s not in collapsed
                 h.set_expanded(show)
                 hosts[s].setVisible(show)
+        visible_targets = []
         for b in self.nav_btns:
             if b.rail:
                 continue
@@ -23639,7 +23672,18 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             want = not q or q in b.label
             if target.isHidden() != (not want):
                 target.setVisible(want)
-        self._nav_scroll_refresh()
+            if want:
+                visible_targets.append(target)
+        if q:
+            for s, h in heads.items():
+                host = hosts[s]
+                has_hit = any(host.isAncestorOf(t) for t in visible_targets)
+                h.setVisible(has_hit)
+                host.setVisible(has_hit)
+        else:
+            for s, h in heads.items():
+                h.setVisible(True)
+        self._nav_relayout()
 
     def _nav_toggle_section(self, sec, on=None):
         """点分组标题折叠/展开；折叠状态写进配置，下次启动沿用"""
@@ -24004,12 +24048,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             lines.extend(note_lines)
         # 「七天不提醒」：勾上就 7 天内不再弹这个版本，7 天后照常提醒；
         # 不勾就只跳过这一次，下次启动还会问
-        chk = QCheckBox("七天内不再提醒")
-        chk.setObjectName("chk")
-        chk.setCursor(Qt.PointingHandCursor)
+        chk = ToggleCheck("七天内不再提醒")
         chk.setChecked(False)   # 默认不勾选：下次启动照常提醒，用户要静音再自己勾
-        chk.setStyleSheet(mig_chk_qss()
-                          + "QCheckBox#chk{font-size:12.5px;spacing:6px;}")
         lines.append(chk)
         d = ConfirmDialog(self, "发现新版本 v" + ver, lines,
                           ok_text="立即更新", cancel_text="暂不更新")
@@ -25212,8 +25252,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         res_row.addWidget(self.btn_open)
         left.addLayout(res_row)
 
-        self.chk_mirror = QCheckBox("镜像模式（同时删除目标角色中源角色没有的文件）")
-        self.chk_mirror.setObjectName("chk")
+        self.chk_mirror = ToggleCheck("镜像模式（同时删除目标角色中源角色没有的文件）")
+        self.chk_mirror.setChecked(False)
         left.addWidget(self.chk_mirror)
         left.addStretch(1)
         h.addLayout(left, 1)
@@ -25889,7 +25929,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             return
         if not ocr_ready():
             self.btn_exam_auto_answer.setChecked(False)
-            notify(self, "识别通道未就绪", "请先点右上角「⚙ 设置」配置 OCR 密钥或切换本机 OCR。", "warn")
+            notify(self, "识别通道未就绪", "请先在本页（科举答题）配置 OCR 密钥或切换本机 OCR。", "warn")
             return
         # 启动自动答题前先关闭普通自动识别监听，避免冲突
         if self.exam_auto:
@@ -25898,8 +25938,13 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         ok, err = Piano.prewarm_dd()
         if not ok:
             self.btn_exam_auto_answer.setChecked(False)
-            notify(self, "DD 虚拟鼠标不可用",
-                   f"{err}\n请先到「自动弹奏」页安装 DD 虚拟键鼠驱动。", "warn")
+            ans = QMessageBox.question(
+                self, "DD 虚拟鼠标不可用",
+                f"{err}\n\n是否立即启动 DD 虚拟键鼠驱动安装？（安装完成后请重启本软件）",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if ans == QMessageBox.Yes:
+                ins_ok, ins_msg = Piano.install_dd_driver()
+                notify(self, "安装 DD 驱动", ins_msg, "ok" if ins_ok else "warn")
             return
         self.btn_exam_auto_answer.setChecked(True)
         self.btn_exam_auto_answer.setText("停止自动答题 (ESC)")
@@ -29134,14 +29179,21 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         v2.addSpacing(6)
 
         # 开机自动启动（HKCU Run 注册表，默认开启，无需管理员权限）
-        self.sw_startup = ToggleSwitch(self._is_startup_enabled())
+        startup_on = self._is_startup_enabled()
+        self.sw_startup = ToggleSwitch(startup_on)
         self.sw_startup.toggled.connect(self._on_startup_toggle)
         v2.addLayout(self._set_row("开机自动启动", self.sw_startup))
 
-        # 启动时最小化到系统托盘（默认开启，配合开机自启动静默后台运行）
+        # 自启动时最小化到系统托盘（仅随开机自启动生效，与上方开关联动）
         self.sw_start_min = ToggleSwitch(bool(self.cfg.get("start_minimized", True)))
         self.sw_start_min.toggled.connect(self._on_start_min_toggle)
-        v2.addLayout(self._set_row("启动时最小化", self.sw_start_min))
+        _r_sm = QWidget(c2)
+        _l_sm = self._set_row("自启动时最小化到托盘", self.sw_start_min)
+        _l_sm.setContentsMargins(18, 0, 0, 0)
+        _r_sm.setLayout(_l_sm)
+        _r_sm.setEnabled(startup_on)
+        self.row_start_min = _r_sm
+        v2.addWidget(_r_sm)
 
         # 启动时自动定位客户端：从「外观设置」挪到这里，和高级项放一起
         self.sw_auto = ToggleSwitch(bool(self.cfg.get("auto_locate", True)))
@@ -29149,7 +29201,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         v2.addLayout(self._set_row("启动时自动定位客户端", self.sw_auto))
 
         # 手动定位客户端：开启后所有依赖客户端位置的功能优先使用此处路径
-        self.sw_manual_client = ToggleSwitch(bool(self.cfg.get("client_path_manual_on", False)))
+        manual_on = bool(self.cfg.get("client_path_manual_on", False))
+        self.sw_manual_client = ToggleSwitch(manual_on)
         self.sw_manual_client.toggled.connect(self._on_manual_client_toggle)
         v2.addLayout(self._set_row("手动定位客户端", self.sw_manual_client))
 
@@ -29173,7 +29226,13 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         btn_pick_mc.clicked.connect(self._pick_manual_client_dir)
         mh.addWidget(btn_pick_mc, 0, Qt.AlignVCenter)
         self.manual_client_row_widget = m_box
-        v2.addLayout(self._set_row("手动客户端路径", m_box))
+        _r_mc = QWidget(c2)
+        _l_mc = self._set_row("手动客户端路径", m_box)
+        _l_mc.setContentsMargins(18, 0, 0, 0)
+        _r_mc.setLayout(_l_mc)
+        _r_mc.setVisible(manual_on)
+        self.row_manual_client = _r_mc
+        v2.addWidget(_r_mc)
 
         btn_dir = QPushButton(" 打开目录")
         btn_dir.setObjectName("linkBtn")
@@ -29212,6 +29271,14 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             "成就 / 挂件 / 皮肤等全部本地数据，然后自动重启。不可撤销。")
         btn_clear.clicked.connect(self._clear_all_cache_confirm)
         v2.addLayout(self._set_row("重置软件", btn_clear))
+
+        btn_log = QPushButton(" 查看运行日志")
+        btn_log.setObjectName("linkBtn")
+        btn_log.setCursor(Qt.PointingHandCursor)
+        btn_log.setFixedHeight(34)
+        btn_log.setToolTip("查看本机 crash.log 与运行日志，排查异常或报错")
+        btn_log.clicked.connect(self._open_run_log_dialog)
+        v2.addLayout(self._set_row("运行日志", btn_log))
         v.addWidget(c2)
 
         # ── 云端同步 ──
@@ -29924,9 +29991,10 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             self._hw_start()
             QTimer.singleShot(2200, lambda: btn.setText("安装驱动"))
             return
+        err_msg = (txt[5:] if txt else "没等到提权进程的结果").strip()[:200]
         btn.setText("装不上")
-        # 失败原因挂在提示里，鼠标停一下就能看到，不用再去翻文件
-        btn.setToolTip((txt[5:] if txt else "没等到提权进程的结果").strip()[:200])
+        btn.setToolTip(err_msg)
+        notify(self, "硬件监控驱动安装失败", err_msg, "warn")
         QTimer.singleShot(2600, lambda: btn.setText("安装驱动"))
 
     def _hw_maybe_stop(self):
@@ -32056,9 +32124,6 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         self.snap_role_btn.setVisible(False)
         self.snap_state = QLabel('读取中…'); self.snap_state.setObjectName('hint')
         fh.addWidget(self.snap_state, 1)
-        tip = QLabel('本机茗伊 role_stat.jx3dat，只读不联网；悬停任意行看该角色全部信息。')
-        tip.setObjectName('hint')
-        fh.addWidget(tip)
         rv.addLayout(fh)
 
         # ④ 第 4 页「秘境统计」真实内容；其余页先留空壳
@@ -32325,7 +32390,6 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         hh.setSectionsMovable(False)
         hh.setHighlightSections(False)
         hh.setSortIndicatorShown(False)
-        hh.setFixedHeight(32)       # 11px 粗体 + 上下 7px 内边距，28px 在实机上会把中文表头上下裁掉
         hh.sectionClicked.connect(self._task_sort_by_col)
         self.task_table.verticalHeader().setDefaultSectionSize(30)
         # 按整行滚动：不出现半行卡在表头下面的情况（滚轮 / 拖动都整行对齐）
@@ -32349,9 +32413,6 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         self.task_state = QLabel('读取中…')
         self.task_state.setObjectName('hint')
         fh.addWidget(self.task_state, 1)
-        tip = QLabel('本机茗伊 task_stat.jx3dat（全角色快照，只读）；可接/完成按快照相对当前日常/周常刷新判断。')
-        tip.setObjectName('hint')
-        fh.addWidget(tip)
         v.addLayout(fh)
         self._task_apply_style()
         return pg
@@ -33743,9 +33804,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             "min-height:20px;max-height:20px;padding:0;font-size:12px;")
         self.dg_role_btn.clicked.connect(self._dg_role_menu)
         fh.addWidget(self.dg_role_btn)
-        lab = QLabel('秘境进度为茗伊快照里的周常/次数格（已完成/总格）；门派已按标准门派名归一。')
-        lab.setObjectName('hint')
-        fh.addWidget(lab, 1)
+        fh.addStretch(1)
         v.addLayout(fh)
 
         self.dg_state = QLabel('')
@@ -35137,11 +35196,58 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         self.cfg["start_minimized"] = bool(on)
         self._save_cfg()
 
+    def _open_run_log_dialog(self):
+        """弹窗查看本机运行/崩溃日志尾部内容（只读，方便排查）。"""
+        p = BoxApi.data_dir() / "crash.log"
+        try:
+            txt = p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
+        except Exception as e:
+            txt = f"读取日志失败：{e}"
+        if len(txt) > 20000:
+            txt = "…（已截断，仅显示最近 20000 字符）…\n" + txt[-20000:]
+        if not txt.strip():
+            txt = f"暂无日志记录。\n日志文件位置：{p}"
+        dlg = QDialog(self)
+        dlg.setWindowTitle("运行日志")
+        dlg.resize(680, 440)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+        tip = QLabel(f"日志路径：{p}")
+        tip.setObjectName("hint")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+        from PySide6.QtGui import QTextCursor
+        ed = QPlainTextEdit()
+        ed.setReadOnly(True)
+        ed.setPlainText(txt)
+        ed.moveCursor(QTextCursor.End)
+        lay.addWidget(ed, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        b_copy = QPushButton("复制内容")
+        b_copy.setObjectName("ghostBtn")
+        b_copy.clicked.connect(lambda: (QApplication.clipboard().setText(ed.toPlainText()),
+                                        notify(dlg, "已复制", "日志内容已复制到剪贴板", "ok")))
+        b_open = QPushButton("打开目录")
+        b_open.setObjectName("ghostBtn")
+        b_open.clicked.connect(self._open_cfg_dir)
+        b_close = QPushButton("关闭")
+        b_close.setObjectName("priBtn")
+        b_close.clicked.connect(dlg.accept)
+        for b in (b_copy, b_open, b_close):
+            b.setCursor(Qt.PointingHandCursor)
+            row.addWidget(b)
+        lay.addLayout(row)
+        dlg.exec()
+
     def _on_startup_toggle(self, on, silent=False):
         """切换开机自动启动（写入/移除 HKCU Run 注册表项）。"""
         on = bool(on)
         self.cfg["auto_startup"] = on
         self._save_cfg()
+        if hasattr(self, "row_start_min"):
+            self.row_start_min.setEnabled(on)
         if sys.platform != "win32":
             return
         try:
@@ -35165,6 +35271,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         """开启/关闭手动定位客户端优先级。"""
         on = bool(on)
         self.cfg["client_path_manual_on"] = on
+        if hasattr(self, "row_manual_client"):
+            self.row_manual_client.setVisible(on)
         self._save_cfg()
         self._money_root_cache = None
         if on and not str(self.cfg.get("client_path_manual") or "").strip():
@@ -35177,6 +35285,15 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         init_dir = str(self.cfg.get("client_path_manual") or self._money_root() or "")
         d = QFileDialog.getExistingDirectory(self, "选择剑网3客户端目录（或 userdata 目录）", init_dir)
         if not d:
+            if not str(self.cfg.get("client_path_manual") or "").strip():
+                self.cfg["client_path_manual_on"] = False
+                self._save_cfg()
+                if hasattr(self, "sw_manual_client"):
+                    self.sw_manual_client.blockSignals(True)
+                    self.sw_manual_client.setChecked(False)
+                    self.sw_manual_client.blockSignals(False)
+                if hasattr(self, "row_manual_client"):
+                    self.row_manual_client.setVisible(False)
             return
         d = os.path.normpath(d)
         self.cfg["client_path_manual"] = d
@@ -35935,9 +36052,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         srow.addStretch(1)
         lc.addLayout(srow)
 
-        self.ach_stamp = QCheckBox("盖「完成」印章")
+        self.ach_stamp = ToggleCheck("盖「完成」印章")
         self.ach_stamp.setChecked(True)
-        self.ach_stamp.setCursor(Qt.PointingHandCursor)
         self.ach_stamp.toggled.connect(self._ach_refresh)
         lc.addWidget(self.ach_stamp)
 
@@ -36196,11 +36312,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         self.btn_qiyu_sync.setProperty("lockH", 30)
         self.btn_qiyu_sync.setStyleSheet(
             "QPushButton#charBtn{height:28px;min-height:28px;max-height:28px;padding-top:0px;padding-bottom:0px;}")
-        self.btn_qiyu_sync.setToolTip(
-            "手动补齐奇遇触发时间：\n"
-            "· 有 JX3API 令牌 → 走付费接口（1 次调用）\n"
-            "· 没有令牌 → 查社区公开流水（免费，只补空缺）\n"
-            "不点就只用本机已有缓存，页面本身不会主动联网。")
+        self.btn_qiyu_sync.setToolTip("手动同步当前角色的奇遇触发时间（仅在点击时联网）")
         self.btn_qiyu_sync.clicked.connect(self._qiyu_sync_time)
         top.addWidget(self.btn_qiyu_sync)
         vc.addLayout(top)
@@ -36474,7 +36586,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         # 别让「前置 N」「当前显示 X/145」这些信息被用户改版时丢掉。
         self.qiyu_hint.setToolTip(
             f"{hint}\n当前显示 {len(items)}/{len(rows)}"
-            f" · 已触发 {n_done} · 前置 {n_block}")
+            f" · 已触发 {n_done} · 不满足前置 {n_block}")
         if getattr(self, "qiyu_scroll", None) is not None:
             self.qiyu_scroll.viewport().update()
 
@@ -37977,8 +38089,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                     pass
                 return
         self._sync_commit_code(code)
-        msg = "同步码已保存，点「立即同步」把本地数据传上去"
-        self._sync_set_status(msg)
+        self._sync_set_status("同步码已保存，正在检查云端数据…")
+        self._sync_run("merge")
 
     def _sync_gen_code(self):
         if CloudSync is None:
@@ -38069,8 +38181,44 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             st["device"] = os.urandom(4).hex()
         w = CloudSyncWorker(mode, code, st, self._sync_apdir(), self)
         w.done.connect(self._sync_done)
+        w.need_choice.connect(self._sync_on_first_choice)
         self._sync_worker = w
         w.start()
+
+    def _sync_on_first_choice(self, info):
+        """首次接入同步码且本机与云端均有数据时，询问用户合并还是用云端覆盖本机。"""
+        _retire_slot(self, "_sync_worker", self.sender())
+        if not _qt_alive(self):
+            return
+        self._sync_busy = False
+        info = info if isinstance(info, dict) else {}
+        loc_sum = CloudSync.summarize_entries(info.get("local"))
+        rem_sum = CloudSync.summarize_entries(info.get("remote"))
+        upd_ts = float(info.get("updated_at") or 0.0)
+        upd_txt = ("（更新于 " + time.strftime("%Y-%m-%d %H:%M", time.localtime(upd_ts)) + "）"
+                   if upd_ts > 0 else "")
+        dlg = ConfirmDialog(
+            self, "发现云端同步数据",
+            [
+                f"本机数据：{loc_sum}",
+                f"云端数据：{rem_sum}{upd_txt}",
+                "请选择首次同步方式：",
+                "· 合并两边数据：记账流水按角色和记录合并（保留双方记录），宠物/挂件取并集，界面偏好以云端为准。",
+                "· 用云端覆盖本机：丢弃本机同步项，完全还原为云端版本。",
+            ],
+            ok_text="合并两边数据",
+            cancel_text="用云端覆盖本机",
+            accent=C_ACCENT,
+            esc_cancel=True,
+            third_text="取消",
+        )
+        rc = dlg.exec()
+        if rc == QDialog.Accepted:
+            self._sync_run("first_merge")
+        elif rc == QDialog.Rejected:
+            self._sync_run("pull")
+        else:
+            self._sync_set_status("已取消首次同步（本机与云端均未改动）")
 
     def _sync_done(self, ok, msg, applied, baseline, new_rev):
         _retire_slot(self, "_sync_worker", self.sender())
@@ -38102,6 +38250,19 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                 pass
             finally:
                 self._sync_suppress = False
+            # 记账小本偏好即时生效（无需重启）
+            ledger_pref_hit = any(k.startswith("ledger_") for k in pref_changed)
+            if ledger_pref_hit:
+                self.ledger_show_sys = bool(self.cfg.get("ledger_sys_log", True))
+                self.ledger_auto_comp = bool(self.cfg.get("ledger_auto_comp", True))
+                self.ledger_buy_mon = bool(self.cfg.get("ledger_buy_mon", True))
+                self.ledger_buy_hud = bool(self.cfg.get("ledger_buy_hud", True))
+                self.ledger_buy_sound = bool(self.cfg.get("ledger_buy_sound", True))
+                try:
+                    if 18 in getattr(self, "_pages_built", ()):
+                        self._ledger_refresh()
+                except Exception:
+                    pass
         if file_changed:
             if "pet_owned" in file_changed:
                 self.pet_manual_all = None
@@ -38112,6 +38273,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                     pass
             if "ledger" in file_changed:
                 try:
+                    if ledger_book is not None:
+                        self.ledger_data = ledger_book.load_book()
                     if 18 in getattr(self, "_pages_built", ()):
                         self._ledger_refresh()
                 except Exception:
@@ -39685,11 +39848,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
 
     def _ask_close_action(self):
         """点 × 时问一次：隐藏到托盘还是直接退出，可勾「记住」"""
-        chk = QCheckBox("记住我的选择，下次不再询问")
-        chk.setObjectName("chk")
-        chk.setCursor(Qt.PointingHandCursor)
-        chk.setStyleSheet(mig_chk_qss()
-                          + "QCheckBox#chk{font-size:12.5px;spacing:6px;}")
+        chk = ToggleCheck("记住我的选择，下次不再询问")
+        chk.setChecked(False)
         d = ConfirmDialog(
             self, "关闭 开心大侠",
             ["关闭主界面后，软件可以继续待在右下角托盘：",

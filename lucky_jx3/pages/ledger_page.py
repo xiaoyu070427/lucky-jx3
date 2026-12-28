@@ -41,6 +41,101 @@ def _h():
     return _HOST
 
 
+class _MarqueeLabel(QLabel):
+    """单行状态文字过长时平滑横向滚动；悬停暂停，隐藏或短文本时停止计时器。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self._offset = 0.0
+        self._dir = 1
+        self._pause_ticks = 30
+        self._hover = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._tick)
+        self.setTextFormat(Qt.PlainText)
+
+    def _overflow(self):
+        fm = self.fontMetrics()
+        return max(0, fm.horizontalAdvance(self.text()) - max(0, self.width() - 4))
+
+    def _sync_timer(self):
+        if self.isVisible() and self._overflow() > 0:
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+            self._offset = 0.0
+            self._dir = 1
+            self._pause_ticks = 30
+
+    def setText(self, text):
+        super().setText(text)
+        self._offset = 0.0
+        self._dir = 1
+        self._pause_ticks = 30
+        self._sync_timer()
+        self.update()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._sync_timer()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._sync_timer()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._timer.stop()
+
+    def enterEvent(self, ev):
+        self._hover = True
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._hover = False
+        super().leaveEvent(ev)
+
+    def _tick(self):
+        if self._hover:
+            return
+        over = self._overflow()
+        if over <= 0:
+            self._sync_timer()
+            self.update()
+            return
+        if self._pause_ticks > 0:
+            self._pause_ticks -= 1
+            return
+        self._offset += self._dir * 1.1
+        if self._offset >= over:
+            self._offset = float(over)
+            self._dir = -1
+            self._pause_ticks = 40
+        elif self._offset <= 0:
+            self._offset = 0.0
+            self._dir = 1
+            self._pause_ticks = 40
+        self.update()
+
+    def paintEvent(self, ev):
+        txt = self.text()
+        if not txt:
+            return
+        p = QPainter(self)
+        p.setClipRect(self.rect())
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.setFont(self.font())
+        over = self._overflow()
+        if over <= 0:
+            p.drawText(self.rect().adjusted(0, 0, -4, 0),
+                       Qt.AlignRight | Qt.AlignVCenter, txt)
+        else:
+            p.drawText(QRectF(-self._offset, 0, self.width() + over + 4, self.height()),
+                       Qt.AlignLeft | Qt.AlignVCenter, txt)
+
+
 _BUY_CHIME_WAV = None
 
 
@@ -680,8 +775,7 @@ class LedgerPageMixin:
         self.ledger_lb_month.setMaximumWidth(124)
         bh.addWidget(self.ledger_lb_month)
         bh.addWidget(self.ledger_btn_next)
-        bh.addStretch(1)
-        self.ledger_state = QLabel("")
+        self.ledger_state = _MarqueeLabel("")
         self.ledger_state.setObjectName("hint")
         self.ledger_state.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.ledger_state.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -1343,6 +1437,7 @@ class LedgerPageMixin:
                 if not getattr(self, "no_save", False):
                     try:
                         ledger_book.save_book(self.ledger_data)
+                        self._sync_schedule_push()
                     except Exception:
                         pass
                 self.ledger_role_key = uid
@@ -1414,6 +1509,7 @@ class LedgerPageMixin:
             if not getattr(self, "no_save", False):
                 try:
                     ledger_book.save_book(self.ledger_data)
+                    self._sync_schedule_push()
                 except Exception:
                     pass
             self.ledger_role_key = str(uid)
@@ -1445,6 +1541,11 @@ class LedgerPageMixin:
                 lambda: _commit_role(**lst.currentItem().data(Qt.UserRole))
                 if lst.currentItem() is not None else None)
             lay.addWidget(btn_pick)
+        else:
+            empty_lb = QLabel("未检测到可新增的本机角色（请先确认客户端路径，或直接在下方手动输入）")
+            empty_lb.setObjectName("hint")
+            empty_lb.setWordWrap(True)
+            lay.addWidget(empty_lb)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -1735,7 +1836,8 @@ class LedgerPageMixin:
             pass
 
     def _ledger_undo_buy_toast(self):
-        """撤销轻提示条对应的那条自动购买记账。"""
+        """撤销轻提示条对应的操作（自动购买记账撤销 / 手动删除撤销恢复）。"""
+        del_last = getattr(self, "_del_toast_last", None)
         last = getattr(self, "_buy_toast_last", None)
         toast = getattr(self, "ledger_buy_toast", None)
         if toast is not None:
@@ -1743,14 +1845,33 @@ class LedgerPageMixin:
         tm = getattr(self, "_buy_toast_timer", None)
         if tm is not None:
             tm.stop()
-        if not last or ledger_book is None:
+        if ledger_book is None:
+            return
+        demo = bool(getattr(self, "_ledger_demo", False))
+        data = self._ledger_demo_data if demo else self.ledger_data
+        if del_last:
+            self._del_toast_last = None
+            self._buy_toast_last = None
+            role_key, entry_copy = del_last
+            if isinstance(data, dict) and ledger_book.restore_entry(data, role_key, entry_copy):
+                if not demo and not getattr(self, "no_save", False):
+                    ledger_book.save_book(data)
+                    try:
+                        self._sync_schedule_push()
+                    except Exception:
+                        pass
+                self._ledger_set_state("已撤销删除，记录已恢复")
+                try:
+                    self._ledger_refresh_all()
+                except Exception:
+                    pass
+            return
+        if not last:
             return
         role_key, entry_id = last
         self._buy_toast_last = None
         if not role_key or not entry_id:
             return
-        demo = bool(getattr(self, "_ledger_demo", False))
-        data = self._ledger_demo_data if demo else self.ledger_data
         if isinstance(data, dict) and ledger_book.delete_entry(data, role_key, entry_id):
             if not demo and not getattr(self, "no_save", False):
                 ledger_book.save_book(data)
@@ -2196,12 +2317,18 @@ class LedgerPageMixin:
                         name=r.get("name") or "", server=r.get("server") or ""):
                     snap_dirty = True
             if snap_dirty and not getattr(self, "no_save", False):
-                ledger_book.save_book(data)
-            # 补齐云端同步过来但本机暂无茗伊金钱快照的角色，避免换电脑后看不到已记账本
+                if ledger_book.save_book(data):
+                    try:
+                        self._sync_schedule_push()
+                    except Exception:
+                        pass
+            # 补齐云端同步过来但本机暂无茗伊金钱快照的角色（含仅有快照/手动新建的角色）
             seen_keys = {r["key"] for r in roles}
             for bkey, book in (data.get("books") or {}).items():
                 bk = str(bkey)
-                if bk in seen_keys or not isinstance(book, dict) or not (book.get("entries") or []):
+                if bk in seen_keys or not isinstance(book, dict):
+                    continue
+                if not (book.get("entries") or book.get("snapshots") or book.get("name")):
                     continue
                 bnm = str(book.get("name") or "").strip() or bk
                 bsrv = str(book.get("server") or "").strip()
@@ -2894,6 +3021,7 @@ class LedgerPageMixin:
         dlg = _h().ConfirmDialog(self, "删除这笔记录", lines, ok_text="删除", accent=_h().C_ERR)
         if dlg.exec() != QDialog.Accepted:
             return
+        entry_backup = dict(target)
         if ledger_book.delete_entry(data, key, entry_id):
             if not demo and not getattr(self, "no_save", False):
                 ledger_book.save_book(data)
@@ -2905,6 +3033,20 @@ class LedgerPageMixin:
                 self._ledger_cancel_edit(silent=True)
             self._ledger_refresh()
             self._ledger_set_state("已删除这笔记录")
+            self._del_toast_last = (key, entry_backup)
+            self._buy_toast_last = None
+            toast = getattr(self, "ledger_buy_toast", None)
+            lb = getattr(self, "ledger_buy_toast_lb", None)
+            if toast is not None and lb is not None:
+                lb.setText("已删除：%s %s%s  %s" % (
+                    target.get("date") or "",
+                    "+" if is_in else "\u2212",
+                    ledger_gold_text(int(target.get("copper") or 0)),
+                    str(target.get("note") or "").strip()[:18]))
+                toast.setVisible(True)
+                tm = getattr(self, "_buy_toast_timer", None)
+                if tm is not None:
+                    tm.start(10000)
 
     def _ledger_demo_load(self):
         """--shot --page ledger --demo：假角色 + 12 月 18 天账本，只用于截图预览。"""

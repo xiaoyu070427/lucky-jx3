@@ -425,25 +425,30 @@ class PianoPageMixin:
         # 同时给「安装驱动」入口（游戏提权拦了系统按键时再加「以管理员重启」）。
         self.piano_inj_bar = QFrame()
         self.piano_inj_bar.setObjectName('pzEqRow')
-        ab = QHBoxLayout(self.piano_inj_bar)
-        ab.setContentsMargins(8, 4, 8, 4)
+        ab = QVBoxLayout(self.piano_inj_bar)
+        ab.setContentsMargins(10, 8, 10, 8)
         ab.setSpacing(6)
         self.piano_inj_lb = QLabel("")
         self.piano_inj_lb.setObjectName('charHint')
         self.piano_inj_lb.setWordWrap(True)
-        ab.addWidget(self.piano_inj_lb, 1)
+        ab.addWidget(self.piano_inj_lb)
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(8)
         self.btn_piano_dd = _h().SolidPillButton("安装虚拟键鼠驱动")
-        self.btn_piano_dd.setFixedHeight(26)
+        self.btn_piano_dd.setFixedHeight(28)
         self.btn_piano_dd.setToolTip(
             "安装 DD 虚拟 HID 键鼠驱动（只需一次，需在 UAC 窗口点「是」）。"
             "装好后游戏不会再过滤弹奏按键，装完重启本软件生效。")
         self.btn_piano_dd.clicked.connect(self._piano_install_dd)
-        ab.addWidget(self.btn_piano_dd)
+        btn_row.addWidget(self.btn_piano_dd)
         self.btn_piano_admin = _h().SolidPillButton("以管理员重启")
-        self.btn_piano_admin.setFixedHeight(26)
+        self.btn_piano_admin.setFixedHeight(28)
         self.btn_piano_admin.setToolTip("重启本程序并请求管理员权限，让系统按键能发给提权的游戏")
         self.btn_piano_admin.clicked.connect(self._piano_restart_admin)
-        ab.addWidget(self.btn_piano_admin)
+        btn_row.addWidget(self.btn_piano_admin)
+        btn_row.addStretch(1)
+        ab.addLayout(btn_row)
         self.piano_inj_bar.setVisible(False)
         lc.addWidget(self.piano_inj_bar)
 
@@ -496,31 +501,27 @@ class PianoPageMixin:
         rc.addLayout(trow)
 
         prow = QHBoxLayout()
-        prow.setSpacing(8)
-        # 2026-11-30：这行 5 个下拉原本固定宽累加 598px，ink 窗口只有 1120
-        # 宽、参数区放不下，最右的音轨框被挤出窗口 61px，「全部音轨（推荐）」
-        # 右括号和箭头被切掉。整体收窄并把间距 12→8，保证 1120 下也不溢出；
-        # 音轨框 160 - 左右 padding(42) = 118px avail，14px 字「全部音轨（推荐）」
-        # 实测 112px，放得下且箭头完整；1120 窗口下右边缘留 ~11px 余量。
+        prow.setSpacing(6)
+        # 收窄 5 个下拉框固定宽度与间距，确保 1120px 窗口下最右侧音轨框不溢出裁切
         self.sel_piano_trans = _h().SelectBox(
             [(str(k), ("%+d 半音" % k) if k else "不移调", None)
              for k in PIANO_TRANSPOSES],
-            value=str(prm["transpose"]), width=92)
+            value=str(prm["transpose"]), width=86)
         self.sel_piano_oct = _h().SelectBox(
             [("on", "自动落进音域", None), ("off", "按原音高", None)],
-            value="on" if prm["auto_octave"] else "off", width=108)
+            value="on" if prm["auto_octave"] else "off", width=104)
         def _spd(v):
             return "原速" if abs(v - 1.0) < 1e-6 else ("%gx" % v)
 
         self.sel_piano_speed = _h().SelectBox(
             [(str(s), _spd(s), None)
              for s in PIANO_SPEEDS],
-            value=str(prm["speed"]), width=76)
+            value=str(prm["speed"]), width=70)
         self.sel_piano_gap = _h().SelectBox(
             [(str(g), "%d ms" % g, None) for g in PIANO_GAPS],
-            value=str(prm["chord_gap"]), width=80)
+            value=str(prm["chord_gap"]), width=74)
         self.sel_piano_track = _h().SelectBox(
-            [("all", "全部音轨", None)], value=str(prm["track"]), width=160)
+            [("all", "全部音轨", None)], value=str(prm["track"]), width=124)
 
         for lab, w in (("移调", self.sel_piano_trans), ("音域", self.sel_piano_oct),
                        ("速度", self.sel_piano_speed), ("键间隔", self.sel_piano_gap),
@@ -646,7 +647,7 @@ class PianoPageMixin:
         self._piano_song = info
         self.piano_title.setText(str(song.get("name") or info["name"]))
         # 音轨下拉按文件重建
-        items = [("all", "全部音轨（推荐）", None)]
+        items = [("all", "全部音轨", None)]
         for tr in info["tracks"]:
             if tr["notes"]:
                 items.append((str(tr["index"]),
@@ -831,7 +832,7 @@ class PianoPageMixin:
         self.piano_meta.setText("%s · %d 个音 · BPM 120"
                                 % (_h().fmt_clock(t), len(notes)))
         self.sel_piano_track.set_items(
-            [("all", "全部音轨（推荐）", None),
+            [("all", "全部音轨", None),
              ("0", "0 · 主旋律（%d 音）" % len(notes), None),
              ("1", "1 · 和弦（9 音）", None)], value="all")
         self._piano_rebuild()
@@ -873,13 +874,9 @@ class PianoPageMixin:
         except Exception:
             blocked = False
         if blocked:
-            self.piano_inj_lb.setText(
-                "还没装虚拟键鼠驱动，而游戏以管理员运行，系统按键会被直接拦掉。"
-                "装一次驱动就能绕开（推荐），或点「以管理员重启」。")
+            self.piano_inj_lb.setText("未检测到 DD 驱动，提权游戏会拦截系统按键。")
         else:
-            self.piano_inj_lb.setText(
-                "还没装虚拟键鼠驱动，现在只能发系统按键，游戏可能过滤这类注入。"
-                "装一次驱动就能稳定弹奏。")
+            self.piano_inj_lb.setText("未检测到 DD 驱动，安装后可防止游戏拦截按键。")
         self.btn_piano_dd.setVisible(True)
         self.btn_piano_admin.setVisible(bool(blocked))
         self.piano_inj_bar.setVisible(True)

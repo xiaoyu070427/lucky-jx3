@@ -500,7 +500,7 @@ class BoxPageMixin:
 
         # 角色卡 + 三栏总览 + 最右状态/按钮 排一行
         head_row = QHBoxLayout()
-        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setContentsMargins(0, 0, 12, 0)
         head_row.setSpacing(10)
         head_row.addWidget(self.role_wall, 1)
         head_row.addWidget(side_holder, 0)

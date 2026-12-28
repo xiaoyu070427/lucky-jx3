@@ -2554,10 +2554,9 @@ class PzPageMixin:
                 w.setEnabled(not api)
         btn = getattr(self, "pz_btn_export", None)
         if btn is not None:
-            # 禁用态在这个自绘按钮上看不出区别，直接隐藏更清楚
             btn.setVisible(not api)
             btn.setEnabled(not api)
-            btn.setToolTip("在线数据没有本地装备库，导不出配装码")
+            btn.setToolTip("")
 
     def _pz_set_src(self, key, persist=True):
         key = key if key in ("local", "api") else "local"

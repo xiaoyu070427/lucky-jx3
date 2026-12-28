@@ -65,8 +65,9 @@ PREF_KEYS = (
     "piano", "piano_builtin",
     # 首次提示类
     "pd_hint_off", "tray_tip_done", "skin_mig_202",
-    # 记账小本偏好（系统记录开关、时间范围与自动补偿）
+    # 记账小本偏好（系统记录、时间范围、自动补偿、自动购买监控/提示/音效）
     "ledger_sys_log", "ledger_sys_range", "ledger_sys_start", "ledger_sys_end", "ledger_auto_comp",
+    "ledger_buy_mon", "ledger_buy_hud", "ledger_buy_sound",
 )
 
 # 整文件同步的数据（文件名 → key）
@@ -538,8 +539,246 @@ def prune_deleted(appdata_dir, deleted):
     return out
 
 
-def merge_entries(local, remote):
-    """按 key 合并：t 大者胜，相等/缺失取本地。"""
+def _entry_mtime(e):
+    if not isinstance(e, dict):
+        return 0.0
+    try:
+        t1 = float(e.get("updated_at") or 0)
+    except (TypeError, ValueError):
+        t1 = 0.0
+    try:
+        t2 = float(e.get("ts") or 0)
+    except (TypeError, ValueError):
+        t2 = 0.0
+    return max(t1, t2)
+
+
+def merge_ledger_data(local_doc, remote_doc, remote_newer=True):
+    """记账小本按角色与记录 ID 合并，支持删除墓碑（deleted_ids），防止双机互盖或已删记录复活。"""
+    lb = local_doc.get("books") if isinstance(local_doc, dict) else {}
+    rb = remote_doc.get("books") if isinstance(remote_doc, dict) else {}
+    lb = lb if isinstance(lb, dict) else {}
+    rb = rb if isinstance(rb, dict) else {}
+    out_books = {}
+    for rk in sorted(set(lb) | set(rb)):
+        lbook = lb.get(rk) if isinstance(lb.get(rk), dict) else None
+        rbook = rb.get(rk) if isinstance(rb.get(rk), dict) else None
+        if lbook is None:
+            out_books[rk] = rbook
+            continue
+        if rbook is None:
+            out_books[rk] = lbook
+            continue
+        first, second = (lbook, rbook) if remote_newer else (rbook, lbook)
+        name = str(second.get("name") or first.get("name") or "")
+        server = str(second.get("server") or first.get("server") or "")
+        # 1) 合并删除墓碑：同一 id 取更大的删除时间戳
+        dels = {}
+        for src in (first.get("deleted_ids"), second.get("deleted_ids")):
+            if isinstance(src, dict):
+                for dk, dv in src.items():
+                    sk = str(dk).strip()
+                    if not sk:
+                        continue
+                    try:
+                        tv = float(dv)
+                    except (TypeError, ValueError):
+                        continue
+                    if tv > dels.get(sk, 0.0):
+                        dels[sk] = tv
+        # 2) 按记录 id 合并；同 id 取修改时间更新的一条，同时间取较新端
+        by_id = {}
+        for idx, src in enumerate((first.get("entries") or [], second.get("entries") or [])):
+            if not isinstance(src, list):
+                continue
+            for e in src:
+                if not isinstance(e, dict):
+                    continue
+                eid = str(e.get("id") or "").strip()
+                if not eid:
+                    continue
+                prev = by_id.get(eid)
+                if prev is None:
+                    by_id[eid] = e
+                else:
+                    pt = _entry_mtime(prev)
+                    et = _entry_mtime(e)
+                    if et > pt or (et == pt and idx == 1):
+                        by_id[eid] = e
+        # 3) 应用删除墓碑：若删除时间 >= 记录修改时间则丢弃；否则清除过期墓碑
+        kept = []
+        for eid, e in by_id.items():
+            dt = dels.get(eid, 0.0)
+            if dt > 0 and dt >= _entry_mtime(e):
+                continue
+            if dt > 0:
+                dels.pop(eid, None)
+            kept.append(e)
+        entries = sorted(kept, key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0), str(x.get("id") or "")))
+        merged_book = {"name": name, "server": server, "entries": entries}
+        # 合并每日快照余额（较新端覆盖同日）
+        snaps = {}
+        for src in (first.get("snapshots"), second.get("snapshots")):
+            if isinstance(src, dict):
+                for d, v in src.items():
+                    snaps[str(d)] = v
+        if snaps:
+            merged_book["snapshots"] = snaps
+        # 合并系统流水覆盖备注/分类
+        ov = {}
+        for src in (first.get("sys_overrides"), second.get("sys_overrides")):
+            if isinstance(src, dict):
+                for ok, ov_v in src.items():
+                    if str(ok).strip():
+                        ov[str(ok)] = str(ov_v)
+        if ov:
+            merged_book["sys_overrides"] = ov
+        # 合并系统流水隐藏集合（带时间戳，防止一端恢复已隐藏记录后被云端旧并集重新藏回）
+        cleared_at = 0.0
+        for src in (first, second):
+            try:
+                ct = float(src.get("sys_hidden_cleared_at") or 0)
+            except (TypeError, ValueError):
+                ct = 0.0
+            if ct > cleared_at:
+                cleared_at = ct
+        hd_at = {}
+        for src in (first.get("sys_hidden_at"), second.get("sys_hidden_at")):
+            if isinstance(src, dict):
+                for hk, hv in src.items():
+                    sk = str(hk).strip()
+                    if not sk:
+                        continue
+                    try:
+                        tv = float(hv)
+                    except (TypeError, ValueError):
+                        continue
+                    if tv > hd_at.get(sk, 0.0):
+                        hd_at[sk] = tv
+        raw_hd = set()
+        for src in (first.get("sys_hidden"), second.get("sys_hidden")):
+            if isinstance(src, list):
+                for hx in src:
+                    s = str(hx).strip()
+                    if s:
+                        raw_hd.add(s)
+        hd = set()
+        for s in raw_hd:
+            ht = hd_at.get(s, 0.0)
+            if cleared_at > 0 and ht <= cleared_at:
+                hd_at.pop(s, None)
+                continue
+            hd.add(s)
+        if hd:
+            merged_book["sys_hidden"] = sorted(hd)
+            kept_at = {k: v for k, v in hd_at.items() if k in hd}
+            if kept_at:
+                merged_book["sys_hidden_at"] = kept_at
+        if cleared_at > 0:
+            merged_book["sys_hidden_cleared_at"] = cleared_at
+        if dels:
+            if len(dels) > 2000:
+                dels = dict(sorted(dels.items(), key=lambda kv: kv[1], reverse=True)[:2000])
+            merged_book["deleted_ids"] = dels
+        out_books[rk] = merged_book
+    return {"v": 1, "books": out_books}
+
+
+def merge_pet_owned_data(local_doc, remote_doc, remote_newer=True):
+    """宠物手动拥有记录按角色合并（add/del 冲突时以较新端为准）。"""
+    lr = local_doc.get("roles") if isinstance(local_doc, dict) else {}
+    rr = remote_doc.get("roles") if isinstance(remote_doc, dict) else {}
+    lr = lr if isinstance(lr, dict) else {}
+    rr = rr if isinstance(rr, dict) else {}
+    out_roles = {}
+    for rk in sorted(set(lr) | set(rr)):
+        le = lr.get(rk) if isinstance(lr.get(rk), dict) else {}
+        re_ = rr.get(rk) if isinstance(rr.get(rk), dict) else {}
+        first, second = (le, re_) if remote_newer else (re_, le)
+        f_add = {int(x) for x in (first.get("add") or []) if str(x).isdigit()}
+        f_del = {int(x) for x in (first.get("del") or []) if str(x).isdigit()}
+        s_add = {int(x) for x in (second.get("add") or []) if str(x).isdigit()}
+        s_del = {int(x) for x in (second.get("del") or []) if str(x).isdigit()}
+        add_s = (f_add - s_del) | s_add
+        del_s = (f_del - s_add) | s_del
+        if add_s or del_s:
+            out_roles[str(rk)] = {"add": sorted(add_s), "del": sorted(del_s)}
+    return {"v": 1, "at": int(time.time()), "roles": out_roles}
+
+
+def merge_pendant_data(local_doc, remote_doc):
+    """挂件已收集记录按角色取并集。"""
+    lr = local_doc.get("roles") if isinstance(local_doc, dict) else {}
+    rr = remote_doc.get("roles") if isinstance(remote_doc, dict) else {}
+    lr = lr if isinstance(lr, dict) else {}
+    rr = rr if isinstance(rr, dict) else {}
+    out_roles = {}
+    for rk in sorted(set(lr) | set(rr)):
+        s = set()
+        for src in (lr.get(rk), rr.get(rk)):
+            if isinstance(src, list):
+                for x in src:
+                    if str(x).strip():
+                        s.add(str(x).strip())
+        if s:
+            out_roles[str(rk)] = sorted(s)
+    return {"v": 2, "at": int(time.time()), "roles": out_roles}
+
+
+def has_meaningful_local_data(entries):
+    """判断本机是否存在实质用户数据（用于首次接入云端时决定静默拉取还是弹窗询问）。"""
+    if not isinstance(entries, dict):
+        return False
+    led = (entries.get("ledger") or {}).get("v")
+    if isinstance(led, dict) and isinstance(led.get("books"), dict):
+        for bk in led["books"].values():
+            if isinstance(bk, dict) and (bk.get("entries") or bk.get("snapshots")):
+                return True
+    pet = (entries.get("pet_owned") or {}).get("v")
+    if isinstance(pet, dict) and isinstance(pet.get("roles"), dict) and any(pet["roles"].values()):
+        return True
+    pd = (entries.get("pendant") or {}).get("v")
+    if isinstance(pd, dict) and isinstance(pd.get("roles"), dict) and any(pd["roles"].values()):
+        return True
+    ach = (entries.get("ach_hidden") or {}).get("v")
+    if ach:
+        return True
+    return False
+
+
+def summarize_entries(entries):
+    """生成简明的人类可读摘要，供首次同步冲突弹窗展示。"""
+    if not isinstance(entries, dict):
+        return "无数据"
+    parts = []
+    led = (entries.get("ledger") or {}).get("v")
+    if isinstance(led, dict) and isinstance(led.get("books"), dict):
+        n_roles = len(led["books"])
+        n_ent = sum(len(b.get("entries") or []) for b in led["books"].values() if isinstance(b, dict))
+        if n_ent > 0:
+            parts.append("记账 %d 笔（%d 个角色）" % (n_ent, n_roles))
+        elif n_roles > 0:
+            parts.append("记账角色 %d 个" % n_roles)
+    pet = (entries.get("pet_owned") or {}).get("v")
+    if isinstance(pet, dict) and isinstance(pet.get("roles"), dict):
+        n_pet = sum(len(e.get("add") or []) + len(e.get("del") or [])
+                    for e in pet["roles"].values() if isinstance(e, dict))
+        if n_pet > 0:
+            parts.append("宠物标记 %d 条" % n_pet)
+    pd = (entries.get("pendant") or {}).get("v")
+    if isinstance(pd, dict) and isinstance(pd.get("roles"), dict):
+        n_pd = sum(len(v or []) for v in pd["roles"].values() if isinstance(v, list))
+        if n_pd > 0:
+            parts.append("挂件标记 %d 条" % n_pd)
+    if not parts:
+        return "仅软件偏好设置"
+    return "、".join(parts)
+
+
+def merge_first_sync(local, remote):
+    """首次接入已有云端数据的同步码且用户选择「合并」：
+    偏好设置以云端为主（保留本地独有），记账/宠物/挂件做无损合并。
+    """
     merged = {}
     for k in set(local or {}) | set(remote or {}):
         l = (local or {}).get(k)
@@ -548,10 +787,41 @@ def merge_entries(local, remote):
             merged[k] = l
         elif l is None:
             merged[k] = r
-        elif float(r.get("t") or 0) > float(l.get("t") or 0):
+        else:
+            lt = float(l.get("t") or 0)
+            rt = float(r.get("t") or 0)
+            t_max = max(lt, rt, time.time())
+            if k == "ledger" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
+                merged[k] = {"t": t_max, "v": merge_ledger_data(l.get("v"), r.get("v"), remote_newer=True)}
+            elif k == "pet_owned" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
+                merged[k] = {"t": t_max, "v": merge_pet_owned_data(l.get("v"), r.get("v"), remote_newer=True)}
+            elif k == "pendant" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
+                merged[k] = {"t": t_max, "v": merge_pendant_data(l.get("v"), r.get("v"))}
+            else:
+                merged[k] = r
+    return merged
+
+
+def merge_entries(local, remote):
+    """按 key 合并：t 大者胜，相等/缺失取本地；记账本 ledger 做角色/记录级无损合并（含删除墓碑）。"""
+    merged = {}
+    for k in set(local or {}) | set(remote or {}):
+        l = (local or {}).get(k)
+        r = (remote or {}).get(k)
+        if r is None:
+            merged[k] = l
+        elif l is None:
             merged[k] = r
         else:
-            merged[k] = l
+            lt = float(l.get("t") or 0)
+            rt = float(r.get("t") or 0)
+            if k == "ledger" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
+                mv = merge_ledger_data(l.get("v"), r.get("v"), remote_newer=(rt > lt))
+                merged[k] = {"t": max(lt, rt), "v": mv}
+            elif rt > lt:
+                merged[k] = r
+            else:
+                merged[k] = l
     return merged
 
 
