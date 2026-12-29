@@ -645,8 +645,13 @@ class BoxPageMixin:
 
     def _box_on_roles(self, roles):
         self._box_pending = None        # 角色列表换了一批，排队里的旧下标作废
+        try:
+            char_hidden = set((self._char_hidden() or {}).keys())
+        except Exception:
+            char_hidden = set()
+        hide_ids = set(self.box_hide_roles or ()) | char_hidden
         api_roles = [r for r in (roles or [])
-                     if str(r.get("jx3id") or "") not in self.box_hide_roles]
+                     if str(r.get("jx3id") or "") not in hide_ids]
         # 2026-11-30 用户反馈「角色信息页 5 个角色，隐元秘鉴只有 2 个」：
         # 魔盒 team 账号的绑定列表会变（解绑 / 换号后只剩当前两个），但成就
         # 接口只认 token、不校验角色归属（实测不在列表里的北楼听雨照样能拉
@@ -654,7 +659,7 @@ class BoxPageMixin:
         local = []
         try:
             local = [dict(r) for r in self._char_visible_roles()
-                     if str(r.get("jx3id") or "") not in self.box_hide_roles]
+                     if str(r.get("jx3id") or "") not in hide_ids]
         except Exception:
             local = []
         have = {str(r.get("jx3id") or "") for r in local}

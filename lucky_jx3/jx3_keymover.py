@@ -269,7 +269,7 @@ APP_NAME = "lucky jx3"
 # 界面左上角 / 侧栏顶部显示的中文名（2026-11-30 用户要求）。
 # APP_NAME 仍保留给进程名、托盘 tooltip、在线更新目录等内部用途，别混用。
 APP_NAME_CN = "开心大侠"
-APP_VER = "2.2"
+APP_VER = "2.3"
 
 # 各版本新增/改动的功能页索引（首次打开该版本在左侧导航显示小红点，点击进入一次即消失）
 VERSION_NEW_FEATURES = {
@@ -557,7 +557,7 @@ QPushButton#charBtn[primary="1"]:pressed { background: #4A443C; border-color: #4
    背景底色，否则透明会透出大框的米灰；框内的 QLineEdit 保持 transparent。 */
 QFrame#connField {
     background: #F7F4ED;
-    border: 1.5px solid rgba(22,19,15,0.26);
+    border: 1px solid rgba(22,19,15,0.26);
     border-radius: 8px; }
 QFrame#connField:hover { background: #F1ECE1; border-color: rgba(22,19,15,0.34); }
 QFrame#connField[focus="1"] { background: #F1ECE1; border-color: #16130F; }
@@ -594,9 +594,9 @@ QFrame#charCard { background: #FBF9F4; border: 1px solid rgba(22,19,15,0.42);
     border-top-left-radius: 14px; border-top-right-radius: 14px;
     border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; }
 QFrame#charCard[kind="empty"] { background: rgba(255,255,255,0.24);
-    border: 1.5px dashed rgba(22,19,15,0.30); }
+    border: 1px dashed rgba(22,19,15,0.30); }
 QFrame#charCard[kind="empty"]:hover { background: rgba(255,255,255,0.45);
-    border: 1.5px dashed rgba(22,19,15,0.55); }
+    border: 1px dashed rgba(22,19,15,0.55); }
 QFrame#charCard[kind="role"]:hover { border: 1px solid rgba(22,19,15,0.65); }
 /* art: top corners 13px match card inner radius, bottom square + hairline */
 QFrame#charArt { background: #E7E3D8; border: none;
@@ -673,7 +673,7 @@ QPushButton#inkAct[strong="1"] { color: #16130F; font-weight: 600; }
 QPushButton#inkAct[warn="1"]:hover { background: rgba(166,57,42,0.10); color: #A6392A; }
 QLabel#navSection { font-size: 10.5px; color: #7A746B; letter-spacing: 2px; }
 QLineEdit#sideSearch { background: rgba(22,19,15,0.035);
-    border: 1.5px solid rgba(22,19,15,0.28); border-radius: 9px;
+    border: 1px solid rgba(22,19,15,0.28); border-radius: 9px;
     font-size: 11.5px; padding-left: 9px; }
 QLabel#charRolesTitle { font-size: 13.5px; font-weight: 600; letter-spacing: 1.1px;
     font-family: "SimSun", "Songti SC", "Source Han Serif SC", serif; color: #16130F; }
@@ -681,7 +681,7 @@ QLabel#charHint { font-size: 11px; color: #7A746B; }
 QPushButton#linkBtn { font-size: 11.5px; color: #3E3A34; padding: 4px 9px; }
 QPushButton#linkBtn:hover { color: #16130F; }
 QToolButton#charApiHelp, QToolButton#charBoxHelp, QToolButton#charRefreshHelp {
-    font-size: 10px; border: 1.2px solid rgba(22,19,15,0.40); border-radius: 8px;
+    font-size: 10px; border: 1px solid rgba(22,19,15,0.40); border-radius: 8px;
     color: #7A746B; padding: 0; }
 QFrame#setCard[connPanel="1"] QLabel#charChip[pill="1"] {
     font-size: 11px; }
@@ -856,9 +856,9 @@ for _a, _b in _NOIR_QSS_MAP.items():
 SKINS["noir"]["qss"] += """
 /* 玄夜：暖墨底浅字；卡片内文字随 pal 走浅暖色 */
 QLineEdit#sideSearch { background: #37322A !important;
-    border: 1.5px solid #514A3E !important; color: #EDE5D6 !important; }
+    border: 1px solid #514A3E !important; color: #EDE5D6 !important; }
 QLineEdit#sideSearch:focus { background: #413B31 !important;
-    border: 1.5px solid #C6A66C !important; }
+    border: 1px solid #C6A66C !important; }
 QFrame#sideBar { background: #26231F !important;
     border-right: 1px solid rgba(237,229,214,0.12) !important; }
 QWidget#inkTitleBar { border-bottom: 1px solid rgba(237,229,214,0.11) !important; }
@@ -5206,6 +5206,12 @@ def draw_glyph(p, kind, r, color, width=1.8):
         p.drawEllipse(QRectF(0.79, 0.34, 0.15, 0.19))
         p.setBrush(_save)
 
+    elif kind == "sword":
+        # 长剑：百战助手
+        p.drawLine(QPointF(0.20, 0.80), QPointF(0.84, 0.16))
+        p.drawLine(QPointF(0.28, 0.56), QPointF(0.44, 0.72))
+        p.drawLine(QPointF(0.16, 0.84), QPointF(0.32, 0.68))
+
     else:
         p.drawEllipse(QPointF(0.5, 0.5), 0.36, 0.36)
 
@@ -5392,6 +5398,7 @@ INK_ICONS = {
            '<circle cx="6.7" cy="4.8" r="1.2"/>'
            '<circle cx="9.6" cy="4.8" r="1.2"/>'
            '<circle cx="12.1" cy="6.9" r="1.15"/>',
+    "sword": '<path d="M12.8 3.2 5.4 10.6M4.2 8.2l3.6 3.6M3.2 12.8l2.4-2.4"/>',
     "gear": '<circle cx="8" cy="8" r="2.2"/><path d="M8 2.4v1.6M8 12v1.6M2.4 8h1.6M12 8h1.6'
             'M4.3 4.3l1.1 1.1M10.6 10.6l1.1 1.1M11.7 4.3l-1.1 1.1M5.4 10.6l-1.1 1.1"/>',
     "info": '<circle cx="8" cy="8" r="5.6"/><path d="M8 7.2v3.4"/>'
@@ -8135,6 +8142,18 @@ def _ach_points_path():
     return BoxApi.data_dir() / "box_ach_points.json"
 
 
+def _box_cache_meta_path():
+    return BoxApi.data_dir() / "box_ach_meta.json"
+
+
+def _atomic_write_text(path, text):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(str(p) + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, p)
+
+
 def _load_ach_points(ttl=None):
     """全量点数表缓存 → {成就ID: (点数, general)}；没有或过期返回 {}"""
     try:
@@ -8292,12 +8311,11 @@ def _ach_pack(raw):
 
 
 def _ach_data(token, on_status, on_progress, stop):
-    """成就百科 + 分类树。8498 条并发拉十几秒，缓存 7 天
-
-    返回 (条目, 常规分类树, 五甲分类树)。五甲那棵树只是一次小请求，
-    老缓存里没有就顺手补上再写回，不用把 8498 条重下一遍。
+    """成就百科 + 分类树。8498 条并发拉十几秒，缓存 7 天；每小时轻量校验一次魔盒分类树，
+    一旦检测到游戏版本更新导致分类树变动（如百战成就改版），立即自动重拉全量成就库与点数表。
     """
     p = _box_cache_path()
+    prefetched_menus = None
     try:
         obj = json.loads(p.read_text("utf-8"))
         if time.time() - float(obj.get("at") or 0) < BOX_CACHE_TTL:
@@ -8305,26 +8323,57 @@ def _ach_data(token, on_status, on_progress, stop):
                 items = obj.get("items") or []
                 menus = obj.get("menus") or {}
                 if items and menus:
-                    wj = obj.get("menus_wj") or {}
-                    if not wj:
+                    stale_menus = False
+                    meta_checked_at = 0.0
+                    try:
+                        _meta = json.loads(_box_cache_meta_path().read_text("utf-8"))
+                        meta_checked_at = float((_meta or {}).get("menus_checked_at") or 0)
+                    except Exception:
+                        meta_checked_at = 0.0
+                    checked_at = max(float(obj.get("menus_checked_at") or 0), meta_checked_at)
+                    if time.time() - checked_at >= 3600:
+                        on_status("正在检查魔盒成就库更新…")
                         try:
-                            wj = BoxApi.achievement_menus(token, 2)
+                            live_menus = BoxApi.achievement_menus(token)
                         except Exception:
-                            wj = {}
-                        if wj:
-                            obj["menus_wj"] = wj
+                            live_menus = None
+                        if live_menus:
+                            if live_menus != menus:
+                                stale_menus = True
+                                prefetched_menus = live_menus
+                                try:
+                                    _ach_points_path().unlink(missing_ok=True)
+                                except Exception:
+                                    pass
+                            else:
+                                try:
+                                    _atomic_write_text(
+                                        _box_cache_meta_path(),
+                                        json.dumps({"menus_checked_at": int(time.time())}),
+                                    )
+                                except Exception:
+                                    pass
+                    if not stale_menus:
+                        wj = obj.get("menus_wj") or {}
+                        if not wj:
                             try:
-                                p.write_text(json.dumps(obj, ensure_ascii=False), "utf-8")
+                                wj = BoxApi.achievement_menus(token, 2)
                             except Exception:
-                                pass
-                    on_status(f"成就库来自本地缓存（{len(items)} 条）")
-                    on_progress(len(items), len(items))
-                    return items, menus, wj
+                                wj = {}
+                            if wj:
+                                obj["menus_wj"] = wj
+                                try:
+                                    _atomic_write_text(p, json.dumps(obj, ensure_ascii=False))
+                                except Exception:
+                                    pass
+                        on_status(f"成就库来自本地缓存（{len(items)} 条）")
+                        on_progress(len(items), len(items))
+                        return items, menus, wj
     except Exception:
         pass
 
-    on_status("正在加载成就百科…")
-    menus = BoxApi.achievement_menus(token)
+    on_status("检测到成就库更新，正在重新加载成就百科…" if prefetched_menus else "正在加载成就百科…")
+    menus = prefetched_menus if prefetched_menus else BoxApi.achievement_menus(token)
     try:
         menus_wj = BoxApi.achievement_menus(token, 2)
     except Exception:
@@ -8337,11 +8386,16 @@ def _ach_data(token, on_status, on_progress, stop):
         stop=stop)
     items = _ach_pack(raw)
     if items:
+        now_ts = int(time.time())
         try:
-            p.write_text(json.dumps(
-                {"at": int(time.time()), "v": BOX_CACHE_VER,
+            _atomic_write_text(p, json.dumps(
+                {"at": now_ts, "menus_checked_at": now_ts, "v": BOX_CACHE_VER,
                  "items": items, "menus": menus, "menus_wj": menus_wj},
-                ensure_ascii=False), "utf-8")
+                ensure_ascii=False))
+            _atomic_write_text(
+                _box_cache_meta_path(),
+                json.dumps({"menus_checked_at": now_ts}),
+            )
         except Exception:
             pass
     return items, menus, menus_wj
@@ -10896,6 +10950,7 @@ SYNC_PREF_LABELS = {
     "auto_update": ("自动更新", "通用设置", "sys"),
     "acc_left": ("左侧账号", "通用设置", "sys"),
     "acc_right": ("右侧账号", "通用设置", "sys"),
+    "bz_overview_skills": ("百战多号总览技能列", "百战助手", "collect"),
 }
 
 SYNC_FILE_LABELS = {
@@ -10903,6 +10958,7 @@ SYNC_FILE_LABELS = {
     "ach_hidden": ("隐元秘鉴手动隐藏", "隐元秘鉴", "collect"),
     "pet_owned": ("宠物手动拥有标记", "宠物大全", "collect"),
     "pendant": ("挂件已获得标记", "秘境特殊", "collect"),
+    "baizhan_roles": ("百战角色进度", "百战助手", "collect"),
 }
 
 # 分类与软件左侧功能导航一致：全部 / 角色档案 / 江湖收藏 / 实用工具 / 软件设置
@@ -22012,6 +22068,11 @@ from pages.char_page import (
     bind_host as _bind_char_page_host,
 )
 _bind_char_page_host(sys.modules[__name__])
+from pages.baizhan_page import (
+    BaizhanPageMixin, BaizhanBossDialog, BaizhanSkillDialog,
+    bind_host as _bind_baizhan_page_host,
+)
+_bind_baizhan_page_host(sys.modules[__name__])
 
 
 class _DialogTaskbarMinimizeFilter:
@@ -22051,7 +22112,7 @@ class _DialogTaskbarMinimizeFilter:
         return _Impl(win)
 
 
-class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, BoxPageMixin, CharPageMixin, QMainWindow):
+class MainWindow(BaizhanPageMixin, LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, BoxPageMixin, CharPageMixin, QMainWindow):
     def __init__(self, auto_locate=True):
         super().__init__()
         # 全局按键按下反馈：统一给所有 QAbstractButton 打 uiPressed 标记，
@@ -22501,6 +22562,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             16: ("page_snap", self._build_page_snap, False),
             17: ("page_pet", self._build_page_pet, False),
             18: ("page_ledger", self._build_page_ledger, False),
+            19: ("page_baizhan", self._build_page_baizhan, False),
         }
         self._pages_built = set()
         for _idx in range(len(self._page_specs)):
@@ -22787,6 +22849,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                 (17, "宠物大全", "paw", "#F0A93B"),
                 (15, "名剑大会", "trophy", "#E9C46A"),
                 (4, "秘境特殊", "hanger", "#E86A8A"),
+                (19, "百战助手", "sword", "#FFB86B"),
             ]),
             ("实用工具", [
                 (2, "科举答题", "scroll", C_JADE),
@@ -24370,6 +24433,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                     self._ledger_refresh_all()
                 else:
                     QTimer.singleShot(50, self._ledger_refresh_all)
+            if getattr(self, "_bz_loaded", False):
+                self._bz_apply_style()
             for pb in self.findChildren(PickButton):
                 pb.reskin()               # 筛选按钮同理
             for sb in self.findChildren(SelectBox):
@@ -24791,6 +24856,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
              "· 全宠物图鉴，拥有按成就反推，可手动标记"),
             ("记账小本", "",
              "· 记录每日金钱变动\n· 账本随自动同步加密上云"),
+            ("百战助手", "",
+             "· 魔盒百战地图与首领掉落/推荐技能\n· 直读本机枫影百战精耐与技能重数"),
         ]
         self.stack.setCurrentIndex(i)
         b = self.nav_group.button(i)
@@ -24838,6 +24905,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             self._pet_refresh()
         if i == 18:
             self._ledger_refresh()
+        if i == 19:
+            self._bz_on_enter()
         if i == 10:
             self._fps_refresh()
         if hasattr(self, "side_tip"):
@@ -31397,10 +31466,10 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                               'tag': 51, 'type_name': 'week'})
 
     def _jjc_role_choices(self):
-        """本机角色（与角色页同源）：[(key, 文本, (zone, server, roleId))]"""
+        """本机角色（与角色页同源，遵守主页隐藏与排序）：[(key, 文本, (zone, server, roleId))]"""
         out = []
         try:
-            roles = self._char_all_roles()
+            roles = self._char_visible_roles()
         except Exception:
             roles = []
         for r in roles:
@@ -31908,6 +31977,15 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             return (str(lv) if lv else "—"), False
         if key == "mentor":
             return str(self._snap_num(r.get("mentor_score"))), False
+        if key == "baizhan":
+            mt = r.get("monster")
+            if isinstance(mt, (list, tuple)) and len(mt) >= 2:
+                return f"{self._snap_num(mt[0])}+{self._snap_num(mt[1])}", False
+            if isinstance(mt, dict) and (1 in mt or "1" in mt or 2 in mt or "2" in mt):
+                a = self._snap_num(mt.get(1, mt.get("1")))
+                b = self._snap_num(mt.get(2, mt.get("2")))
+                return f"{a}+{b}", False
+            return "—", False
         # 本地 role_stat 里没有这几项，留空占位（不编造数据）
         return "—", False
 
@@ -31955,6 +32033,12 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             elif field == "camp_level":
                 cl = r.get("camp_level")
                 total += self._snap_num(cl.get("level") if isinstance(cl, dict) else 0)
+            elif field == "baizhan":
+                mt = r.get("monster")
+                if isinstance(mt, (list, tuple)) and len(mt) >= 2:
+                    total += self._snap_num(mt[0]) + self._snap_num(mt[1])
+                elif isinstance(mt, dict):
+                    total += self._snap_num(mt.get(1, mt.get("1"))) + self._snap_num(mt.get(2, mt.get("2")))
             else:
                 total += self._snap_num(r.get(field))
         return total
@@ -31983,7 +32067,7 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             ("浪客笺周上限", "—"),
             ("园宅币", str(self._snap_num(r.get("architecture")))),
             ("园宅币周上限", str(self._snap_num(r.get("architecture_remain")))),
-            ("百战异闻录", "—"),
+            ("百战异闻录", self._snap_cell(r, "baizhan")[0]),
             ("威名点", str(self._snap_num(r.get("prestige_remain")))),
             ("威名点周上限", str(self._snap_num(r.get("prestige")))),
             ("战阶积分", str(self._snap_num(r.get("camp_point")))),
@@ -32006,7 +32090,8 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
 
         self._snap_init_colors()
 
-        # ① 顶部分段页签：软件自己的圆角分段按钮，只「角色统计」有内容，其余先留空壳
+        # ① 顶部分段页签：页内切换加入互斥组；跨页跳转按钮不设 checkable，避免跳回来高亮错位
+        jump_tabs = ("装备统计", "百战信息")
         self.snap_tabs = []
         th = QHBoxLayout(); th.setSpacing(4)
         self.snap_tab_group = QButtonGroup(self)
@@ -32014,12 +32099,13 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         for t in self.SNAP_TABS:
             b = QPushButton(t)
             b.setObjectName("snapSeg")
-            b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(30)
             b.clicked.connect(lambda _=False, x=t: self._snap_tab(x))
             th.addWidget(b)
-            self.snap_tab_group.addButton(b)
+            if t not in jump_tabs:
+                b.setCheckable(True)
+                self.snap_tab_group.addButton(b)
             self.snap_tabs.append(b)
         th.addStretch(1)
         v.addLayout(th)
@@ -32429,10 +32515,9 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
             "QTableWidget#snapTable::item{padding:2px 4px;color:%s;"
             "border-bottom:1px solid %s;}"
             "QTableWidget#snapTable::item:selected{background:%s;color:%s;}"
-            "QTableWidget#snapTable QHeaderView{background:transparent;}"
             "QTableWidget#snapTable QHeaderView::section{background:transparent;"
             "border:none;border-bottom:1px solid %s;color:%s;"
-            "font-size:11px;font-weight:700;padding:7px 4px;}"
+            "font-size:11px;font-weight:700;padding:5px 4px;}"
             "QScrollBar:vertical{width:7px;background:transparent;margin:2px 1px;}"
             "QScrollBar::handle:vertical{background:rgba(128,128,128,0.28);"
             "border-radius:3px;min-height:30px;}"
@@ -34535,13 +34620,17 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
         if name == "装备统计":
             self._switch_page(14)
             return
+        if name == "百战信息":
+            self._bz_open_role_tab()
+            return
         try:
             idx = self.SNAP_TABS.index(name)
         except ValueError:
             return
         self.snap_stack.setCurrentIndex(idx)
         for i, b in enumerate(getattr(self, "snap_tabs", [])):
-            b.setChecked(i == idx)
+            if b.isCheckable():
+                b.setChecked(i == idx)
         if name == "秘境统计" and not getattr(self, "_dg_loaded", False):
             self._dg_loaded = True
             self._dg_refresh()
@@ -38174,6 +38263,15 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                 self._sync_empty_code_hint(
                     "请先设置同步码（至少 %d 位）" % CloudSync.CODE_MIN)
             return
+        if mode in ("merge", "push", "first_merge"):
+            try:
+                self._ledger_sync_pre_flush(force=(not auto))
+            except Exception:
+                pass
+            try:
+                self._bz_sync_pre_flush(force=(not auto))
+            except Exception:
+                pass
         self._sync_busy = True
         self._sync_set_status("同步中…")
         st = self._sync_state_load()
@@ -38287,6 +38385,18 @@ class MainWindow(LedgerPageMixin, PianoPageMixin, PetPageMixin, PzPageMixin, Box
                     self._pd_fill()
                 except Exception:
                     pass
+            if "baizhan_roles" in file_changed:
+                try:
+                    if 19 in getattr(self, "_pages_built", ()):
+                        self._bz_reload_local(render=True)
+                except Exception:
+                    pass
+        if pref_changed and "bz_overview_skills" in pref_changed:
+            try:
+                if 19 in getattr(self, "_pages_built", ()) and getattr(self, "_bz_active_tab", "") == "overview":
+                    self._bz_render_overview()
+            except Exception:
+                pass
         st = self._sync_state_load()
         st["code"] = CloudSync.normalize_code(self.cfg.get("sync_code") or "")
         st["device"] = str(st.get("device") or os.urandom(4).hex())

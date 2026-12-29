@@ -1944,32 +1944,69 @@ class LedgerPageMixin:
                 return (s0, s1) if s0 <= s1 else (s1, s0)
         return str(rb["start"]), str(rb["end"])
 
+    def _ledger_collect_sys_rows(self, data, key, s_lo, s_hi, rname="", rsrv=""):
+        """合并本机茗伊聊天库与云端同步缓存的系统记录，并把本机新采集记录落盘上云。"""
+        ov, hd = ledger_book.sys_meta_of(data, key)
+        ck = (str(key), str(rname), str(s_lo), str(s_hi))
+        cache = getattr(self, "_ledger_sys_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._ledger_sys_cache = cache
+        if ck not in cache:
+            try:
+                local_sys = ledger_book.load_system_entries(
+                    key, s_lo, s_hi, client_root=self._money_root(),
+                    overrides=None, hidden=None,
+                    role_name=rname, role_server=rsrv)
+            except Exception:
+                local_sys = []
+            cache[ck] = local_sys
+            if local_sys and not getattr(self, "_ledger_demo", False):
+                try:
+                    if ledger_book.upsert_sys_entries(
+                            data, key, local_sys, name=rname, server=rsrv):
+                        if not getattr(self, "no_save", False):
+                            if ledger_book.save_book(data):
+                                try:
+                                    self._sync_schedule_push()
+                                except Exception:
+                                    pass
+                except Exception:
+                    pass
+        local_sys = cache.get(ck) or []
+        by_id = {}
+        for se in ledger_book.sys_entries_of(data, key):
+            d = str(se.get("date") or "")
+            if s_lo <= d <= s_hi:
+                sid = str(se.get("id") or "").strip()
+                if sid:
+                    by_id[sid] = dict(se)
+        for se in local_sys:
+            sid = str(se.get("id") or "").strip()
+            if sid:
+                by_id[sid] = dict(se)
+        out = []
+        for sid, se in by_id.items():
+            if sid in hd:
+                continue
+            if sid in ov and str(ov[sid]).strip():
+                se["note"] = str(ov[sid]).strip()
+            out.append(se)
+        return out
+
     def _ledger_merged_entries(self, key, rb):
-        """合并手工记录与（开启时）本地茗伊系统入账记录。"""
+        """合并手工记录与（开启时）本地/云端同步的系统记录。"""
         data = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
                 else self.ledger_data) or {"v": 1, "books": {}}
         manual = ledger_book.entries_of(data, key) if key else []
         merged = list(manual)
         if key and not getattr(self, "_ledger_demo", False) and getattr(self, "ledger_show_sys", False):
             s_lo, s_hi = self._ledger_sys_date_window(rb)
-            ov, hd = ledger_book.sys_meta_of(data, key)
             rmeta = self._ledger_role_meta(key) or {}
             rname = str(rmeta.get("name") or "")
             rsrv = str(rmeta.get("server") or "")
-            ck = (str(key), rname, s_lo, s_hi, len(ov), len(hd))
-            cache = getattr(self, "_ledger_sys_cache", None)
-            if not isinstance(cache, dict):
-                cache = {}
-                self._ledger_sys_cache = cache
-            if ck not in cache:
-                try:
-                    cache[ck] = ledger_book.load_system_entries(
-                        key, s_lo, s_hi, client_root=self._money_root(),
-                        overrides=ov, hidden=hd,
-                        role_name=rname, role_server=rsrv)
-                except Exception:
-                    cache[ck] = []
-            merged.extend(ledger_book.dedup_system_entries(manual, cache.get(ck) or []))
+            sys_rows = self._ledger_collect_sys_rows(data, key, s_lo, s_hi, rname=rname, rsrv=rsrv)
+            merged.extend(ledger_book.dedup_system_entries(manual, sys_rows))
         if key and not getattr(self, "_ledger_demo", False) and getattr(self, "ledger_auto_comp", True):
             try:
                 comps = ledger_book.auto_comp_entries(data, key, merged, rb["start"], rb["end"])
@@ -2111,13 +2148,12 @@ class LedgerPageMixin:
                 data = self.ledger_data or {"v": 1, "books": {}}
                 all_manual = ledger_book.entries_of(data, key)
                 manual = ledger_book.range_entries(all_manual, rb["start"], rb["end"])
-                ov, hd = ledger_book.sys_meta_of(data, key)
+                _ov, hd = ledger_book.sys_meta_of(data, key)
                 rmeta = self._ledger_role_meta(key) or {}
-                sys_rows = ledger_book.load_system_entries(
-                    key, s_lo, s_hi, client_root=self._money_root(),
-                    overrides=ov, hidden=hd,
-                    role_name=str(rmeta.get("name") or ""),
-                    role_server=str(rmeta.get("server") or ""))
+                sys_rows = self._ledger_collect_sys_rows(
+                    data, key, s_lo, s_hi,
+                    rname=str(rmeta.get("name") or ""),
+                    rsrv=str(rmeta.get("server") or ""))
                 sys_rows = ledger_book.dedup_system_entries(all_manual, sys_rows)
                 all_rows = list(manual) + list(sys_rows)
                 all_rows.sort(key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0.0)), reverse=True)
@@ -2290,6 +2326,45 @@ class LedgerPageMixin:
         _reload_table()
         dlg.exec()
 
+    def _ledger_sync_pre_flush(self, force=False):
+        """云同步上传前顺手把本机最新茗伊余额刷新进 snapshots，不必先切到记账页。"""
+        if ledger_book is None or getattr(self, "no_save", False) or getattr(self, "_ledger_demo", False):
+            return False
+        now_t = time.time()
+        if not force and now_t - float(getattr(self, "_ledger_pre_flush_at", 0) or 0) < 60.0:
+            return False
+        self._ledger_pre_flush_at = now_t
+        try:
+            roles = self._ledger_local_roles()
+        except Exception:
+            return False
+        if not roles:
+            return False
+        try:
+            data = ledger_book.load_book()
+        except Exception:
+            return False
+        dirty = False
+        for r in roles:
+            if not r.get("has_local"):
+                continue
+            try:
+                ts = float(r.get("time") or 0)
+                ds = time.strftime("%Y-%m-%d", time.localtime(ts)) if ts > 0 else time.strftime("%Y-%m-%d")
+            except Exception:
+                ts = 0.0
+                ds = time.strftime("%Y-%m-%d")
+            if ledger_book.record_snapshot(
+                    data, r["key"], ds, int(r.get("total") or 0),
+                    name=r.get("name") or "", server=r.get("server") or "",
+                    ts=(ts if ts > 0 else None)):
+                dirty = True
+        if dirty:
+            ledger_book.save_book(data)
+            if getattr(self, "ledger_ready", False):
+                self.ledger_data = data
+        return dirty
+
     def _ledger_refresh(self):
         """重读角色/账本，重排汇总卡、折线图与每日明细。"""
         if not getattr(self, "ledger_ready", False) or ledger_book is None:
@@ -2311,10 +2386,12 @@ class LedgerPageMixin:
                     ts = float(r.get("time") or 0)
                     ds = time.strftime("%Y-%m-%d", time.localtime(ts)) if ts > 0 else time.strftime("%Y-%m-%d")
                 except Exception:
+                    ts = 0.0
                     ds = time.strftime("%Y-%m-%d")
                 if ledger_book.record_snapshot(
                         data, r["key"], ds, int(r.get("total") or 0),
-                        name=r.get("name") or "", server=r.get("server") or ""):
+                        name=r.get("name") or "", server=r.get("server") or "",
+                        ts=(ts if ts > 0 else None)):
                     snap_dirty = True
             if snap_dirty and not getattr(self, "no_save", False):
                 if ledger_book.save_book(data):
@@ -2328,7 +2405,7 @@ class LedgerPageMixin:
                 bk = str(bkey)
                 if bk in seen_keys or not isinstance(book, dict):
                     continue
-                if not (book.get("entries") or book.get("snapshots") or book.get("name")):
+                if not (book.get("entries") or book.get("snapshots") or book.get("sys_entries") or book.get("name")):
                     continue
                 bnm = str(book.get("name") or "").strip() or bk
                 bsrv = str(book.get("server") or "").strip()
@@ -2421,10 +2498,40 @@ class LedgerPageMixin:
                 sign = ""
             c["val"].setText(sign + ledger_money_html(abs(v), icon_h=icon_h))
 
+        data_cur = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
+                    else self.ledger_data) or {"v": 1, "books": {}}
         _set_card("income", summ["income"], "in")
         _set_card("expense", summ["expense"], "out")
         _set_card("net", summ["net"], "net")
-        cur_total = int(role.get("total") or 0) if role else 0
+        # 当前金币：对比本机茗伊快照与云端/账本 snapshots 日期（同日比秒级时间戳），取较新的一方
+        snaps_all = ledger_book.snapshots_of(data_cur, key) if key else {}
+        snap_ts_all = ledger_book.snapshot_ts_of(data_cur, key) if key else {}
+        latest_snap_d = max(snaps_all) if snaps_all else ""
+        cloud_ts = float(snap_ts_all.get(latest_snap_d) or 0) if latest_snap_d else 0.0
+        local_d = ""
+        local_ts = 0.0
+        local_has = bool(role and role.get("has_local", True))
+        local_total = int(role.get("total") or 0) if role else 0
+        if local_has:
+            try:
+                local_ts = float(role.get("time") or 0)
+                if local_ts > 0:
+                    local_d = time.strftime("%Y-%m-%d", time.localtime(local_ts))
+            except Exception:
+                local_ts = 0.0
+                local_d = ""
+        use_cloud_snap = bool(
+            latest_snap_d and (
+                not local_has
+                or (local_d and latest_snap_d > local_d)
+                or (local_d and latest_snap_d == local_d and cloud_ts > local_ts > 0)
+                or (not local_d and local_total == 0)
+            )
+        )
+        if use_cloud_snap:
+            cur_total = int(snaps_all[latest_snap_d])
+        else:
+            cur_total = local_total
         _set_card("cur", cur_total, "plain")
 
         if summ["in_count"]:
@@ -2438,7 +2545,9 @@ class LedgerPageMixin:
         else:
             self.ledger_cards["expense"]["sub"].setText("%s还没有支出" % rname)
         self.ledger_cards["net"]["sub"].setText("收入 − 支出")
-        if role is None:
+        if use_cloud_snap:
+            cur_sub = ledger_balance_text(cur_total) + " · " + latest_snap_d[5:] + " 云端同步"
+        elif role is None:
             cur_sub = "未读取到本地角色"
         elif not role.get("has_local", True):
             cur_sub = "本机暂无茗伊金钱快照"
@@ -2453,8 +2562,6 @@ class LedgerPageMixin:
         self.ledger_cards["cur"]["sub"].setText(cur_sub)
 
         # 折线图：只画有真实茗伊快照的日期，不倒推之前没有记录的日子
-        data_cur = (self._ledger_demo_data if getattr(self, "_ledger_demo", False)
-                    else self.ledger_data) or {"v": 1, "books": {}}
         bal_days = []
         labels = []
         base_bal = None

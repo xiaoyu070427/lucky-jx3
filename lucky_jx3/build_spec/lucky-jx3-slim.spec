@@ -185,6 +185,8 @@ a = Analysis(
         'money_source_infer',
         'bag_stat',
         'task_stat',
+        'baizhan_stat',
+        'pages.baizhan_page',
     ],
     hookspath=[],
     hooksconfig={},

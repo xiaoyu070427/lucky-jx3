@@ -720,12 +720,12 @@ def _point_in_rect(pt, rect, pad=10):
 def is_purchase_confirmed(last_click_pos, ok_rect, cc_rect,
                           pressed_confirm=False, pressed_cancel=False,
                           pad=12, last_down_pos=None, cursor_on_close=None,
-                          saw_lbtn_press=False):
+                          saw_lbtn_press=False, recent_cancel_hover=False):
     """根据最后一次交互判定弹窗消失是否视为「确定购买」。
 
     采用「排除取消模式」：当剑三以管理员运行而本程序为普通权限时，受 Windows UIPI
     限制 GetAsyncKeyState 恒返回 0，按键盘回车确认时光标仍停在商品上（不在按钮内）。
-    因此只要未按 Esc、且点击/消失瞬间光标未落在「取消」热区内，即视为确认购买。
+    因此只要未按 Esc、且点击/消失瞬间/消失前短窗内未落在「取消」热区内，即视为确认购买。
     （Alt+Tab 切出游戏时 crect is None 会重置 tracking，单帧抖动由 miss_count>=2 过滤。）
     """
     if pressed_cancel:
@@ -736,6 +736,11 @@ def is_purchase_confirmed(last_click_pos, ok_rect, cc_rect,
     if _point_in_rect(last_down_pos, cc_rect, pad=pad):
         return False
     if _point_in_rect(cursor_on_close, cc_rect, pad=pad):
+        return False
+    # UIPI 拿不到左键坐标时，若消失前 450ms 内最后悬停在「取消」上且未按确定键/点确定按钮，也否决
+    if (recent_cancel_hover and not pressed_confirm
+            and not _point_in_rect(last_click_pos, ok_rect, pad=pad)
+            and not _point_in_rect(last_down_pos, ok_rect, pad=pad)):
         return False
     return True
 
@@ -1556,6 +1561,21 @@ def _should_replace_name(old_name, old_conf, new_name, new_conf):
     return float(new_conf or 0.0) > float(old_conf or 0.0) + 0.01
 
 
+def _is_distinct_item_switch(old_name, old_conf, new_name, new_conf):
+    """连续快速购买时两单间弹窗几乎无间隙，判断是否从旧物品切换成了全新物品。"""
+    old_s = str(old_name or "").strip()
+    new_s = str(new_name or "").strip()
+    if not old_s or not new_s or old_s == new_s:
+        return False
+    if _is_suspect_item_name(old_s, old_conf) or _is_suspect_item_name(new_s, new_conf):
+        return False
+    if float(new_conf or 0.0) < 0.88:
+        return False
+    if old_s in new_s or new_s in old_s:
+        return False
+    return True
+
+
 # ---------------------------------------------------------------------------
 # 后台监控线程
 # ---------------------------------------------------------------------------
@@ -1816,7 +1836,9 @@ class BuyPopupMonitor(QThread):
         pressed_cancel = False
         miss_count = 0
         first_miss_cur = None
-        ever_on_ok = False
+        first_miss_ts = 0.0
+        last_on_ok_ts = 0.0
+        last_on_cc_ts = 0.0
         popup_found_wall = 0.0
         prev_fg_pid = 0
         last_popup_rect = None
@@ -1832,6 +1854,9 @@ class BuyPopupMonitor(QThread):
                 track_sig = None
                 name_sig = None
                 first_miss_cur = None
+                first_miss_ts = 0.0
+                last_on_ok_ts = 0.0
+                last_on_cc_ts = 0.0
                 last_popup_rect = None
             elif fg_pid != prev_fg_pid:
                 last_popup_rect = None
@@ -1846,6 +1871,10 @@ class BuyPopupMonitor(QThread):
                  saw_lbtn_press, pressed_confirm, pressed_cancel, miss_count) = self._reset_tracking_state()
                 track_sig = None
                 name_sig = None
+                first_miss_cur = None
+                first_miss_ts = 0.0
+                last_on_ok_ts = 0.0
+                last_on_cc_ts = 0.0
                 last_popup_rect = None
                 self._stop_ev.wait(0.40)
                 continue
@@ -1867,7 +1896,9 @@ class BuyPopupMonitor(QThread):
 
             if tracking is not None:
                 if _point_in_rect(cur_rel, tracking["ok_rect"], pad=12):
-                    ever_on_ok = True
+                    last_on_ok_ts = now
+                if _point_in_rect(cur_rel, tracking["cc_rect"], pad=12):
+                    last_on_cc_ts = now
                 if lbtn_pressed:
                     saw_lbtn_press = True
                     if cur_rel is not None:
@@ -1937,8 +1968,10 @@ class BuyPopupMonitor(QThread):
                     pressed_cancel = False
                     miss_count = 0
                     first_miss_cur = None
+                    first_miss_ts = 0.0
                     popup_found_wall = time.time()
-                    ever_on_ok = _point_in_rect(cur_rel, info["ok_rect"], pad=12)
+                    last_on_ok_ts = now if _point_in_rect(cur_rel, info["ok_rect"], pad=12) else 0.0
+                    last_on_cc_ts = now if _point_in_rect(cur_rel, info["cc_rect"], pad=12) else 0.0
                     last_scan_ts = now
                     self._log("POPUP_FOUND", "name=%s qty=%d copper=%d ok=%s" % (
                         info["name"], info["qty"], info["copper"], info["ok_rect"]))
@@ -1946,8 +1979,8 @@ class BuyPopupMonitor(QThread):
                     continue
                 self._stop_ev.wait(0.025)
             else:
-                # 追踪态：每 90ms 只跑轻量双按钮定位（~1-2ms），避免阻塞鼠标采样
-                if now - last_scan_ts >= 0.09:
+                # 追踪态：每 50ms 只跑轻量双按钮定位（~1-2ms），避免漏掉连续快速购买的关闭间隙
+                if now - last_scan_ts >= 0.05:
                     last_scan_ts = now
                     px0, py0, px1, py1 = tracking["popup_rect"]
                     pad = 24
@@ -1976,7 +2009,8 @@ class BuyPopupMonitor(QThread):
                         last_popup_rect = tracking["popup_rect"]
                         if tracking.get("popup_kind") == "auction":
                             continue
-                        # 仅当物品名区域像素变化或首帧名字可疑时，重跑 name OCR（防鼠标浮窗遮挡）
+                        # 仅当物品名区域像素变化或首帧名字可疑时，重跑 name OCR（防鼠标浮窗遮挡 & 支持无缝换品结算）
+                        switched_item = False
                         new_name_sig = _name_sig(roi, ok_r)
                         if (_roi_sig_changed(name_sig, new_name_sig, thresh=3.0)
                                 or _is_suspect_item_name(tracking.get("name"), tracking.get("name_conf", 0.0))):
@@ -1986,8 +2020,78 @@ class BuyPopupMonitor(QThread):
                                 if name_roi is not None:
                                     nt, nc = rec._rec_one(name_roi)
                                     cand = _clean_item_name(nt)
-                                    if _should_replace_name(tracking.get("name"), tracking.get("name_conf", 0.0), cand, nc):
-                                        old_n = tracking.get("name", "")
+                                    old_n = tracking.get("name", "")
+                                    old_cf = float(tracking.get("name_conf", 0.0))
+                                    if _is_distinct_item_switch(old_n, old_cf, cand, nc):
+                                        # 连续购买未抓到弹窗消失帧：先结算上一笔，再原地切换为新物品
+                                        ref_ts = now
+                                        recent_cancel_hover = (
+                                            (last_on_cc_ts > 0)
+                                            and ((ref_ts - last_on_cc_ts) <= 0.45)
+                                            and (last_on_cc_ts >= last_on_ok_ts)
+                                        )
+                                        prev_ok = is_purchase_confirmed(
+                                            last_click_rel,
+                                            tracking["ok_rect"],
+                                            tracking["cc_rect"],
+                                            pressed_confirm=pressed_confirm,
+                                            pressed_cancel=pressed_cancel,
+                                            pad=10,
+                                            last_down_pos=last_down_rel,
+                                            cursor_on_close=cur_rel,
+                                            saw_lbtn_press=saw_lbtn_press,
+                                            recent_cancel_hover=recent_cancel_hover,
+                                        )
+                                        if prev_ok and tracking["copper"] > 0 and old_n:
+                                            if not self._is_dup(old_n, tracking["qty"], tracking["copper"], now):
+                                                active = self._active_role
+                                                if active is None:
+                                                    active = self._refresh_active_role(window_title=fg_title, fg_pid=fg_pid, force=True)
+                                                out_prev = dict(tracking)
+                                                out_prev["ts"] = time.time()
+                                                if active:
+                                                    out_prev["role"] = dict(active)
+                                                out_prev["chat_verified"] = False
+                                                out_prev["win_rect"] = tuple(crect)
+                                                last_emit_ts = time.monotonic()
+                                                self._log("SWITCH_EMIT", "name=%s copper=%d role=%s" % (
+                                                    out_prev["name"], out_prev["copper"], (active or {}).get("name", "")))
+                                                self.purchase_detected.emit(out_prev)
+                                        else:
+                                            self._log("SWITCH_CANCEL", "name=%s copper=%d" % (old_n, tracking["copper"]))
+                                        # 切换为新物品并重读数量与花费
+                                        tracking["name"] = cand
+                                        tracking["name_conf"] = float(nc)
+                                        scale = (ok_r[2] - ok_r[0]) / BASE_BTN_W
+                                        rois = crop_popup_rois(roi, ok_r)
+                                        if rois["qty"] is not None:
+                                            qt, _qc = rec._rec_one(rois["qty"])
+                                            tracking["qty"] = _parse_qty(qt)
+                                        else:
+                                            tracking["qty"] = 1
+                                        if rois["cost1"] is not None:
+                                            copper, units, _cc = parse_cost_line(rois["cost1"], rec, scale=scale)
+                                            tracking["copper"] = int(copper)
+                                            tracking["units"] = units
+                                        else:
+                                            tracking["copper"] = 0
+                                            tracking["units"] = {}
+                                        track_sig = _roi_sig(roi, ok_r)
+                                        last_click_rel = None
+                                        last_down_rel = None
+                                        saw_lbtn_press = False
+                                        pressed_confirm = False
+                                        pressed_cancel = False
+                                        first_miss_cur = None
+                                        first_miss_ts = 0.0
+                                        popup_found_wall = time.time()
+                                        last_on_ok_ts = now if _point_in_rect(cur_rel, tracking["ok_rect"], pad=12) else 0.0
+                                        last_on_cc_ts = now if _point_in_rect(cur_rel, tracking["cc_rect"], pad=12) else 0.0
+                                        switched_item = True
+                                        self._log("POPUP_SWITCH", "%s -> %s qty=%d copper=%d (conf=%.3f)" % (
+                                            old_n, cand, tracking["qty"], tracking["copper"], float(nc)))
+                                        self.status_changed.emit("监控到购买弹窗：%s" % cand)
+                                    elif _should_replace_name(old_n, old_cf, cand, nc):
                                         tracking["name"] = cand
                                         tracking["name_conf"] = float(nc)
                                         if cand != old_n:
@@ -1995,6 +2099,8 @@ class BuyPopupMonitor(QThread):
                                             self.status_changed.emit("监控到购买弹窗：%s" % cand)
                             except Exception:
                                 pass
+                        if switched_item:
+                            continue
                         # 仅当数量/花费像素明显变化时才增量重跑 qty + cost1 OCR
                         new_sig = _roi_sig(roi, ok_r)
                         if _roi_sig_changed(track_sig, new_sig, thresh=3.0):
@@ -2016,6 +2122,7 @@ class BuyPopupMonitor(QThread):
                         miss_count += 1
                         if miss_count == 1:
                             first_miss_cur = cur_rel
+                            first_miss_ts = now
                         close_cur = first_miss_cur if first_miss_cur is not None else cur_rel
                         cur_on_btn = (
                             _point_in_rect(close_cur, tracking["ok_rect"], pad=10)
@@ -2031,6 +2138,14 @@ class BuyPopupMonitor(QThread):
                         )
                         if miss_count >= 2 or has_action:
                             # 弹窗消失 → 结算是否确定购买
+                            ref_ts = first_miss_ts if first_miss_ts > 0 else now
+                            recent_cancel_hover = (
+                                (last_on_cc_ts > 0)
+                                and ((ref_ts - last_on_cc_ts) <= 0.45)
+                                and (last_on_cc_ts >= last_on_ok_ts)
+                            )
+                            cc_age_ms = int((ref_ts - last_on_cc_ts) * 1000) if last_on_cc_ts > 0 else -1
+                            ok_age_ms = int((ref_ts - last_on_ok_ts) * 1000) if last_on_ok_ts > 0 else -1
                             rescue_why = ""
                             confirmed = is_purchase_confirmed(
                                 last_click_rel,
@@ -2042,24 +2157,23 @@ class BuyPopupMonitor(QThread):
                                 last_down_pos=last_down_rel,
                                 cursor_on_close=close_cur,
                                 saw_lbtn_press=saw_lbtn_press,
+                                recent_cancel_hover=recent_cancel_hover,
                             )
                             if (not confirmed and not pressed_cancel
                                     and tracking["copper"] > 0 and tracking["name"]):
-                                if ever_on_ok:
-                                    rescue_why = "ever_on_ok"
-                                elif check_chat_item_hint(
+                                if check_chat_item_hint(
                                     tracking["name"], self._client_root,
                                     window_sec=4.0, min_ts=popup_found_wall - 1.0,
                                 ):
                                     rescue_why = "chat_item"
-                                if rescue_why:
                                     confirmed = True
                                     self._log("RESCUE", "name=%s copper=%d why=%s cur=%s" % (
                                         tracking["name"], tracking["copper"], rescue_why, close_cur))
-                            self._log("POPUP_GONE", "name=%s copper=%d confirmed=%s click=%s down=%s cur=%s press=%s ret=%s esc=%s" % (
+                            self._log("POPUP_GONE", "name=%s copper=%d confirmed=%s click=%s down=%s cur=%s press=%s ret=%s esc=%s cc_age=%d ok_age=%d" % (
                                 tracking["name"], tracking["copper"], confirmed,
                                 last_click_rel, last_down_rel, close_cur,
-                                saw_lbtn_press, pressed_confirm, pressed_cancel))
+                                saw_lbtn_press, pressed_confirm, pressed_cancel,
+                                cc_age_ms, ok_age_ms))
                             if confirmed and tracking["copper"] > 0 and tracking["name"]:
                                 wall_ts = time.time()
                                 if not self._is_dup(tracking["name"], tracking["qty"], tracking["copper"], now):
@@ -2083,7 +2197,9 @@ class BuyPopupMonitor(QThread):
                             track_sig = None
                             name_sig = None
                             first_miss_cur = None
-                            ever_on_ok = False
+                            first_miss_ts = 0.0
+                            last_on_ok_ts = 0.0
+                            last_on_cc_ts = 0.0
                             popup_found_wall = 0.0
                             last_scan_ts = 0.0
                             last_fast_scan_ts = 0.0

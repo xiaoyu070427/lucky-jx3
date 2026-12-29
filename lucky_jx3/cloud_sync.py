@@ -68,6 +68,8 @@ PREF_KEYS = (
     # 记账小本偏好（系统记录、时间范围、自动补偿、自动购买监控/提示/音效）
     "ledger_sys_log", "ledger_sys_range", "ledger_sys_start", "ledger_sys_end", "ledger_auto_comp",
     "ledger_buy_mon", "ledger_buy_hud", "ledger_buy_sound",
+    # 百战助手自定义多号总览技能列
+    "bz_overview_skills",
 )
 
 # 整文件同步的数据（文件名 → key）
@@ -76,6 +78,7 @@ FILE_KEYS = (
     ("ach_hidden", "box_ach_hidden.json"),  # 隐元秘鉴手动隐藏
     ("pendant", "pendant_got.json"),        # 挂件已获得标记
     ("ledger", "ledger_book.json"),         # 记账小本账本（自动同步）
+    ("baizhan_roles", "baizhan_roles_sync.json"),  # 百战助手角色进度
 )
 
 
@@ -616,14 +619,62 @@ def merge_ledger_data(local_doc, remote_doc, remote_newer=True):
             kept.append(e)
         entries = sorted(kept, key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0), str(x.get("id") or "")))
         merged_book = {"name": name, "server": server, "entries": entries}
-        # 合并每日快照余额（较新端覆盖同日）
+        # 合并已采集的系统记录缓存（按 id 取并集，较新端覆盖同 id）
+        sys_by_id = {}
+        for src in (first.get("sys_entries") or [], second.get("sys_entries") or []):
+            if not isinstance(src, list):
+                continue
+            for se in src:
+                if not isinstance(se, dict):
+                    continue
+                sid = str(se.get("id") or "").strip()
+                if sid:
+                    sys_by_id[sid] = se
+        if sys_by_id:
+            merged_book["sys_entries"] = sorted(
+                sys_by_id.values(),
+                key=lambda x: (str(x.get("date") or ""), float(x.get("ts") or 0), str(x.get("id") or "")),
+            )[-1500:]
+        # 合并每日快照余额（优先按 snapshot_ts 较新胜出，缺失/相等时回退较新端）
+        first_snaps = first.get("snapshots") if isinstance(first.get("snapshots"), dict) else {}
+        second_snaps = second.get("snapshots") if isinstance(second.get("snapshots"), dict) else {}
+        first_ts = first.get("snapshot_ts") if isinstance(first.get("snapshot_ts"), dict) else {}
+        second_ts = second.get("snapshot_ts") if isinstance(second.get("snapshot_ts"), dict) else {}
         snaps = {}
-        for src in (first.get("snapshots"), second.get("snapshots")):
-            if isinstance(src, dict):
-                for d, v in src.items():
-                    snaps[str(d)] = v
+        merged_ts = {}
+        for d in sorted({str(x) for x in (set(first_snaps) | set(second_snaps))}):
+            in_first = d in first_snaps
+            in_second = d in second_snaps
+            try:
+                t1 = float(first_ts.get(d) or 0) if in_first else 0.0
+            except (TypeError, ValueError):
+                t1 = 0.0
+            try:
+                t2 = float(second_ts.get(d) or 0) if in_second else 0.0
+            except (TypeError, ValueError):
+                t2 = 0.0
+            if in_first and in_second:
+                if t1 > t2:
+                    snaps[d] = first_snaps[d]
+                    if t1 > 0:
+                        merged_ts[d] = t1
+                else:
+                    snaps[d] = second_snaps[d]
+                    best_t = t2 if t2 > 0 else t1
+                    if best_t > 0:
+                        merged_ts[d] = best_t
+            elif in_first:
+                snaps[d] = first_snaps[d]
+                if t1 > 0:
+                    merged_ts[d] = t1
+            else:
+                snaps[d] = second_snaps[d]
+                if t2 > 0:
+                    merged_ts[d] = t2
         if snaps:
             merged_book["snapshots"] = snaps
+            if merged_ts:
+                merged_book["snapshot_ts"] = merged_ts
         # 合并系统流水覆盖备注/分类
         ov = {}
         for src in (first.get("sys_overrides"), second.get("sys_overrides")):
@@ -725,6 +776,37 @@ def merge_pendant_data(local_doc, remote_doc):
     return {"v": 2, "at": int(time.time()), "roles": out_roles}
 
 
+def merge_baizhan_roles_data(local_doc, remote_doc, remote_newer=True):
+    """百战角色进度按 guid 合并，同一角色取快照时间戳 time 较大的一方。"""
+    lr = local_doc.get("roles") if isinstance(local_doc, dict) else {}
+    rr = remote_doc.get("roles") if isinstance(remote_doc, dict) else {}
+    lr = lr if isinstance(lr, dict) else {}
+    rr = rr if isinstance(rr, dict) else {}
+    out_roles = {}
+    for guid in sorted(set(lr) | set(rr)):
+        lv = lr.get(guid) if isinstance(lr.get(guid), dict) else None
+        rv = rr.get(guid) if isinstance(rr.get(guid), dict) else None
+        if lv is None:
+            out_roles[str(guid)] = rv
+            continue
+        if rv is None:
+            out_roles[str(guid)] = lv
+            continue
+        try:
+            lt = float(lv.get("time") or 0)
+        except (TypeError, ValueError):
+            lt = 0.0
+        try:
+            rt = float(rv.get("time") or 0)
+        except (TypeError, ValueError):
+            rt = 0.0
+        if rt > lt or (rt == lt and remote_newer):
+            out_roles[str(guid)] = rv
+        else:
+            out_roles[str(guid)] = lv
+    return {"v": 1, "roles": out_roles}
+
+
 def has_meaningful_local_data(entries):
     """判断本机是否存在实质用户数据（用于首次接入云端时决定静默拉取还是弹窗询问）。"""
     if not isinstance(entries, dict):
@@ -732,7 +814,7 @@ def has_meaningful_local_data(entries):
     led = (entries.get("ledger") or {}).get("v")
     if isinstance(led, dict) and isinstance(led.get("books"), dict):
         for bk in led["books"].values():
-            if isinstance(bk, dict) and (bk.get("entries") or bk.get("snapshots")):
+            if isinstance(bk, dict) and (bk.get("entries") or bk.get("snapshots") or bk.get("sys_entries")):
                 return True
     pet = (entries.get("pet_owned") or {}).get("v")
     if isinstance(pet, dict) and isinstance(pet.get("roles"), dict) and any(pet["roles"].values()):
@@ -742,6 +824,9 @@ def has_meaningful_local_data(entries):
         return True
     ach = (entries.get("ach_hidden") or {}).get("v")
     if ach:
+        return True
+    bz = (entries.get("baizhan_roles") or {}).get("v")
+    if isinstance(bz, dict) and isinstance(bz.get("roles"), dict) and bz["roles"]:
         return True
     return False
 
@@ -755,8 +840,13 @@ def summarize_entries(entries):
     if isinstance(led, dict) and isinstance(led.get("books"), dict):
         n_roles = len(led["books"])
         n_ent = sum(len(b.get("entries") or []) for b in led["books"].values() if isinstance(b, dict))
-        if n_ent > 0:
+        n_sys = sum(len(b.get("sys_entries") or []) for b in led["books"].values() if isinstance(b, dict))
+        if n_ent > 0 and n_sys > 0:
+            parts.append("记账 %d 笔 + 系统记录 %d 条（%d 个角色）" % (n_ent, n_sys, n_roles))
+        elif n_ent > 0:
             parts.append("记账 %d 笔（%d 个角色）" % (n_ent, n_roles))
+        elif n_sys > 0:
+            parts.append("系统记账 %d 条（%d 个角色）" % (n_sys, n_roles))
         elif n_roles > 0:
             parts.append("记账角色 %d 个" % n_roles)
     pet = (entries.get("pet_owned") or {}).get("v")
@@ -770,6 +860,9 @@ def summarize_entries(entries):
         n_pd = sum(len(v or []) for v in pd["roles"].values() if isinstance(v, list))
         if n_pd > 0:
             parts.append("挂件标记 %d 条" % n_pd)
+    bz = (entries.get("baizhan_roles") or {}).get("v")
+    if isinstance(bz, dict) and isinstance(bz.get("roles"), dict) and bz["roles"]:
+        parts.append("百战角色 %d 个" % len(bz["roles"]))
     if not parts:
         return "仅软件偏好设置"
     return "、".join(parts)
@@ -797,13 +890,15 @@ def merge_first_sync(local, remote):
                 merged[k] = {"t": t_max, "v": merge_pet_owned_data(l.get("v"), r.get("v"), remote_newer=True)}
             elif k == "pendant" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
                 merged[k] = {"t": t_max, "v": merge_pendant_data(l.get("v"), r.get("v"))}
+            elif k == "baizhan_roles" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
+                merged[k] = {"t": t_max, "v": merge_baizhan_roles_data(l.get("v"), r.get("v"), remote_newer=True)}
             else:
                 merged[k] = r
     return merged
 
 
 def merge_entries(local, remote):
-    """按 key 合并：t 大者胜，相等/缺失取本地；记账本 ledger 做角色/记录级无损合并（含删除墓碑）。"""
+    """按 key 合并：t 大者胜，相等/缺失取本地；记账本 ledger 与百战角色 baizhan_roles 做角色级无损合并。"""
     merged = {}
     for k in set(local or {}) | set(remote or {}):
         l = (local or {}).get(k)
@@ -817,6 +912,9 @@ def merge_entries(local, remote):
             rt = float(r.get("t") or 0)
             if k == "ledger" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
                 mv = merge_ledger_data(l.get("v"), r.get("v"), remote_newer=(rt > lt))
+                merged[k] = {"t": max(lt, rt), "v": mv}
+            elif k == "baizhan_roles" and isinstance(l.get("v"), dict) and isinstance(r.get("v"), dict):
+                mv = merge_baizhan_roles_data(l.get("v"), r.get("v"), remote_newer=(rt > lt))
                 merged[k] = {"t": max(lt, rt), "v": mv}
             elif rt > lt:
                 merged[k] = r

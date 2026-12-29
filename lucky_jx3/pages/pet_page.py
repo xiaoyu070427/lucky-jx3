@@ -231,7 +231,7 @@ class PetDetailDialog(QDialog):
                     pq = int(pp.get("quality") or 1)
                     pqc = (_host_mod().pet_tool.QUALITY_COLORS if _host_mod().pet_tool else {}).get(pq, "#A8B0BC") if p_got else ("#A6ACB5" if light else "#5A6270")
                     mini.setStyleSheet(
-                        f"QPushButton{{border:1.5px solid {pqc};border-radius:7px;"
+                        f"QPushButton{{border:1px solid {pqc};border-radius:7px;"
                         f"background:{(_host_mod().QiyuDetailDialog._qss('#16161A', '#EFE9DC') if p_got else 'transparent')};padding:0;min-height:0;min-width:0;}}"
                         f"QPushButton:hover{{border-color:#C9A227;}}")
                     mpm = _host_mod()._pet_icon_pm(pp.get("icon"), 33, p_got, radius=5)

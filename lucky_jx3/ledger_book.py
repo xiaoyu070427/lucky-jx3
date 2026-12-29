@@ -76,6 +76,42 @@ def _clean_entry(e):
     return out
 
 
+SYS_ENTRIES_MAX = 1500
+
+
+def _clean_sys_entry(e):
+    """规整持久化/云同步的系统记录（MSG_MONEY / MSG_ROOM），坏数据返回 None。"""
+    if not isinstance(e, dict):
+        return None
+    eid = str(e.get("id") or "").strip()
+    if not eid:
+        return None
+    date = str(e.get("date") or "").strip()
+    pd = parse_date(date)
+    if pd is None:
+        return None
+    date = "%04d-%02d-%02d" % pd
+    kind = "out" if str(e.get("kind") or "").lower() == "out" else "in"
+    try:
+        copper = int(e.get("copper") or 0)
+    except (TypeError, ValueError):
+        copper = 0
+    if copper <= 0:
+        return None
+    try:
+        ts = float(e.get("ts") or 0)
+    except (TypeError, ValueError):
+        ts = 0.0
+    out = {
+        "id": eid, "date": date, "kind": kind, "copper": copper,
+        "note": str(e.get("note") or ""), "ts": ts, "system": True,
+    }
+    tip = str(e.get("tip") or "").strip()
+    if tip:
+        out["tip"] = tip
+    return out
+
+
 def _clean_book(b):
     out = {"name": str(b.get("name") or ""), "server": str(b.get("server") or ""),
            "entries": []}
@@ -84,9 +120,20 @@ def _clean_book(b):
         if ce is not None:
             out["entries"].append(ce)
     out["entries"].sort(key=lambda x: (x["date"], x["ts"], x["id"]))
+    raw_sys = b.get("sys_entries")
+    if isinstance(raw_sys, list) and raw_sys:
+        by_sid = {}
+        for se in raw_sys:
+            cse = _clean_sys_entry(se)
+            if cse is not None:
+                by_sid[cse["id"]] = cse
+        if by_sid:
+            out["sys_entries"] = sorted(
+                by_sid.values(), key=lambda x: (x["date"], x["ts"], x["id"])
+            )[-SYS_ENTRIES_MAX:]
     snaps = b.get("snapshots")
+    clean_snaps = {}
     if isinstance(snaps, dict):
-        clean_snaps = {}
         for d, v in snaps.items():
             pd = parse_date(d)
             if pd is None:
@@ -97,6 +144,24 @@ def _clean_book(b):
                 continue
         if clean_snaps:
             out["snapshots"] = clean_snaps
+    raw_snap_ts = b.get("snapshot_ts")
+    if isinstance(raw_snap_ts, dict) and clean_snaps:
+        clean_snap_ts = {}
+        for d, v in raw_snap_ts.items():
+            pd = parse_date(d)
+            if pd is None:
+                continue
+            ds = "%04d-%02d-%02d" % pd
+            if ds not in clean_snaps:
+                continue
+            try:
+                tv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if tv > 0:
+                clean_snap_ts[ds] = tv
+        if clean_snap_ts:
+            out["snapshot_ts"] = clean_snap_ts
     ov = b.get("sys_overrides")
     if isinstance(ov, dict) and ov:
         out["sys_overrides"] = {str(k): str(v) for k, v in ov.items() if str(k).strip()}
@@ -207,8 +272,32 @@ def snapshots_of(data, role_key):
     return out
 
 
-def record_snapshot(data, role_key, date, copper, name="", server=""):
-    """记录某角色当日最后的茗伊真实余额；有变化返回 True。"""
+def snapshot_ts_of(data, role_key):
+    """取某角色的每日快照秒级时间戳：{YYYY-MM-DD: float}。"""
+    book = (data.get("books") or {}).get(str(role_key)) if isinstance(data, dict) else None
+    if not isinstance(book, dict):
+        return {}
+    raw = book.get("snapshot_ts")
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for d, v in raw.items():
+        pd = parse_date(d)
+        if pd is None:
+            continue
+        try:
+            tv = float(v)
+        except (TypeError, ValueError):
+            continue
+        if tv > 0:
+            out["%04d-%02d-%02d" % pd] = tv
+    return out
+
+
+def record_snapshot(data, role_key, date, copper, name="", server="", ts=None):
+    """记录某角色当日最后的茗伊真实余额；有变化返回 True。
+    传入 ts（秒级时间戳）时，同日旧时间戳不会覆写新时间戳。
+    """
     pd = parse_date(date)
     if pd is None or not str(role_key or "").strip():
         return False
@@ -216,10 +305,64 @@ def record_snapshot(data, role_key, date, copper, name="", server=""):
     val = int(copper or 0)
     book = ensure_role(data, role_key, name=name, server=server)
     snaps = book.setdefault("snapshots", {})
-    if snaps.get(ds) == val:
+    try:
+        ts_val = float(ts) if ts is not None else 0.0
+    except (TypeError, ValueError):
+        ts_val = 0.0
+    snap_ts = book.get("snapshot_ts") if isinstance(book.get("snapshot_ts"), dict) else {}
+    try:
+        prev_ts = float(snap_ts.get(ds) or 0)
+    except (TypeError, ValueError):
+        prev_ts = 0.0
+    if ts_val > 0 and prev_ts > 0 and ts_val < prev_ts:
+        return False
+    need_ts = ts_val > 0 and ts_val > prev_ts
+    if snaps.get(ds) == val and not need_ts:
         return False
     snaps[ds] = val
+    if need_ts:
+        book.setdefault("snapshot_ts", {})[ds] = ts_val
     return True
+
+
+def sys_entries_of(data, role_key):
+    """取某角色已缓存/云同步的系统记录列表（按日期、时间升序）。"""
+    book = (data.get("books") or {}).get(str(role_key)) if isinstance(data, dict) else None
+    if not isinstance(book, dict):
+        return []
+    return [dict(x) for x in (book.get("sys_entries") or []) if isinstance(x, dict)]
+
+
+def upsert_sys_entries(data, role_key, sys_rows, name="", server=""):
+    """将本机新采集到的系统记录合并进账本 sys_entries（供云同步到其他电脑）；有新增/变更返回 True。"""
+    if not str(role_key or "").strip() or not sys_rows:
+        return False
+    cleaned = []
+    for r in sys_rows:
+        cr = _clean_sys_entry(r)
+        if cr is not None:
+            cleaned.append(cr)
+    if not cleaned:
+        return False
+    book = ensure_role(data, role_key, name=name, server=server)
+    existing = book.get("sys_entries")
+    by_id = {}
+    if isinstance(existing, list):
+        for e in existing:
+            ce = _clean_sys_entry(e)
+            if ce is not None:
+                by_id[ce["id"]] = ce
+    dirty = False
+    for cr in cleaned:
+        prev = by_id.get(cr["id"])
+        if prev != cr:
+            by_id[cr["id"]] = cr
+            dirty = True
+    if dirty:
+        book["sys_entries"] = sorted(
+            by_id.values(), key=lambda x: (x["date"], x["ts"], x["id"])
+        )[-SYS_ENTRIES_MAX:]
+    return dirty
 
 
 def sys_meta_of(data, role_key):

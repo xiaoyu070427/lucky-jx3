@@ -296,6 +296,7 @@ def _normalize_row(guid, row):
         "role_stamina": row.get("role_stamina") if isinstance(row.get("role_stamina"), dict) else {},
         "role_stamina_remain": _num(row.get("role_stamina_remain")),
         "starve": _num(row.get("starve")),
+        "monster": row.get("monster") if isinstance(row.get("monster"), (list, tuple, dict)) else None,
     }
     return out
 
@@ -815,11 +816,26 @@ def load_role_money(root="", plain_path=""):
     except Exception as e:
         legacy, legacy_msg = {}, "快照兜底失败: %s" % e
 
+    _ROLE_STAT_KEEP = (
+        "monster", "justice", "justice_remain", "prestige", "prestige_remain",
+        "contribution", "contribution_remain", "mentor_score", "camp_point",
+        "camp_level", "pet_score", "architecture", "architecture_remain",
+        "account_stamina", "role_stamina", "role_stamina_remain", "starve",
+        "equip_score", "achievement_score", "coin",
+    )
     out = dict(direct)
     for g, r in client.items():
         old = out.get(g)
-        if old is None or _row_time(r) > _row_time(old):
+        if old is None:
             out[g] = r
+        elif _row_time(r) > _row_time(old):
+            merged = dict(old)
+            merged.update(r)
+            for k in _ROLE_STAT_KEEP:
+                nv = r.get(k)
+                if (nv is None or nv == 0 or nv == {} or nv == []) and old.get(k) not in (None, 0, {}, []):
+                    merged[k] = old[k]
+            out[g] = merged
     for g, r in legacy.items():
         out.setdefault(g, r)
     if out:
